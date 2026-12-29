@@ -43,14 +43,21 @@ npm run build      # type-checks src and tests, builds, injects the precache lis
 `npm run e2e` rebuilds the app and starts `vite preview` on port 4173 itself, so that port must be
 free. Playwright uses the installed Chrome channel (`channel: 'chrome'`), not a downloaded browser.
 
-### Deploying to GitHub Pages
+### Deployed to GitHub Pages
 
-A workflow for GitHub Pages is included at `.github/workflows/deploy.yml` (build, unit tests, size
-check, upload `dist`, deploy). It was **not run from this machine**: there is no git repository,
-remote, GitHub CLI or credentials here, so the live URL has not been published. To deploy, push this
-folder to a repository with Pages set to "GitHub Actions". `vite.config.ts` uses `base: './'` and
-the service worker is registered relative to the page, so a project site such as
-`https://<user>.github.io/<repo>/` works without changes.
+- Repository: <https://github.com/NO-rgb330/XZvac>
+- Live app: <https://no-rgb330.github.io/XZvac/>
+
+Every push to `main` runs `.github/workflows/deploy.yml`: `npm ci`, `npm test`, `npm run build`,
+`npm run size`, upload `dist`, deploy to GitHub Pages. Pages was enabled for the repository with
+"GitHub Actions" as the source. `vite.config.ts` uses `base: './'` and the service worker is
+registered relative to the page, so the project-site subpath works without changes.
+
+The live URL was checked after the first deploy in Chrome: the service worker installs and takes
+control, the page is cross-origin isolated, and the splash, banner and prompt appear with no page
+errors. On a first visit GitHub Pages itself does not send COOP/COEP headers; the service worker
+adds them and the page reloads once (while the splash is showing), after which
+`crossOriginIsolated` is true.
 
 ## Size budget
 
@@ -137,8 +144,8 @@ measurement shown by `perf`/`version`.
   image/media commands, `optimize`, the benchmarks (except `summary`), backup/restore/download,
   `eval` and its worker CSP, `check`, `bios --quick`, `ping`, and offline boot through the service
   worker. The interactive BIOS setup screen, `share` clipboard links, `update` (waiting service
-  worker), checkpoint drafts with a downloaded model, and real GitHub Pages deployment were not run
-  end to end.
+  worker), and checkpoint drafts with a downloaded model were not run end to end. (The GitHub Pages
+  deployment itself ran through the workflow and was smoke-checked at the live URL.)
 
 ## Layout
 

@@ -31,9 +31,19 @@ build prompt, and what is not covered. Section numbers refer to
   before the service worker is in control. Static splash art is inlined at build time via the
   `virtual:skull-art` plugin, registered in both the app build and `worker.plugins` because
   worker builds do not inherit app plugins.
-- **GitHub Pages:** `.github/workflows/deploy.yml` is included, but this workspace is not a git
-  repository and has no remote, `gh` CLI or credentials, so no deployment was performed and no
-  live URL is claimed.
+- **GitHub Pages:** the project is committed to `NO-rgb330/XZvac` (branch `main`, initial commit
+  `456ef26`). The repository existed and was public and empty; Pages was not configured, so it was
+  enabled through the API with `build_type=workflow` ("GitHub Actions" as the source).
+  `.github/workflows/deploy.yml` then ran on the push: build job (Node 22, `npm ci`, `npm test`,
+  `npm run build`, `npm run size`, upload artifact) and deploy job both passed. Live URL:
+  <https://no-rgb330.github.io/XZvac/>. A real Chrome visit confirmed `crossOriginIsolated: true`,
+  the service worker controlling at `/XZvac/sw.js`, the banner and prompt rendering, no page
+  errors, and `version` printing the commit build hash. GitHub Pages serves the first load without
+  COOP/COEP; the service worker adds them and the page reloads once, as designed.
+  Git identity for the commit is repository-local (`Rundstedt
+  <223081757+NO-rgb330@users.noreply.github.com>`); global git config was not changed. The
+  workspace's `AGENTS.md` is a local coding-agent instruction file and is listed in `.gitignore`,
+  so it is not published.
 
 ## Worker and protocol decisions
 
@@ -207,7 +217,8 @@ build prompt, and what is not covered. Section numbers refer to
   through the service worker.
 - **Not automated here:** summary model download and generated text; `bench summary`; interactive
   `bios` setup; `share` clipboard; `update`; a real second-tab lock takeover UI (the Web Lock
-  itself is in `src/boot/lock.ts`); GitHub Pages deployment.
+  itself is in `src/boot/lock.ts`). GitHub Pages deployment is done by the workflow on push and
+  was smoke-checked live, but is not part of the Playwright suite.
 
 ## Environment notes
 
