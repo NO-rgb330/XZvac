@@ -1,87 +1,54 @@
 import art from 'virtual:skull-art';
 
-const COLOR: Record<string, string> = {
-  '#': '#5a5a5a',
-  $: '#e8e8e8',
-  S: '#bdbdbd',
-  I: '#8a8a8a',
-};
-const DEFAULT = '#cccccc';
+/** The word "XZvac" starts fading in this long after the skull appears (CSS matches). */
+export const WORD_DELAY_MS = 2000;
+/** How long the word takes to fade in fully. */
+export const WORD_FADE_MS = 1500;
+/** Minimum time the splash stays up once it has started, so the whole reveal is seen. */
+export const SPLASH_REVEAL_MS = WORD_DELAY_MS + WORD_FADE_MS + 100;
 
-export const COMPACT_ART = `    _______
-  /$$$$$$$$$\\
- |$$$$$$$$$$SS|
- |$  $$$$  SSI|
- |$  $$$$  SSI|
-  \\$$$ /\\ SSI/
-    |||||||||
-    '"""""""'
-     XZvac
-`;
+const ART = art.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
 
-/** Paint the skull with its colour layers, grouping runs of the same colour. */
-export function paintSplash(host: HTMLElement, text: string): void {
-  const frag = document.createDocumentFragment();
-  let color = '';
-  let run = '';
-  const flush = () => {
-    if (!run) return;
-    const span = document.createElement('span');
-    span.style.color = color;
-    span.textContent = run;
-    frag.append(span);
-    run = '';
-  };
-  for (const ch of text) {
-    const next = ch === ' ' || ch === '\n' ? color : (COLOR[ch] ?? DEFAULT);
-    if (next !== color) {
-      flush();
-      color = next;
-    }
-    run += ch;
-  }
-  flush();
-  host.replaceChildren(frag);
+/** Paint the skull text (and its two glitch copies) as plain monochrome text. */
+export function paintSplash(hosts: Iterable<HTMLElement>, text = ART): void {
+  for (const host of hosts) host.textContent = text;
 }
 
 export function splashArt(): string {
-  return art;
-}
-
-/** Rough test for whether the full 72-column art fits at the current splash font size. */
-export function fitsWideArt(): boolean {
-  const w = innerWidth;
-  if (w <= 0) return true;
-  const fontPx = Math.min(16, Math.max(8, (1.55 * w) / 100));
-  const cols = Math.floor((w - 16) / (fontPx * 0.6));
-  return cols >= 72;
+  return ART;
 }
 
 export interface SplashController {
   readonly element: HTMLElement;
   setStep(text: string): void;
   hide(): void;
-  showArt(): void;
   refreshArt(): void;
   showMessage(text: string): void;
   isHidden(): boolean;
-  setMinHeight(px: number): void;
+}
+
+function byId<T extends HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
 }
 
 export function createSplash(): SplashController {
-  const el = document.getElementById('splash') as HTMLElement;
-  const artHost = document.getElementById('splash-art') as HTMLElement;
-  const step = document.getElementById('splash-step') as HTMLElement;
-  const msg = document.getElementById('splash-msg') as HTMLElement;
+  const el = byId('splash');
+  const stage = byId('splash-stage');
+  const artHost = byId('splash-art');
+  const glitchRed = byId('splash-g1');
+  const glitchCyan = byId('splash-g2');
+  const step = byId('splash-step');
+  const msg = byId('splash-msg');
 
-  const chooseArt = () => {
-    artHost.textContent = '';
-    paintSplash(artHost, fitsWideArt() ? art : COMPACT_ART);
-  };
-  if (!fitsWideArt()) chooseArt();
-  addEventListener('resize', () => {
-    if (!el.hidden && !artHost.hidden) chooseArt();
-  });
+  paintSplash([artHost, glitchRed, glitchCyan]);
+  let hidden = false;
+
+  // The .go class starts every CSS animation at the same moment, so the 2 second
+  // delay of the word is measured from the skull appearing, not from page parse.
+  if (!el.hidden) {
+    void el.offsetWidth; // commit the initial (hidden) animation frame
+    el.classList.add('go');
+  }
 
   return {
     element: el,
@@ -90,49 +57,39 @@ export function createSplash(): SplashController {
       step.textContent = text;
     },
     hide() {
-      el.hidden = true;
+      if (hidden) return;
+      hidden = true;
+      el.classList.add('leaving');
+      setTimeout(() => {
+        el.hidden = true;
+        el.classList.remove('leaving');
+      }, 240);
     },
     refreshArt() {
-      if (!el.hidden && !artHost.hidden) chooseArt();
-    },
-    showArt() {
-      msg.hidden = true;
-      artHost.hidden = false;
-      step.hidden = true;
-      el.hidden = false;
-      chooseArt();
+      paintSplash([artHost, glitchRed, glitchCyan]);
     },
     showMessage(text: string) {
       el.hidden = false;
-      artHost.hidden = true;
+      el.classList.remove('go', 'leaving');
+      stage.hidden = true;
       step.hidden = true;
       msg.hidden = false;
       msg.textContent = text;
     },
     isHidden() {
-      return el.hidden;
-    },
-    setMinHeight(px: number) {
-      el.style.minHeight = `${px}px`;
+      return hidden || el.hidden;
     },
   };
 }
 
 /**
- * Wait until XZvac is ready, then hold the splash for the decorative minimum.
- * Any key or click skips the remaining minimum, but never delays readiness.
+ * Hold the splash until the reveal animation has played and (if the app is not ready
+ * yet) until `ready` resolves. The reveal is never cut short by a key press: keys and
+ * clicks during it are buffered / ignored, so the skull and the word are always seen.
  */
-export function holdSplash(ready: Promise<void>, minMs: number): Promise<void> {
+export function holdSplash(ready: Promise<void>, minMs: number, shownAt = performance.now()): Promise<void> {
   if (minMs <= 0) return ready;
-  let skip: () => void = () => {};
-  const skipped = new Promise<void>((resolve) => {
-    skip = () => resolve();
-    addEventListener('keydown', skip, { once: true });
-    addEventListener('pointerdown', skip, { once: true });
-  });
-  const minimum = new Promise<void>((resolve) => setTimeout(resolve, minMs));
-  return Promise.all([ready, Promise.race([minimum, skipped])]).then(() => {
-    removeEventListener('keydown', skip);
-    removeEventListener('pointerdown', skip);
-  });
+  const remaining = Math.max(0, minMs - (performance.now() - shownAt));
+  const wait = new Promise<void>((resolve) => setTimeout(resolve, remaining));
+  return Promise.all([ready, wait]).then(() => undefined);
 }

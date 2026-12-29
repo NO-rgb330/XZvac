@@ -421,9 +421,10 @@ async function runImage(ctx: Ctx, o: Opts): Promise<number> {
       g.arc((j * 131 + k * 17) % srcW, (j * 89 + k * 43) % srcH, 34, 0, Math.PI * 2);
       g.fill();
     }
+    // A few flat white blocks add detail without drawing any text (no font needed).
     g.fillStyle = '#ffffff';
-    g.font = 'bold 64px sans-serif';
-    g.fillText(`XZvac bench ${k + 1}`, 40, 100);
+    g.fillRect(40, 40, 280, 28);
+    g.fillRect(40, 80, 160, 12);
     sources.push(await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 }));
   }
 

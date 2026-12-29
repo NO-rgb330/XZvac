@@ -38,7 +38,6 @@ interface Pending {
   theme: string;
   sound: 'on' | 'off';
   'font.size': number;
-  'font.family': 'vga' | 'consolas';
 }
 
 const DEFAULTS: Pending = {
@@ -47,7 +46,6 @@ const DEFAULTS: Pending = {
   theme: 'cmd',
   sound: 'off',
   'font.size': 16,
-  'font.family': 'vga',
 };
 
 async function gather(ctx: Ctx): Promise<View> {
@@ -94,7 +92,6 @@ async function loadPending(ctx: Ctx): Promise<Pending> {
     theme: String(await ctx.vfs.getSetting<string>('theme', 'cmd')).toLowerCase(),
     sound: (await ctx.vfs.getSetting<string>('sound', 'off')) === 'on' ? 'on' : 'off',
     'font.size': Number(await ctx.vfs.getSetting<number>('font.size', 16)) || 16,
-    'font.family': (await ctx.vfs.getSetting<string>('font.family', 'vga')) === 'consolas' ? 'consolas' : 'vga',
   };
 }
 
@@ -273,7 +270,7 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
       add(`Colour Theme         : [${pending.theme}]`, true);
       add(`Sound (beep)         : [${pending.sound === 'on' ? 'On' : 'Off'}]`, true);
       add(`Font Size            : [${pending['font.size']} px]`, true);
-      add(`Font Family          : [${pending['font.family'] === 'vga' ? 'IBM VGA' : 'Consolas'}]`, true);
+      add('Font                 : [IBM VGA 8x16]', undefined);
       blank();
       add('F9 loads the defaults shown in Boot Settings.');
     } else if (t === 'Security') {
@@ -565,7 +562,7 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
           const step = key === '-' ? -2 : 2;
           pending['font.size'] = Math.max(8, Math.min(40, pending['font.size'] + step));
           refreshDirty();
-        } else if (which.startsWith('Font Family')) cycle('font.family', ['vga', 'consolas']);
+        }
         render();
         continue;
       }
@@ -580,7 +577,7 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
           else if (which.startsWith('Font Size')) {
             pending['font.size'] = pending['font.size'] >= 40 ? 8 : pending['font.size'] + 2;
             refreshDirty();
-          } else if (which.startsWith('Font Family')) cycle('font.family', ['vga', 'consolas']);
+          }
           render();
           continue;
         }

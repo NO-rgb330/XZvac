@@ -179,14 +179,12 @@ async function boot(mainApi: MainApi): Promise<BootReport> {
   // Clear C:\system\tmp (step 10). Drafts live outside it, so nothing is lost.
   await cleanupTmp();
 
-  // Apply saved appearance settings to the main thread.
+  // Apply saved appearance settings to the main thread. The font is always IBM VGA.
   const theme = await vfs.getSetting<string>('theme', 'cmd');
   const fontSize = await vfs.getSetting<number>('font.size', 16);
-  const family = await vfs.getSetting<string>('font.family', 'vga');
   const prompt = await vfs.getSetting<string>('prompt', 'cmd');
   await main.applySetting('theme', theme);
   await main.applySetting('font.size', fontSize);
-  await main.applySetting('font.family', family);
   await main.applySetting('prompt', prompt);
 
   // Make the first-run folders and tmp cleanup durable before the prompt appears.
@@ -420,6 +418,36 @@ const api: CoreApi = {
     } finally {
       currentCtl = prev;
     }
+  },
+
+  // Tool tabs (Notepad, Media player, Summariser): small wrappers, the work lives in tabs-core.ts
+  // and is only loaded when one of those tabs is used, keeping the core worker inside its budget.
+  async tabListText() {
+    return (await import('./tabs-core')).tabListText(vfs);
+  },
+  async tabReadText(path: string) {
+    return (await import('./tabs-core')).tabReadText(vfs, path);
+  },
+  async tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean) {
+    return (await import('./tabs-core')).tabWriteText(vfs, path, name, text, eol, bom);
+  },
+  async tabListMedia() {
+    return (await import('./tabs-core')).tabListMedia(vfs);
+  },
+  async tabOpenMedia(path: string) {
+    return (await import('./tabs-core')).tabOpenMedia(vfs, path);
+  },
+  async tabSummary() {
+    return (await import('./tabs-core')).tabSummary(vfs, () => ({
+      ...baseForExec,
+      name: 'summariser',
+      args: { flags: {}, rest: [] },
+      rawTokens: [],
+      rawLine: '',
+    }));
+  },
+  async tabCommit(message: string) {
+    return (await import('./tabs-core')).tabCommit(vfs, message);
   },
 };
 

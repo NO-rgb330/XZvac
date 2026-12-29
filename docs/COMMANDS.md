@@ -52,9 +52,10 @@ Type `help <command>` in XZvac for details.
 | `cls` | clear | Terminal | Clears the screen | `cls` | core worker |
 | `date` |  | Terminal | Prints the local date and time | `date` | core worker |
 | `echo` |  | Terminal | Prints its arguments | `echo <text>` | core worker |
-| `font` |  | Terminal | Changes the font size or family | `font +2` | core worker |
+| `font` |  | Terminal | Changes the text size (the font is always IBM VGA) | `font +2` | core worker |
 | `help` |  | Terminal | Shows help for commands | `help [command]` | core worker |
 | `history` |  | Terminal | Shows what you typed before | `history` | core worker |
+| `launch` |  | Terminal | Opens Notepad, Media player or Summariser in a new tab | `launch newtab <notepad \| media player \| summariser>` | lazy chunk |
 | `settings` |  | Terminal | Lists or changes settings | `settings [key value]` | core worker |
 | `theme` |  | Terminal | Changes the colour theme | `theme [cmd\|light\|amber\|green]` | core worker |
 

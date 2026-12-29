@@ -124,7 +124,7 @@ export class Preview {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Close preview');
-    closeBtn.textContent = '\u00d7';
+    closeBtn.textContent = 'x';
     closeBtn.addEventListener('click', () => this.close());
     bar.append(title, closeBtn);
 

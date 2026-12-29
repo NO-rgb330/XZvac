@@ -295,7 +295,7 @@ export const manifest: Meta[] = [
   },
   {
     name: 'font', tier: 'beginner', group: 'Terminal', listed: true, label: 'Change text size',
-    summary: 'Changes the font size or family', usage: 'font +2', note: 'font +2 makes text bigger, font -1 smaller. font consolas switches family.',
+    summary: 'Changes the text size (the font is always IBM VGA)', usage: 'font +2', note: 'font +2 makes text bigger, font -1 smaller. XZvac always uses the IBM VGA 8x16 font.',
     raw: true,
     load: statik(font),
   },
@@ -309,6 +309,13 @@ export const manifest: Meta[] = [
     summary: 'Shows what you typed before', usage: 'history', note: 'history -c clears it. !12 reruns line 12.',
     flags: { c: 'bool', n: 'number' },
     load: statik(history),
+  },
+  {
+    name: 'launch', tier: 'beginner', group: 'Terminal', listed: true, label: 'Open a tool in a new tab',
+    summary: 'Opens Notepad, Media player or Summariser in a new tab',
+    usage: 'launch newtab <notepad | media player | summariser>',
+    note: 'The command line tab stays open. You can also use the + button in the tab bar.',
+    load: () => import('../commands/launch'),
   },
   {
     name: 'settings', tier: 'beginner', group: 'Terminal', listed: false,

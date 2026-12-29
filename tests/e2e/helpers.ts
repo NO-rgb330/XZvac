@@ -14,6 +14,8 @@ export interface XzHook {
   text(): string;
   screen(): string;
   alt(): boolean;
+  activeTab(): string;
+  tabs(): string[];
 }
 
 declare global {
@@ -146,6 +148,30 @@ export async function importFiles(page: Page, files: FilePayload[]): Promise<str
 
 export function textFile(name: string, text: string): FilePayload {
   return { name, mimeType: 'text/plain', buffer: Buffer.from(text, 'utf8') };
+}
+
+/** A tiny valid PCM WAV file (mono, 8 kHz, 16-bit) for the media player tab. */
+export function wavFile(name: string, seconds = 0.25, hz = 440): FilePayload {
+  const rate = 8000;
+  const samples = Math.floor(rate * seconds);
+  const buf = Buffer.alloc(44 + samples * 2);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + samples * 2, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) {
+    buf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / rate) * 8000), 44 + i * 2);
+  }
+  return { name, mimeType: 'audio/wav', buffer: buf };
 }
 
 export async function sha256Hex(text: string): Promise<string> {

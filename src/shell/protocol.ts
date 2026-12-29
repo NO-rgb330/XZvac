@@ -31,6 +31,8 @@ export interface MainApi {
   enterScreen(kind: ScreenKind): Promise<KeyStream>;
   setTitle(title: string): void;
   setUploads(on: boolean): void;
+  /** Add (or switch to) a tool tab: notepad, media player or summariser. */
+  openTab(kind: ToolTabKind): Promise<TabOpenResult>;
   applySetting(key: string, value: unknown): void;
   runEval(code: string, timeoutMs: number): Promise<string>;
   applyUpdate(): Promise<boolean>;
@@ -50,6 +52,71 @@ export interface MainApi {
 }
 
 export type ScreenKind = 'bios' | 'pager' | 'nano';
+
+/** The tabs that can be added next to the command line tab. */
+export type ToolTabKind = 'notepad' | 'media' | 'summariser';
+
+export interface TabOpenResult {
+  ok: boolean;
+  /** True when the tab was created; false when an existing one was brought to the front. */
+  opened: boolean;
+  title: string;
+  error?: string;
+}
+
+export interface TabTextFile {
+  path: string;
+  name: string;
+  size: number;
+  /** Files over 2 MB open read-only in the tab. */
+  readOnly: boolean;
+}
+
+export type TabReadText =
+  | { ok: true; path: string; name: string; text: string; eol: '\n' | '\r\n'; bom: boolean; readOnly: boolean; size: number }
+  | { ok: false; error: string };
+
+export type TabWriteText =
+  | { ok: true; path: string; name: string; size: number }
+  | { ok: false; error: string };
+
+export interface TabMediaFile {
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+  kind: 'audio' | 'video' | 'image';
+}
+
+export type TabOpenMedia =
+  | { ok: true; name: string; mime: string; kind: 'audio' | 'video' | 'image'; blob: Blob }
+  | { ok: false; error: string };
+
+export interface TabSnapshotInfo {
+  id: string;
+  message: string;
+  at: number;
+  files: number;
+}
+
+export interface TabSummaryResult {
+  ok: boolean;
+  text: string;
+  draft: string;
+  hasChanges: boolean;
+  hasSnapshot: boolean;
+  filesChanged: number;
+  added: number;
+  removed: number;
+  walkthrough: string[];
+  issues: string[];
+  snapshots: TabSnapshotInfo[];
+  at: number;
+}
+
+export type TabCommitResult =
+  | { ok: true; id: string; message: string; files: number; kept: number }
+  | { ok: false; error: string };
 
 export interface PreviewSibling {
   name: string;
@@ -121,4 +188,12 @@ export interface CoreApi {
   releaseIdle(): Promise<void>;
   screenDone(): Promise<void>;
   runQuiet(line: string): Promise<number>;
+  // Tool tab helpers (Notepad, Media player, Summariser). Paths are virtual paths under /home/user.
+  tabListText(): Promise<TabTextFile[]>;
+  tabReadText(path: string): Promise<TabReadText>;
+  tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean): Promise<TabWriteText>;
+  tabListMedia(): Promise<TabMediaFile[]>;
+  tabOpenMedia(path: string): Promise<TabOpenMedia>;
+  tabSummary(): Promise<TabSummaryResult>;
+  tabCommit(message: string): Promise<TabCommitResult>;
 }

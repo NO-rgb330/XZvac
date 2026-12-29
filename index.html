@@ -11,107 +11,294 @@
   <link rel="preload" as="font" type="font/woff" href="./fonts/IBM_VGA_8x16.woff" crossorigin>
   <style>
     @font-face { font-family: "XZ VGA"; src: url("./fonts/IBM_VGA_8x16.woff") format("woff"); font-display: block; }
-    :root { --bg:#0c0c0c; --fg:#cccccc; --bar:#ffffff; --bar-fg:#000000; --accent:#2b579a; --vga:"XZ VGA",Consolas,monospace; }
+    :root { --bg:#0c0c0c; --fg:#cccccc; --accent:#2b579a; --vga:"XZ VGA"; }
     * { box-sizing: border-box; }
-    html,body { margin:0; height:100%; background:#000; overflow:hidden; color:var(--fg); }
-    body { font:12px "Segoe UI",system-ui,sans-serif; }
+    html, body { margin:0; height:100%; background:#0c0c0c; overflow:hidden; color:var(--fg); font:16px/1.25 var(--vga); }
+    body, button, input, textarea, select, pre, code, dialog { font-family:var(--vga); }
     [hidden] { display:none !important; }
-    #win { position:fixed; inset:0; display:flex; flex-direction:column; background:var(--bg); border:1px solid var(--accent); }
-    body.windowed { background:#000; }
-    body.windowed #win { inset:auto; left:50%; top:50%; transform:translate(-50%,-50%); width:min(1040px,92vw); height:min(680px,86vh); box-shadow:0 18px 60px #000c; }
-    #titlebar { display:flex; align-items:center; gap:8px; height:30px; padding-left:8px; background:var(--bar); color:var(--bar-fg);
-                font:12px "Segoe UI",system-ui,sans-serif; user-select:none; flex:none; }
-    #titlebar img { width:16px; height:16px; flex:none; }
-    #title { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    #uploads-badge { font-size:11px; padding:1px 6px; border-radius:3px; background:#c50f1f; color:#fff; }
-    #titlebar .tb { width:46px; height:30px; border:0; background:transparent; color:inherit; font:inherit; font-size:14px; line-height:1; cursor:default; }
-    #titlebar .tb:hover { background:#e5e5e5; }
-    #titlebar .tb.close:hover { background:#e81123; color:#fff; }
+    .spacer { flex:1; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline:1px solid #ffffff; outline-offset:-1px; }
+    /* xterm ships a .xterm { font-family: monospace } rule; override it so even its helper nodes stay IBM VGA. */
+    body .xterm, body .xterm * { font-family:var(--vga) !important; }
+
+    /* Full-tab workspace: sharp edges, flat cmd colours, IBM VGA text only. */
+    #win { position:fixed; inset:0; display:flex; flex-direction:column; background:var(--bg); }
+    #tabbar { display:flex; align-items:stretch; gap:2px; height:38px; padding:4px 6px 0; background:#101010; border-bottom:1px solid #2f2f2f; flex:none; user-select:none; }
+    #tabs { display:flex; align-items:stretch; gap:2px; height:100%; overflow:hidden; min-width:0; }
+    .tab { display:flex; align-items:center; height:100%; min-width:0; max-width:280px; border:1px solid transparent; border-bottom:0; background:transparent; color:#9b9b9b; font:16px/1 var(--vga); cursor:default; }
+    .tab:hover { background:#1a1a1a; color:#e0e0e0; }
+    .tab.active { background:#0c0c0c; color:#ffffff; border-color:#2f2f2f; box-shadow:inset 0 2px 0 #e8e8e8; }
+    button.tab { padding:0 14px 0 12px; }
+    .tab .tab-main { display:flex; align-items:center; gap:8px; height:100%; padding:0 10px 0 12px; min-width:0; border:0; background:transparent; color:inherit; font:inherit; cursor:default; }
+    .tab-ico { width:16px; flex:none; display:flex; align-items:center; justify-content:center; }
+    .tab-ico img { display:block; width:16px; height:16px; image-rendering:pixelated; }
+    .tab-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .tab .tab-x { flex:none; width:26px; height:26px; margin-right:4px; padding:0; border:0; background:transparent; color:#9b9b9b; font:16px/1 var(--vga); cursor:default; }
+    .tab .tab-x:hover { background:#c50f1f; color:#ffffff; }
+    #tab-add-wrap { position:relative; display:flex; align-items:center; margin-left:2px; }
+    #tab-add { width:32px; height:30px; border:0; background:transparent; color:#c4c4c4; font:16px/1 var(--vga); cursor:default; }
+    #tab-add:hover { background:#242424; color:#ffffff; }
+    #tab-add[aria-expanded="true"] { background:#2b579a; color:#ffffff; }
+    #tab-menu { position:absolute; left:0; top:34px; z-index:75; min-width:350px; padding:2px; background:#101010; border:1px solid #555555; box-shadow:4px 4px 0 #000000; }
+    #tab-menu button { display:flex; flex-direction:column; align-items:flex-start; width:100%; padding:6px 10px; border:0; background:#101010; color:#e6e6e6; font:16px/1.15 var(--vga); text-align:left; cursor:default; }
+    #tab-menu button:hover, #tab-menu button:focus-visible { background:#2b579a; color:#ffffff; outline:0; }
+    #tab-menu small { color:#a8a8a8; font-size:16px; }
+    #tab-menu button:hover small, #tab-menu button:focus-visible small { color:#dbe6f5; }
+    #uploads-badge { margin-left:auto; flex:none; align-self:center; padding:2px 6px; background:#c50f1f; color:#ffffff; font:16px/1 var(--vga); }
+
     #screen { position:relative; flex:1; min-height:0; background:var(--bg); }
-    #term, #splash { position:absolute; inset:0; }
-    #term { padding:6px 8px; }
-    #splash { display:grid; place-content:center; justify-items:center; background:var(--bg); color:var(--fg);
-              font:clamp(8px,1.55vw,16px)/1.05 var(--vga); z-index:2; overflow:hidden; user-select:none; padding:8px; }
-    #splash-art { margin:0; font:inherit; white-space:pre; }
-    #splash-step { text-align:center; margin-top:14px; font:12px "Segoe UI",system-ui,sans-serif; color:#8a8a8a; white-space:pre-wrap; }
-    #splash.locked { cursor:pointer; }
-    #splash-msg { margin:0; white-space:pre-wrap; text-align:center; font:14px/1.6 var(--vga); color:#cccccc; padding:0 16px; }
+    .tab-panel { position:absolute; inset:0; }
+    #tab-cmd { background:var(--bg); }
+    #term { position:absolute; inset:0; padding:6px 8px; }
+
+    /* Splash: monochrome skull from the reference art, glitch copies, hard scan band,
+       and the word XZvac behind it, fading in 2 s after the skull appears. */
+    #splash { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center; background:var(--bg); color:#c9c9c9; overflow:hidden; user-select:none; padding:10px; }
+    #splash.leaving { opacity:0; transition:opacity .24s steps(6,end); pointer-events:none; }
     body.splash-off #splash { display:none; }
-    #taskbar { position:fixed; left:0; right:0; bottom:0; height:36px; background:#111; border-top:1px solid #2b579a; display:flex; align-items:center; padding:0 8px; z-index:40; }
-    #taskbar button { display:flex; align-items:center; gap:6px; height:28px; padding:0 12px; background:#222; color:#ddd; border:1px solid #333; border-bottom:2px solid #2b579a; font:12px "Segoe UI",system-ui,sans-serif; }
-    #taskbar button:hover { background:#2a2a2a; }
-    #taskbar img { width:16px; height:16px; }
-    body.minimised #win { display:none; }
-    body:not(.minimised) #taskbar { display:none; }
-    #drop-overlay { position:fixed; inset:0; z-index:60; display:grid; place-content:center; pointer-events:none;
-                    background:#0c0c0ce6; border:3px dashed #3a96dd; color:#e8e8e8; font:20px var(--vga); }
-    #close-screen { position:fixed; inset:0; z-index:80; background:#000; color:#999; display:grid; place-content:center; text-align:center;
-                    font:16px var(--vga); gap:10px; }
-    #moved-screen { position:fixed; inset:0; z-index:79; background:#0c0c0c; color:#ccc; display:grid; place-content:center; text-align:center;
-                    font:16px/1.6 var(--vga); padding:20px; }
-    /* Preview dialog */
-    dialog#preview { padding:0; border:1px solid var(--accent); background:#0c0c0c; color:#ccc; max-width:96vw; max-height:94vh; min-width:min(420px,92vw);
-                     box-shadow:0 12px 50px #000c; }
-    dialog#preview::backdrop { background:#000a; }
-    .pv-bar { display:flex; align-items:center; gap:8px; height:28px; padding:0 0 0 8px; background:#fff; color:#000; font:12px "Segoe UI",sans-serif; }
+    /* The stage reserves room below the 16-row skull for the 6-row wordmark (3.91em). */
+    .splash-stage { --s:clamp(11px,4.4vmin,54px); position:relative; flex:none; width:calc(var(--s)*12.5); height:calc(var(--s)*16); margin-bottom:calc(var(--s)*3.91); font:var(--s)/1 var(--vga); }
+    /* ANSI Shadow block wordmark "XZvac": 41 columns x 6 rows, drawn with full blocks and
+       double-line shadow characters (IBM VGA has every glyph). It sits fully underneath
+       the skull, never blocked by it, centred below the jaw and as bright as the skull.
+       The two hard text-shadows close the hairline seams between block cells at any size.
+       It fades in over 1.5 s, starting 2 s after the skull appears. */
+    #splash-word { position:absolute; left:50%; top:calc(var(--s)*16.55); transform:translateX(-50%); z-index:1; margin:0; font:inherit; font-size:calc(var(--s)*0.56); line-height:1; letter-spacing:0; white-space:pre; color:#c9c9c9; opacity:1; pointer-events:none; text-shadow:0.07em 0 0 #c9c9c9, 0 0.07em 0 #c9c9c9; }
+    #splash-art, .splash-glitch { position:absolute; left:0; top:0; margin:0; font:inherit; line-height:1; white-space:pre; background:transparent; }
+    #splash-art { z-index:3; color:#c9c9c9; }
+    .splash-glitch { z-index:2; opacity:0; pointer-events:none; }
+    #splash-g1 { color:#ff4d6d; }
+    #splash-g2 { color:#39d5ff; }
+    #splash-scan { position:absolute; left:0; top:0; z-index:4; width:calc(var(--s)*12.5); height:calc(var(--s)*16); overflow:hidden; pointer-events:none; }
+    #splash-scan::before { content:""; position:absolute; left:0; right:0; top:-20%; height:12%; opacity:0; background:rgba(255,255,255,.13); border-top:1px solid rgba(255,255,255,.32); border-bottom:1px solid rgba(255,255,255,.32); }
+    .splash-grid { position:absolute; inset:0; z-index:5; pointer-events:none; background:repeating-linear-gradient(to bottom, rgba(0,0,0,.22) 0 1px, transparent 1px 4px); }
+    #splash-step { position:relative; z-index:6; margin-top:1em; text-align:center; font:16px/1.25 var(--vga); color:#9a9a9a; white-space:pre-wrap; }
+    #splash-msg { position:relative; z-index:6; margin:0; padding:0 16px; white-space:pre-wrap; text-align:center; font:16px/1.5 var(--vga); color:#cccccc; }
+    #splash.go #splash-art { animation:skull-in .8s cubic-bezier(.2,.7,.2,1) both; }
+    #splash.go #splash-word { animation:word-in 1.5s ease-in-out 2s both; }
+    #splash.go #splash-g1 { animation:glitch-r 3.2s steps(1,end) .55s infinite; }
+    #splash.go #splash-g2 { animation:glitch-c 3.2s steps(1,end) .55s infinite; }
+    #splash.go #splash-scan::before { animation:scan-sweep 2.6s steps(24,end) .45s infinite; }
+    @keyframes skull-in {
+      0% { opacity:0; clip-path:inset(0 0 100% 0); transform:translateY(-.1em); filter:brightness(2.2); }
+      25% { opacity:1; }
+      42% { clip-path:inset(0 0 0 0); transform:translateX(.04em); filter:brightness(1.5); }
+      50% { opacity:.35; }
+      56% { opacity:1; transform:translateX(-.03em); filter:brightness(1.25); }
+      62% { transform:none; }
+      100% { opacity:1; clip-path:inset(0 0 0 0); transform:none; filter:brightness(1); }
+    }
+    @keyframes word-in { 0% { opacity:0; } 100% { opacity:1; } }
+    @keyframes glitch-r {
+      0%,7%,61%,68%,100% { opacity:0; transform:none; clip-path:inset(0 0 0 0); }
+      2% { opacity:.6; transform:translate(-.09em,.02em); clip-path:inset(12% 0 55% 0); }
+      4% { opacity:.5; transform:translate(.08em,-.03em); clip-path:inset(58% 0 8% 0); }
+      6% { opacity:.4; transform:translate(-.04em,0); clip-path:inset(30% 0 30% 0); }
+      63% { opacity:.45; transform:translate(-.07em,0); clip-path:inset(70% 0 4% 0); }
+      66% { opacity:.35; transform:translate(.06em,.03em); clip-path:inset(8% 0 72% 0); }
+    }
+    @keyframes glitch-c {
+      0%,7%,61%,68%,100% { opacity:0; transform:none; clip-path:inset(0 0 0 0); }
+      2% { opacity:.5; transform:translate(.08em,-.02em); clip-path:inset(58% 0 10% 0); }
+      4% { opacity:.55; transform:translate(-.07em,.03em); clip-path:inset(14% 0 52% 0); }
+      6% { opacity:.35; transform:translate(.04em,0); clip-path:inset(36% 0 24% 0); }
+      63% { opacity:.4; transform:translate(.06em,.01em); clip-path:inset(10% 0 70% 0); }
+      66% { opacity:.35; transform:translate(-.06em,-.02em); clip-path:inset(64% 0 8% 0); }
+    }
+    @keyframes scan-sweep {
+      0% { top:-20%; opacity:0; }
+      10% { opacity:1; }
+      90% { opacity:1; }
+      100% { top:100%; opacity:0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #splash.go #splash-art, #splash.go #splash-word, #splash.go #splash-g1, #splash.go #splash-g2, #splash.go #splash-scan::before { animation:none !important; }
+      .splash-glitch, #splash-scan { display:none; }
+      #splash.leaving { transition:none; }
+    }
+
+    /* Tool tabs: Notepad, Media player, Summariser. Flat blocks, 1px hard borders. */
+    .tool-panel { background:#0c0c0c; color:#cccccc; font:16px/1.25 var(--vga); }
+    .tool-wrap { display:flex; height:100%; min-height:0; }
+    .tool-side { width:300px; flex:none; display:flex; flex-direction:column; min-height:0; background:#101010; border-right:1px solid #2a2a2a; }
+    .tool-side-head { display:flex; align-items:center; justify-content:space-between; flex:none; padding:8px 10px; border-bottom:1px solid #2a2a2a; background:#0c0c0c; color:#bfbfbf; font:16px/1 var(--vga); text-transform:uppercase; }
+    .tool-list { flex:1; min-height:0; overflow:auto; padding:2px; }
+    .tool-item { display:flex; flex-direction:column; align-items:flex-start; width:100%; padding:5px 8px; border:0; background:transparent; color:#cfcfcf; font:16px/1.2 var(--vga); text-align:left; cursor:default; }
+    .tool-item:hover { background:#1b1b1b; }
+    .tool-item.active { background:#2b579a; color:#ffffff; }
+    .tool-item small { color:#8f8f8f; font-size:16px; }
+    .tool-item.active small { color:#d6e2f5; }
+    .tool-empty { padding:12px 10px; color:#8f8f8f; font:16px/1.35 var(--vga); }
+    .tool-main { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; }
+    .mini, .tb-btn { border:1px solid #555555; background:#1a1a1a; color:#dddddd; font:16px/1.1 var(--vga); padding:4px 10px; cursor:default; }
+    .mini { padding:2px 8px; background:#101010; }
+    .mini:hover, .tb-btn:hover { background:#2d2d2d; color:#ffffff; }
+    .tb-btn.primary { background:#2b579a; border-color:#3a6db8; color:#ffffff; }
+    .tb-btn.primary:hover { background:#3567b3; }
+    .tb-btn:disabled, .mini:disabled { opacity:.45; }
+    .tool-head { display:flex; align-items:center; gap:10px; flex:none; min-height:38px; padding:5px 10px; background:#101010; border-bottom:1px solid #2a2a2a; }
+    .tool-foot { display:flex; align-items:center; gap:16px; flex:none; overflow:hidden; white-space:nowrap; padding:5px 10px; background:#101010; border-top:1px solid #2a2a2a; color:#9a9a9a; font:16px/1.1 var(--vga); }
+    #nt-text { flex:1; min-height:0; resize:none; border:0; outline:0; background:#0c0c0c; color:#cccccc; padding:8px 10px; font:16px/1.25 var(--vga); tab-size:4; white-space:pre; overflow:auto; caret-color:#ffffff; }
+    #nt-text[readonly] { color:#9a9a9a; }
+    .nt-name { width:320px; max-width:40vw; padding:4px 8px; border:1px solid #444444; background:#0c0c0c; color:#eeeeee; font:16px/1.1 var(--vga); }
+    .nt-name[readonly] { border-color:transparent; background:transparent; padding-left:0; }
+    .nt-state { color:#8f8f8f; font:16px/1 var(--vga); white-space:nowrap; }
+    .tool-msg.err { color:#ff8f8f; }
+    .mp-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#eeeeee; }
+    .mp-info { color:#8f8f8f; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .mp-stage { position:relative; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; padding:12px; background:#000000; }
+    .mp-stage video { max-width:100%; max-height:100%; background:#000000; }
+    .mp-stage audio { width:min(560px,86%); }
+    .mp-stage img { max-width:100%; max-height:100%; object-fit:contain; }
+    .mp-idle { color:#8a8a8a; text-align:center; }
+    .sm-title { color:#eeeeee; }
+    .sm-meta { color:#8f8f8f; white-space:nowrap; }
+    .sm-text { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:auto; background:#0c0c0c; color:#cccccc; font:16px/1.25 var(--vga); white-space:pre; tab-size:4; }
+    .sm-commit { display:flex; align-items:center; gap:8px; flex:none; padding:6px 10px; background:#101010; border-top:1px solid #2a2a2a; }
+    .sm-label { color:#9a9a9a; white-space:nowrap; }
+    .sm-input { flex:1; min-width:0; padding:4px 8px; border:1px solid #444444; background:#0c0c0c; color:#eeeeee; font:16px/1.1 var(--vga); }
+
+    /* Overlays and dialog: VGA text, square corners, hard offset shadows. */
+    #drop-overlay { position:fixed; inset:0; z-index:60; display:grid; place-content:center; pointer-events:none; background:#0c0c0ce6; border:3px dashed #3a96dd; color:#e8e8e8; font:24px/1.2 var(--vga); }
+    #moved-screen { position:fixed; inset:0; z-index:79; background:#0c0c0c; color:#cccccc; display:grid; place-content:center; text-align:center; font:16px/1.5 var(--vga); padding:20px; }
+    dialog#preview { padding:0; border:1px solid #555555; background:#0c0c0c; color:#cccccc; max-width:96vw; max-height:94vh; min-width:min(420px,92vw); box-shadow:6px 6px 0 #000000; }
+    dialog#preview::backdrop { background:#000c; }
+    .pv-bar { display:flex; align-items:center; gap:8px; height:34px; padding:0 0 0 8px; background:#ffffff; color:#000000; font:16px/1 var(--vga); }
     .pv-bar .pv-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .pv-bar button { width:38px; height:28px; border:0; background:transparent; color:#000; font:14px "Segoe UI",sans-serif; }
-    .pv-bar button:hover { background:#e81123; color:#fff; }
-    .pv-body { display:flex; align-items:center; justify-content:center; background:#000; min-height:180px; max-height:calc(94vh - 60px); overflow:auto; }
-    .pv-body img { display:block; max-width:92vw; max-height:calc(92vh - 64px); background:#111; }
-    .pv-body.tiny img { max-width:none; }
-    .pv-body video { max-width:92vw; max-height:calc(92vh - 64px); background:#000; }
-    .pv-body pre { margin:0; padding:12px 14px; width:min(880px,92vw); max-height:calc(92vh - 64px); overflow:auto; color:#ccc; background:#0c0c0c;
-                   font:14px/1.25 var(--vga); white-space:pre-wrap; word-break:break-word; }
-    .pv-body .pv-audio { padding:28px; display:flex; flex-direction:column; gap:12px; align-items:center; color:#aaa; }
-    .pv-foot { display:flex; gap:12px; align-items:center; padding:5px 10px; background:#1a1a1a; color:#9a9a9a; font:11px "Segoe UI",sans-serif; }
+    .pv-bar button { width:36px; height:34px; border:0; background:transparent; color:#000000; font:16px/1 var(--vga); }
+    .pv-bar button:hover { background:#e81123; color:#ffffff; }
+    .pv-body { display:flex; align-items:center; justify-content:center; background:#000000; min-height:180px; max-height:calc(94vh - 66px); overflow:auto; }
+    .pv-body img { display:block; max-width:92vw; max-height:calc(92vh - 70px); background:#111111; }
+    .pv-body.tiny img { max-width:none; image-rendering:pixelated; }
+    .pv-body video { max-width:92vw; max-height:calc(92vh - 70px); background:#000000; }
+    .pv-body pre { margin:0; padding:10px 12px; width:min(880px,92vw); max-height:calc(92vh - 70px); overflow:auto; color:#cccccc; background:#0c0c0c; font:16px/1.25 var(--vga); white-space:pre-wrap; word-break:break-word; }
+    .pv-body .pv-audio { padding:28px; display:flex; flex-direction:column; gap:12px; align-items:center; color:#aaaaaa; }
+    .pv-foot { display:flex; gap:12px; align-items:center; padding:4px 10px; background:#101010; border-top:1px solid #2a2a2a; color:#9a9a9a; font:16px/1 var(--vga); }
     .pv-foot .spacer { flex:1; }
-    .pv-foot button { background:#2a2a2a; color:#ddd; border:1px solid #444; font:11px "Segoe UI",sans-serif; padding:2px 8px; }
-    /* Notepad overlay */
-    #notepad { position:fixed; z-index:30; left:50%; top:50%; transform:translate(-50%,-50%); width:min(860px,94vw); height:min(600px,88vh);
-               display:flex; flex-direction:column; background:#0c0c0c; border:1px solid var(--accent); box-shadow:0 16px 50px #000d; color:#ccc; }
-    .np-bar { display:flex; align-items:center; height:28px; background:#fff; color:#000; font:12px "Segoe UI",sans-serif; padding-left:8px; gap:8px; flex:none; }
-    .np-bar .np-title { flex:1; }
-    .np-bar button { width:38px; height:28px; border:0; background:transparent; }
-    .np-bar button:hover { background:#e81123; color:#fff; }
-    #np-text { flex:1; resize:none; border:0; outline:0; background:#0c0c0c; color:#ccc; padding:8px 10px; font:16px/1.25 var(--vga); tab-size:4; white-space:pre; overflow:auto; }
-    #np-text.consolas { font-family:Consolas,"Cascadia Mono",monospace; }
-    .np-foot { display:flex; gap:14px; padding:4px 10px; background:#1a1a1a; color:#aaa; font:11px "Segoe UI",sans-serif; flex:none; }
-    .np-foot .spacer { flex:1; }
-    #np-ask { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); background:#161616; border:1px solid #3a96dd; padding:14px 16px; font:13px "Segoe UI",sans-serif; min-width:340px; box-shadow:0 8px 30px #000; }
-    #np-ask input { width:100%; background:#0c0c0c; color:#ccc; border:1px solid #444; padding:4px 6px; font:14px var(--vga); }
-    #np-ask .row { display:flex; gap:8px; margin-top:10px; justify-content:flex-end; }
-    #np-ask button { background:#2a2a2a; color:#ddd; border:1px solid #444; padding:3px 10px; font:12px "Segoe UI",sans-serif; }
-    #np-ask button.primary { background:#2b579a; color:#fff; border-color:#3a6db8; }
-    body.dimmed #win::after { content:""; position:absolute; inset:0; background:#0008; pointer-events:none; }
+    .pv-foot button { background:#1a1a1a; color:#dddddd; border:1px solid #555555; font:16px/1.1 var(--vga); padding:2px 8px; }
+    .pv-foot button:hover { background:#2d2d2d; color:#ffffff; }
+    #notepad { position:fixed; z-index:30; left:50%; top:50%; transform:translate(-50%,-50%); width:min(880px,94vw); height:min(620px,88vh); display:flex; flex-direction:column; background:#0c0c0c; border:1px solid #555555; box-shadow:6px 6px 0 #000000; color:#cccccc; }
+    .np-bar { display:flex; align-items:center; height:34px; background:#ffffff; color:#000000; font:16px/1 var(--vga); padding-left:8px; gap:8px; flex:none; }
+    .np-bar .np-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .np-bar button { width:36px; height:34px; border:0; background:transparent; color:#000000; font:16px/1 var(--vga); }
+    .np-bar button:hover { background:#e81123; color:#ffffff; }
+    #np-text { flex:1; resize:none; border:0; outline:0; background:#0c0c0c; color:#cccccc; padding:8px 10px; font:16px/1.25 var(--vga); tab-size:4; white-space:pre; overflow:auto; caret-color:#ffffff; }
+    .np-foot { display:flex; gap:16px; padding:5px 10px; background:#101010; border-top:1px solid #2a2a2a; color:#9a9a9a; font:16px/1.1 var(--vga); flex:none; }
+    #np-ask { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); background:#101010; border:1px solid #ffffff; padding:14px 16px; font:16px/1.3 var(--vga); min-width:400px; box-shadow:4px 4px 0 #000000; }
+    #np-ask input { width:100%; background:#0c0c0c; color:#eeeeee; border:1px solid #555555; padding:4px 6px; font:16px/1.2 var(--vga); }
+    #np-ask .row { display:flex; gap:8px; margin-top:12px; justify-content:flex-end; }
+    #np-ask button { background:#1a1a1a; color:#dddddd; border:1px solid #555555; padding:3px 10px; font:16px/1.2 var(--vga); }
+    #np-ask button:hover { background:#2d2d2d; color:#ffffff; }
+    #np-ask button.primary { background:#2b579a; color:#ffffff; border-color:#3a6db8; }
+    #np-ask button.primary:hover { background:#3567b3; }
+    body.dimmed #win::after { content:""; position:absolute; inset:0; background:#0008; pointer-events:none; z-index:20; }
   </style>
 </head>
 <body>
   <div id="win">
-    <div id="titlebar">
-      <img src="./icons/xz.svg" alt="" aria-hidden="true">
-      <span id="title">XZvac Command Prompt</span>
+    <div id="tabbar">
+      <div id="tabs" role="tablist" aria-label="XZvac tabs">
+        <button type="button" class="tab cmd active" id="tab-btn-cmd" role="tab" aria-selected="true" data-tab="cmd" title="Command Prompt"><span class="tab-ico"><img src="./icons/xz.svg" alt=""></span><span class="tab-label">Command Prompt</span></button>
+      </div>
+      <div id="tab-add-wrap">
+        <button id="tab-add" type="button" aria-label="Add a tab" title="Add a tab" aria-haspopup="menu" aria-expanded="false">+</button>
+        <div id="tab-menu" role="menu" aria-label="Add a tab" hidden>
+          <button type="button" role="menuitem" data-tab="notepad"><span>Notepad</span><small>Edit text files</small></button>
+          <button type="button" role="menuitem" data-tab="media"><span>Media player</span><small>Play audio, video and images</small></button>
+          <button type="button" role="menuitem" data-tab="summariser"><span>Summariser</span><small>Review changes and save checkpoints</small></button>
+        </div>
+      </div>
       <span id="uploads-badge" hidden>[uploads on]</span>
-      <button class="tb" id="btn-min" aria-label="Minimise" title="Minimise">&#8211;</button>
-      <button class="tb" id="btn-max" aria-label="Maximise" title="Maximise">&#9633;</button>
-      <button class="tb close" id="btn-close" aria-label="Close" title="Close">&#215;</button>
     </div>
     <div id="screen">
-      <div id="term" role="application" aria-label="XZvac terminal"></div>
-      <div id="splash" role="status" aria-live="polite" aria-label="XZvac is loading">
-        <pre id="splash-art" aria-hidden="true"><!-- SKULL --></pre>
-        <div id="splash-step" hidden></div>
-        <pre id="splash-msg" hidden></pre>
-      </div>
+      <section id="tab-cmd" class="tab-panel" role="tabpanel" aria-label="Command Prompt">
+        <div id="term" role="application" aria-label="XZvac terminal"></div>
+        <div id="splash" role="status" aria-live="polite" aria-label="XZvac is loading">
+          <div id="splash-stage" class="splash-stage">
+            <pre id="splash-word" role="img" aria-label="XZvac">██╗  ██╗███████╗██╗   ██╗ █████╗  ██████╗
+╚██╗██╔╝╚══███╔╝██║   ██║██╔══██╗██╔════╝
+ ╚███╔╝   ███╔╝ ██║   ██║███████║██║
+ ██╔██╗  ███╔╝  ╚██╗ ██╔╝██╔══██║██║
+██╔╝ ██╗███████╗ ╚████╔╝ ██║  ██║╚██████╗
+╚═╝  ╚═╝╚══════╝  ╚═══╝  ╚═╝  ╚═╝ ╚═════╝</pre>
+            <pre id="splash-g1" class="splash-glitch" aria-hidden="true"></pre>
+            <pre id="splash-g2" class="splash-glitch" aria-hidden="true"></pre>
+            <pre id="splash-art" aria-hidden="true"><!-- SKULL --></pre>
+            <div id="splash-scan" aria-hidden="true"></div>
+            <div class="splash-grid" aria-hidden="true"></div>
+          </div>
+          <div id="splash-step" hidden></div>
+          <pre id="splash-msg" hidden></pre>
+        </div>
+      </section>
+
+      <section id="tab-notepad" class="tab-panel tool-panel" role="tabpanel" aria-label="Notepad" hidden>
+        <div class="tool-wrap">
+          <aside class="tool-side">
+            <div class="tool-side-head"><span>Text files</span><button id="nt-new" class="mini" type="button">New</button></div>
+            <div id="nt-files" class="tool-list" role="listbox" aria-label="Text files"></div>
+            <div id="nt-empty" class="tool-empty">No text files yet. Import one, or click New to write one.</div>
+          </aside>
+          <div class="tool-main">
+            <div class="tool-head">
+              <input id="nt-name" class="nt-name" type="text" spellcheck="false" autocomplete="off" aria-label="File name" value="untitled.txt">
+              <span id="nt-state" class="nt-state">New file</span>
+              <span class="spacer"></span>
+              <button id="nt-save" class="tb-btn primary" type="button">Save</button>
+              <button id="nt-reload" class="tb-btn" type="button" title="Reopen the file from XZvac, discarding edits">Reload</button>
+            </div>
+            <textarea id="nt-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="Notepad text"></textarea>
+            <div class="tool-foot"><span id="nt-msg" class="tool-msg"></span><span class="spacer"></span><span id="nt-pos">Ln 1, Col 1</span><span id="nt-enc">UTF-8</span><span id="nt-eol">LF</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-media" class="tab-panel tool-panel" role="tabpanel" aria-label="Media player" hidden>
+        <div class="tool-wrap">
+          <aside class="tool-side">
+            <div class="tool-side-head"><span>Media</span><button id="mp-refresh" class="mini" type="button">Refresh</button></div>
+            <div id="mp-files" class="tool-list" role="listbox" aria-label="Media files"></div>
+            <div id="mp-empty" class="tool-empty">No audio, video or images yet. Import some with 'import'.</div>
+          </aside>
+          <div class="tool-main">
+            <div class="tool-head"><span id="mp-title" class="mp-title">Nothing playing</span><span class="spacer"></span><span id="mp-info" class="mp-info"></span></div>
+            <div class="mp-stage">
+              <video id="mp-video" controls playsinline hidden></video>
+              <audio id="mp-audio" controls hidden></audio>
+              <img id="mp-image" alt="" hidden>
+              <div id="mp-idle" class="mp-idle">Choose a file from the list to play it.</div>
+            </div>
+            <div class="tool-foot"><button id="mp-prev" class="tb-btn" type="button">Prev</button><button id="mp-next" class="tb-btn" type="button">Next</button><span id="mp-status" class="tool-msg">Ready.</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-summariser" class="tab-panel tool-panel" role="tabpanel" aria-label="Summariser" hidden>
+        <div class="tool-wrap">
+          <aside class="tool-side">
+            <div class="tool-side-head"><span>Checkpoints</span><button id="sm-refresh" class="mini" type="button">Refresh</button></div>
+            <div id="sm-snaps" class="tool-list" role="listbox" aria-label="Checkpoints"></div>
+            <div id="sm-empty" class="tool-empty">No checkpoints yet.</div>
+          </aside>
+          <div class="tool-main">
+            <div class="tool-head"><span class="sm-title">Summariser</span><span id="sm-meta" class="sm-meta"></span><span class="spacer"></span><button id="sm-refresh2" class="tb-btn" type="button">Refresh</button></div>
+            <pre id="sm-text" class="sm-text" tabindex="0" aria-label="Summary"></pre>
+            <div class="sm-commit">
+              <label class="sm-label" for="sm-message">Checkpoint message</label>
+              <input id="sm-message" class="sm-input" type="text" maxlength="120" spellcheck="false" autocomplete="off" placeholder="What changed?">
+              <button id="sm-save" class="tb-btn primary" type="button">Save checkpoint</button>
+            </div>
+            <div class="tool-foot"><span id="sm-msg" class="tool-msg">Rule-based summary; works without a model.</span></div>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
-  <div id="taskbar" hidden><button id="taskbar-btn" type="button"><img src="./icons/xz.svg" alt="">XZvac Command Prompt</button></div>
   <div id="drop-overlay" hidden></div>
-  <div id="close-screen" hidden><div>You can close this tab now.</div></div>
   <div id="moved-screen" hidden></div>
   <dialog id="preview" aria-label="Preview"></dialog>
   <div id="notepad" hidden role="dialog" aria-modal="true" aria-label="XZvac Notepad">
-    <div class="np-bar"><span class="np-title" id="np-title">Untitled - XZvac Notepad</span><button id="np-close" aria-label="Close">&#215;</button></div>
+    <div class="np-bar"><span class="np-title" id="np-title">Untitled - XZvac Notepad</span><button id="np-close" aria-label="Close">x</button></div>
     <textarea id="np-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
     <div class="np-foot"><span id="np-mode">Ctrl+S Save&nbsp;&nbsp; Esc Close</span><span class="spacer"></span><span id="np-pos">Ln 1, Col 1</span><span id="np-enc">UTF-8</span><span id="np-eol">LF</span></div>
     <div id="np-ask" hidden>

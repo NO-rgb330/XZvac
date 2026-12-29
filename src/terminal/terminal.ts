@@ -4,23 +4,22 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { themeFor, type ITheme } from './theme';
 
-export const VGA_FAMILY = '"XZ VGA", Consolas, monospace';
-export const CONSOLAS_FAMILY = 'Consolas, "Cascadia Mono", monospace';
+/** The only font XZvac uses anywhere: the IBM VGA 8x16 face. */
+export const VGA_FAMILY = '"XZ VGA"';
 
 export interface TerminalHandle {
   term: Terminal;
   fit: () => void;
   renderer: 'webgl' | 'dom';
   setTheme: (theme: ITheme) => void;
-  setFont: (size: number, family: 'vga' | 'consolas') => void;
+  setFont: (size: number) => void;
   dispose: () => void;
 }
 
-export function createTerminal(host: HTMLElement, opts: { fontSize?: number; family?: 'vga' | 'consolas'; theme?: ITheme } = {}): TerminalHandle {
+export function createTerminal(host: HTMLElement, opts: { fontSize?: number; theme?: ITheme } = {}): TerminalHandle {
   const fontSize = opts.fontSize ?? 16;
-  const family = opts.family ?? 'vga';
   const term = new Terminal({
-    fontFamily: family === 'consolas' ? CONSOLAS_FAMILY : VGA_FAMILY,
+    fontFamily: VGA_FAMILY,
     fontSize,
     cursorBlink: true,
     cursorStyle: 'underline',
@@ -79,9 +78,9 @@ export function createTerminal(host: HTMLElement, opts: { fontSize?: number; fam
     setTheme(theme) {
       term.options.theme = theme;
     },
-    setFont(size, fam) {
+    setFont(size) {
       term.options.fontSize = size;
-      term.options.fontFamily = fam === 'consolas' ? CONSOLAS_FAMILY : VGA_FAMILY;
+      term.options.fontFamily = VGA_FAMILY;
       requestAnimationFrame(() => {
         doFit();
         requestAnimationFrame(doFit);

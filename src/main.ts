@@ -2,9 +2,8 @@ import * as Comlink from 'comlink';
 import { fatalMessage, missingFeatures } from './boot/assert';
 import { formatMB, idleGovernor, memoryMB } from './boot/idle';
 import { acquireWriterLock } from './boot/lock';
-import { createSplash, holdSplash, paintSplash, COMPACT_ART, fitsWideArt } from './boot/splash';
+import { createSplash, holdSplash, SPLASH_REVEAL_MS } from './boot/splash';
 import { applyUpdate as applySwUpdate, checkForUpdate, ensureIsolated, onUpdateReady } from './boot/sw';
-import art from 'virtual:skull-art';
 import type {
   BootReport,
   ClientInfo,
@@ -17,7 +16,10 @@ import type {
   MainApi,
   PreviewRequest,
   ScreenKind,
+  TabOpenResult,
+  ToolTabKind,
 } from './shell/protocol';
+import type { Workspace } from './ui/workspace';
 import { toDisplay } from './shell/paths';
 import { themeFor } from './terminal/theme';
 import { createTerminal, loadVgaFont, type TerminalHandle } from './terminal/terminal';
@@ -51,6 +53,8 @@ function startCore(): CoreHandle {
 
 async function main(): Promise<void> {
   const splash = createSplash();
+  const splashShownAt = performance.now();
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const missing = missingFeatures();
   if (missing.length) {
     splash.showMessage(fatalMessage(missing));
@@ -107,16 +111,15 @@ async function main(): Promise<void> {
   );
 
   const stepTimer = setTimeout(() => {
-    if (!splashDone) splash.setStep('Starting XZvac and loading your files\u2026');
+    if (!splashDone) splash.setStep('Starting XZvac and loading your files...');
   }, 5000);
 
   // -------------------------------------------------------------- terminal + UI
   let fontSize = 16;
-  let fontFamily: 'vga' | 'consolas' = 'vga';
   let shuttingDown = false;
 
   const termHost = document.getElementById('term') as HTMLElement;
-  const handle: TerminalHandle = createTerminal(termHost, { fontSize, family: fontFamily });
+  const handle: TerminalHandle = createTerminal(termHost, { fontSize });
   const term = handle.term;
   const writer = new FrameWriter(term);
   const screens = new ScreenBridge();
@@ -124,14 +127,48 @@ async function main(): Promise<void> {
 
   let unsavedJobs = false;
   let notepadDirty = false;
+  let tabDirty = false;
   window.addEventListener('beforeunload', (e) => {
-    if (unsavedJobs || notepadDirty) {
+    if (unsavedJobs || notepadDirty || tabDirty) {
       e.preventDefault();
       e.returnValue = '';
     }
   });
   const notepad = new Notepad((dirty) => {
     notepadDirty = dirty;
+  });
+
+  // Tabs (Notepad, Media player, Summariser) live in a lazily loaded chunk so the
+  // core command line bundle stays inside its size budget.
+  let workspace: Workspace | undefined;
+  let workspaceLoading: Promise<Workspace> | undefined;
+  const ensureWorkspace = (): Promise<Workspace> => {
+    if (workspace) return Promise.resolve(workspace);
+    workspaceLoading ??= import('./ui/workspace').then(({ createWorkspace }) => {
+      const w = createWorkspace({
+        core: core.api as unknown as CoreApi,
+        onDirtyChange: (dirty) => {
+          tabDirty = dirty;
+        },
+        onShowCmd: () => {
+          idlePoke();
+          term.focus();
+          requestAnimationFrame(() => {
+            if (shuttingDown) return;
+            handle.fit();
+            void core.api.resize(term.cols, term.rows);
+            term.focus();
+          });
+        },
+      });
+      workspace = w;
+      return w;
+    });
+    return workspaceLoading;
+  };
+  document.getElementById('tab-add')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void ensureWorkspace().then((w) => w.toggleMenu());
   });
 
   let cwd = '/home/user';
@@ -177,15 +214,11 @@ async function main(): Promise<void> {
     write: (s: string) => writer.write(s),
     submit: async (line: string) => {
       if (shuttingDown) return;
-      const cmdName = line.trim().split(/\s+/)[0] ?? '';
-      if (cmdName) titleEl.textContent = `XZvac Command Prompt - ${cmdName}`;
       try {
         const res = await core.api.exec(line);
         cwd = res.cwd;
       } catch {
         writer.write('XZvac lost its connection to the core worker. Save a backup in a new tab if you can.\n');
-      } finally {
-        titleEl.textContent = titleForWindow();
       }
       try {
         const hist = await core.api.getHistory();
@@ -232,6 +265,8 @@ async function main(): Promise<void> {
         return lines.join('\n');
       },
       alt: () => term.buffer.active.type === 'alternate',
+      activeTab: () => workspace?.activeTab() ?? 'cmd',
+      tabs: () => workspace?.tabs() ?? ['cmd'],
     },
   });
 
@@ -293,52 +328,10 @@ async function main(): Promise<void> {
     });
   });
 
-  // -------------------------------------------------------------------- window
-  const titleEl = document.getElementById('title') as HTMLElement;
+  // ---------------------------------------------------------------- tab bar status
   const badge = document.getElementById('uploads-badge') as HTMLElement;
-  const upperTitle = (): string => (titleEl.textContent ?? '').toUpperCase();
-  const titleForWindow = (): string => `XZvac Command Prompt${uploadsEnabled() ? ' [uploads on]' : ''}`;
-  void upperTitle;
-
-  const win = document.getElementById('win') as HTMLElement;
-  const taskbar = document.getElementById('taskbar') as HTMLElement;
-  document.getElementById('btn-min')?.addEventListener('click', () => {
-    document.body.classList.add('minimised');
-    taskbar.hidden = false;
-    void win;
-  });
-  document.getElementById('taskbar-btn')?.addEventListener('click', () => {
-    document.body.classList.remove('minimised');
-    taskbar.hidden = true;
-    requestAnimationFrame(() => {
-      handle.fit();
-      term.focus();
-    });
-  });
-  const toggleWindowed = () => {
-    document.body.classList.toggle('windowed');
-    requestAnimationFrame(() => {
-      handle.fit();
-      term.focus();
-    });
-  };
-  document.getElementById('btn-max')?.addEventListener('click', toggleWindowed);
-  document.getElementById('titlebar')?.addEventListener('dblclick', (e) => {
-    if ((e.target as HTMLElement).closest('button')) return;
-    toggleWindowed();
-  });
-  document.getElementById('btn-close')?.addEventListener('click', () => {
-    if (confirm('Close XZvac?')) {
-      window.close();
-      setTimeout(() => {
-        document.getElementById('close-screen')!.hidden = false;
-      }, 200);
-    }
-  });
-
   onUploadsChange((on) => {
     badge.hidden = !on;
-    titleEl.textContent = titleForWindow();
   });
 
   installDropZone(
@@ -506,10 +499,18 @@ async function main(): Promise<void> {
       return Promise.resolve(Comlink.proxy(screens.enter(kind)));
     },
     setTitle(title: string) {
-      titleEl.textContent = title || titleForWindow();
+      document.title = title || 'XZvac Command Prompt';
     },
     setUploads(on: boolean) {
       setUploads(on);
+    },
+    async openTab(kind: ToolTabKind): Promise<TabOpenResult> {
+      try {
+        const w = await ensureWorkspace();
+        return await w.open(kind);
+      } catch (e) {
+        return { ok: false, opened: false, title: '', error: `The tab could not be opened: ${(e as Error)?.message ?? String(e)}` };
+      }
     },
     applySetting(key: string, value: unknown) {
       switch (key) {
@@ -519,13 +520,7 @@ async function main(): Promise<void> {
         case 'font.size':
           if (typeof value === 'number' && Number.isFinite(value) && value >= 8 && value <= 40) {
             fontSize = value;
-            handle.setFont(fontSize, fontFamily);
-          }
-          break;
-        case 'font.family':
-          if (value === 'vga' || value === 'consolas') {
-            fontFamily = value;
-            handle.setFont(fontSize, fontFamily);
+            handle.setFont(fontSize);
           }
           break;
         case 'prompt':
@@ -673,6 +668,11 @@ async function main(): Promise<void> {
     } catch {
       /* ignore */
     }
+    try {
+      workspace?.shutdown();
+    } catch {
+      /* ignore */
+    }
     const moved = document.getElementById('moved-screen') as HTMLElement;
     moved.textContent = 'XZvac moved to another tab.\n\nThis tab stopped so your files are never changed in two places. You can close it.';
     moved.hidden = false;
@@ -682,6 +682,7 @@ async function main(): Promise<void> {
   // ------------------------------------------------------------------- idle governor
   idlePoke = idleGovernor(() => {
     if (shuttingDown || editor.isBusy || screens.active || notepad.isOpen || previewOpen()) return;
+    if (workspace && workspace.activeTab() !== 'cmd') return;
     void core.api.releaseIdle();
     void measureMemory();
   }, 30_000);
@@ -727,14 +728,19 @@ async function main(): Promise<void> {
   performance.mark('xz:ready');
   void perf0;
 
-  const minMs = splashSettingOn ? 700 : 0;
-  await holdSplash(Promise.resolve(), minMs);
+  // Hold the splash until the skull reveal and the word fade-in (2 s delay + fade) have played.
+  const minMs = splashSettingOn ? (reduceMotion ? 800 : SPLASH_REVEAL_MS) : 0;
+  await holdSplash(Promise.resolve(), minMs, splashShownAt);
   splash.hide();
   splashDone = true;
   term.focus();
   editor.start();
   history.set(await core.api.getHistory());
   editor.setHistory(history.all());
+  // Load the tab tools in the background so the + button and launch react at once.
+  setTimeout(() => {
+    if (!shuttingDown) void ensureWorkspace().catch(() => undefined);
+  }, 60);
 
   // Replay anything typed during the splash into the prompt.
   for (const k of typedDuringSplash) {
@@ -775,13 +781,6 @@ function waitForY(): Promise<void> {
     addEventListener('keydown', onKey, true);
   });
 }
-
-// Keep the unused-import guard happy for paintSplash/COMPACT_ART/fitsWideArt which are
-// re-exported for tooling; they are also used by tests.
-void art;
-void paintSplash;
-void COMPACT_ART;
-void fitsWideArt;
 
 void main().catch((e) => {
   const msg = document.getElementById('splash-msg');

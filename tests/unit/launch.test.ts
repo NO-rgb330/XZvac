@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest';
+import { parseLaunch } from '../../src/commands/launch';
+
+describe('launch', () => {
+  it('understands the three addable tab names after newtab', () => {
+    expect(parseLaunch(['newtab', 'notepad'])).toBe('notepad');
+    expect(parseLaunch(['newtab', 'media', 'player'])).toBe('media');
+    expect(parseLaunch(['newtab', 'media-player'])).toBe('media');
+    expect(parseLaunch(['newtab', 'mediaplayer'])).toBe('media');
+    expect(parseLaunch(['newtab', 'summariser'])).toBe('summariser');
+    expect(parseLaunch(['newtab', 'summarizer'])).toBe('summariser');
+    expect(parseLaunch(['newtab', 'SUMMARY'])).toBe('summariser');
+    expect(parseLaunch(['newtab', 'Notepad'])).toBe('notepad');
+  });
+
+  it('accepts tab/new-tab as the keyword and rejects a missing one', () => {
+    expect(parseLaunch(['tab', 'notepad'])).toBe('notepad');
+    expect(parseLaunch(['new-tab', 'media', 'player'])).toBe('media');
+    expect(() => parseLaunch(['notepad'])).toThrow('Use: launch newtab <notepad | media player | summariser>');
+    expect(() => parseLaunch([])).toThrow('Use: launch newtab <notepad | media player | summariser>');
+  });
+
+  it('explains what is missing or unknown instead of guessing', () => {
+    expect(() => parseLaunch(['newtab'])).toThrow('Say what to open: launch newtab notepad, launch newtab media player or launch newtab summariser');
+    expect(() => parseLaunch(['newtab', 'calculator'])).toThrow(
+      "I can open notepad, media player or summariser in a new tab, not 'calculator'.",
+    );
+    expect(() => parseLaunch(['newtab', 'notepad', 'extra'])).toThrow("not 'notepad extra'");
+  });
+});

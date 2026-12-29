@@ -133,7 +133,6 @@ export class Notepad {
     this.saving = false;
     this.textarea.readOnly = req.readOnly;
     this.textarea.value = req.text;
-    this.textarea.classList.toggle('consolas', false);
     this.encEl.textContent = req.bom ? 'UTF-8 BOM' : 'UTF-8';
     this.eolEl.textContent = req.eol === '\r\n' ? 'CRLF' : 'LF';
     this.modeEl.textContent = req.readOnly ? 'Read-only  Esc Close' : 'Ctrl+S Save   Esc Close';

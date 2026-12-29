@@ -4,13 +4,42 @@ XZvac is a cmd-styled terminal operating system that runs entirely in Chrome. Fi
 trash, checkpoints, backups and settings all live on your own computer (OPFS + IndexedDB); nothing
 is uploaded, and the app keeps working offline after the first visit.
 
-- **Boot:** an ASCII skull splash, then `XZvac [Version 1.0.0]` and `C:\home\user>`; there is no welcome text.
-- **Files:** `dir`, `cd`, `copy`, `move`, `md`, `del`, `trash`/`undelete`, `type`, `more`, `findstr`, `search`, `tree`, `size`, `space`, `info`, `stat`.
-- **Editing:** `nano` (in-terminal, alternate screen, grapheme-aware, undo/redo ranges, drafts), `notepad` (overlay with a real text area), `start` previews.
-- **Media:** `probe`, `thumbnail`, `convert` (WebP/JPEG/PNG), `rotate`, `ascii`, `optimize` (`--dry-run`, `-y`, and optional idle reclaim with `optimize.auto on`).
-- **Checkpoints and words:** `summary`, `commit`, `log --commits`, `diff`, `check`, `bios`, `fsck`, `backup`, `restore`, `download`.
-- **Network and safety:** `ping` times same-origin HTTPS requests and says it is not ICMP; uploads are off in every tab until `fileupload true`; `share` refuses HTML/SVG; `eval` only after `debug on`, in a disposable worker with its own CSP.
-- **Speed tools:** `bench` (write sweep, read, image, cat, tree, memory, boot, summary model) and `perf`/`memory`/`trace`, with real measurements only.
+- **Splash:** the skull from the reference art (`skull11.txt`, 16 rows of monochrome CP437 text)
+  with a short CRT reveal, RGB glitch copies and a hard scan sweep. The block-art wordmark
+  `XZvac` (ANSI Shadow style, built from `█` and double-line box characters) sits underneath the
+  skull, never covered by it, and fades in over 1.5 s starting 2 s after the skull appears.
+- **Workspace:** the command line fills the whole tab; there is no window title bar, minimise,
+  maximise or close button. A thin tab strip holds the **Command Prompt** tab (it cannot be
+  closed), a `+` button with a small dropdown for **Notepad**, **Media player** and
+  **Summariser**, and the `[uploads on]` badge.
+- **Tabs:**
+  - **Notepad** - lists text files under `C:\home\user`, opens and edits them in place, saves
+    existing files, creates new ones, shows cursor position, encoding and line endings, and opens
+    files over 2 MB read-only. Unsaved changes are guarded when switching files or closing the tab.
+  - **Media player** - lists audio, video and image files in the vault, plays them from `blob:`
+    URLs with native controls, has Prev/Next and auto-advance, pauses when you leave the tab and
+    releases the URLs when closed.
+  - **Summariser** - shows the rule-based change summary (files, counts, walkthrough, possible
+    issues, suggested message) and checkpoints; you can type a message and save a checkpoint
+    without returning to the command line.
+  - The same tools can be opened from the command line with
+    `launch newtab notepad`, `launch newtab media player` or `launch newtab summariser`.
+- **Font:** every piece of text in XZvac - terminal, tabs, menus, buttons, editors, dialogs and
+  splash - uses the IBM VGA 8x16 face. There is no other UI font; `font` only changes the text
+  size.
+- **Files:** `dir`, `cd`, `copy`, `move`, `md`, `del`, `trash`/`undelete`, `type`, `more`,
+  `findstr`, `search`, `tree`, `size`, `space`, `info`, `stat`.
+- **Editing:** `nano` (in-terminal, alternate screen, grapheme-aware, undo/redo ranges, drafts),
+  `notepad` (the classic overlay editor), `start` previews.
+- **Media commands:** `probe`, `thumbnail`, `convert` (WebP/JPEG/PNG), `rotate`, `ascii`,
+  `optimize` (`--dry-run`, `-y`, and optional idle reclaim with `optimize.auto on`).
+- **Checkpoints and words:** `summary`, `commit`, `log --commits`, `diff`, `check`, `bios`,
+  `fsck`, `backup`, `restore`, `download`.
+- **Network and safety:** `ping` times same-origin HTTPS requests and says it is not ICMP;
+  uploads are off in every tab until `fileupload true`; `share` refuses HTML/SVG; `eval` only
+  after `debug on`, in a disposable worker with its own CSP.
+- **Speed tools:** `bench` (write sweep, read, image, cat, tree, memory, boot, summary model) and
+  `perf`/`memory`/`trace`, with real measurements only.
 
 The full command list is in [docs/COMMANDS.md](docs/COMMANDS.md). Design decisions, spec
 disagreements and known gaps are in [docs/DECISIONS.md](docs/DECISIONS.md).
@@ -34,8 +63,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 110 Vitest unit tests (parser, calc, diff, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, helpers)
-npm run e2e        # 24 Playwright tests in real Chrome against a fresh build + preview (about 1.5 minutes)
+npm test           # 113 Vitest unit tests (parser, calc, diff, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, helpers)
+npm run e2e        # 29 Playwright tests in real Chrome against a fresh build + preview (about 2.5 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -49,15 +78,12 @@ free. Playwright uses the installed Chrome channel (`channel: 'chrome'`), not a 
 - Live app: <https://no-rgb330.github.io/XZvac/>
 
 Every push to `main` runs `.github/workflows/deploy.yml`: `npm ci`, `npm test`, `npm run build`,
-`npm run size`, upload `dist`, deploy to GitHub Pages. Pages was enabled for the repository with
+`npm run size`, upload `dist`, deploy to GitHub Pages. Pages is enabled for the repository with
 "GitHub Actions" as the source. `vite.config.ts` uses `base: './'` and the service worker is
 registered relative to the page, so the project-site subpath works without changes.
 
-The live URL was checked after the first deploy in Chrome: the service worker installs and takes
-control, the page is cross-origin isolated, and the splash, banner and prompt appear with no page
-errors. On a first visit GitHub Pages itself does not send COOP/COEP headers; the service worker
-adds them and the page reloads once (while the splash is showing), after which
-`crossOriginIsolated` is true.
+On a first visit GitHub Pages itself does not send COOP/COEP headers; the service worker adds them
+and the page reloads once while the splash is showing, after which `crossOriginIsolated` is true.
 
 ## Size budget
 
@@ -65,18 +91,19 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 
 | File | Gzip | Limit |
 |---|---|---|
-| `assets/index-*.js` | 124.5 KB | 130 KB |
-| `assets/core.worker-*.js` | 37.8 KB | 40 KB |
-| each `assets/cmd-*.js` | largest 6.7 KB | 15 KB |
-| `index.html` | 3.2 KB | 8 KB |
+| `assets/index-*.js` (main entry) | 125.0 KB | 130 KB |
+| `assets/core.worker-*.js` | 38.1 KB | 40 KB |
+| lazy `assets/cmd-*.js` chunks | largest 6.7 KB (`bench`) | 15 KB each |
+| `assets/cmd-workspace-*.js` (tab tools UI) | 4.9 KB | 15 KB |
+| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 3.1 KB | 15 KB |
+| `index.html` (inline CSS, splash markup) | 5.8 KB | 8 KB |
 | `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
 
-Run `npm run size` for the exact per-file table; the numbers above move by a few tenths as code
-changes. The budget script exits non-zero when a limit is exceeded.
+The build and the CI workflow run `npm run size`; it exits non-zero when a limit is exceeded.
 
 ## Measured sample
 
-One real run of the final build on 2026-12-29, Chrome 159 (headless, 16 logical cores, Windows,
+One real run on this build line on 2026-12-29, Chrome 159 (headless, 16 logical cores, Windows,
 `vite preview`), is recorded below. Numbers depend on the machine, disk and browser load; run
 `bench` yourself for yours. Every result line names the chunk size, worker count, Chrome version
 and UTC date or time.
@@ -124,7 +151,8 @@ Image benchmark: 10 images (source 1920x1080, max 1920, WebP quality 0.75, 4 wor
 ```
 
 No other performance claims are made. The splash is decorative and is not part of the startup
-measurement shown by `perf`/`version`.
+measurement shown by `perf`/`version`; `perf` measures readiness (which now includes playing the
+~3.6 s intro before the prompt is shown).
 
 ## Honest limits
 
@@ -132,35 +160,39 @@ measurement shown by `perf`/`version`.
   Hugging Face, only after you agree and only with WebGPU) is implemented and loaded lazily in a
   dedicated worker. It was **not downloaded or run** while building this workspace, so the
   model-generated walkthrough/commit message path and `bench summary` have not been exercised at
-  runtime here. Everything rule-based (`summary`, `commit` draft messages, `Possible issues`) works
-  without it and is covered by tests.
-- **Media scope:** still images only (JPEG, PNG, WebP; AVIF is not offered because Chrome cannot
-  encode it through canvas). There is no video or audio conversion: WebCodecs only handles encoded
-  frames, and containers would need a demuxer/muxer or FFmpeg. The app says so instead of pretending.
+  runtime here. Everything rule-based (`summary`, `commit` draft messages, the Summariser tab)
+  works without it and is covered by tests.
+- **Media scope:** image conversion (`convert`) handles JPEG, PNG and WebP (AVIF is not offered
+  because Chrome cannot encode it through canvas); there is no video or audio transcoding. The
+  Media player tab plays whatever Chrome itself can decode (MP4/WebM/OGG audio and video, WAV,
+  MP3, images) from `blob:` URLs; unsupported codecs show a clear message.
 - **No encryption at rest:** files and checkpoints are not encrypted; anyone using this Chrome
   profile can open them. Clearing Chrome's site data deletes them, so keep backups.
-- **Not every UI path has an automated test:** covered by Playwright are boot/splash, the plain
-  missing-API message, shell commands and uploads, `nano`, `notepad`, previews, the pager,
-  image/media commands, `optimize`, the benchmarks (except `summary`), backup/restore/download,
-  `eval` and its worker CSP, `check`, `bios --quick`, `ping`, and offline boot through the service
-  worker. The interactive BIOS setup screen, `share` clipboard links, `update` (waiting service
-  worker), and checkpoint drafts with a downloaded model were not run end to end. (The GitHub Pages
-  deployment itself ran through the workflow and was smoke-checked at the live URL.)
+- **Not every UI path has an automated test:** covered by Playwright are boot/splash timing and the
+  ANSI Shadow logo placement, the plain missing-API message, shell commands and uploads, `nano`,
+  the overlay `notepad`, previews, the pager, image/media commands, `optimize`, the benchmarks
+  (except `summary`), backup/restore/download, `eval` and its worker CSP, `check`, `bios --quick`,
+  `ping`, offline boot through the service worker, the tab strip and `launch newtab`, the Notepad
+  tab, the Media player tab and the Summariser tab. The interactive BIOS setup screen, `share`
+  clipboard links, `update` (waiting service worker), checkpoint drafts with a downloaded model,
+  and writes from the Media player to disk were not run end to end. (The GitHub Pages deployment
+  itself runs through the workflow and is smoke-checked at the live URL.)
 
 ## Layout
 
 ```text
-index.html            CSP, splash container, window chrome, preview and notepad markup
+index.html            CSP, VGA-only CSS, tab strip, splash (skull + ANSI Shadow logo), tool tabs, overlays
 public/               service worker, eval worker, skull art, icons, manifest, font
-src/main.ts           window chrome, xterm, line editor, MainApi implementation
-src/shell/            parser, registry, executor, core worker, protocol, perf, importer, io pool
+src/main.ts           xterm, line editor, splash timing, MainApi implementation, lazy workspace loader
+src/ui/workspace.ts   tab strip + Notepad, Media player and Summariser tab controllers (lazy chunk)
+src/shell/            parser, registry, executor, core worker, protocol, perf, importer, io pool, tabs-core
 src/vfs/              journal, recovery, OPFS/IndexedDB storage, quota, tree, text cache, names
-src/commands/         beginner, media and Phase 6 commands; advanced/ has the rest
+src/commands/         beginner, media and Phase 6 commands (+ launch); advanced/ has the rest
 src/workers/          io, image, regex, llm workers
 src/media/            sniffing, probing, image pool
 src/lib/              zip/ZIP64, SHA-256, CRC32, diff, calc, pool, histogram, levenshtein
 src/boot/, src/bios/  splash, capability checks, service worker, lock, idle governor, POST/setup/checks
-src/terminal/, src/ui/ xterm setup, writer, line editor, nano buffer, preview, notepad, upload gate
+src/terminal/, src/ui/ xterm setup, writer, line editor, nano buffer, preview, notepad overlay, upload gate
 scripts/              precache injection, size budget, icon generator
 tests/unit/, tests/e2e/ Vitest and Playwright suites
 docs/                 DECISIONS.md, COMMANDS.md

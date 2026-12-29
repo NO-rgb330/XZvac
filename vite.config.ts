@@ -1,33 +1,13 @@
 import { defineConfig, type Plugin } from 'vite';
 import { readFileSync } from 'node:fs';
 
-const COLOR: Record<string, string> = { '#': '#5a5a5a', $: '#e8e8e8', S: '#bdbdbd', I: '#8a8a8a' };
-const DEFAULT = '#cccccc';
-
 function escapeHtml(s: string): string {
   return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-/** Server-side twin of paintSplash(): coloured spans, no inline script needed. */
+/** The splash art is plain monochrome text, inlined so it shows before any module loads. */
 function splashHtml(art: string): string {
-  let out = '';
-  let color = '';
-  let run = '';
-  const flush = () => {
-    if (!run) return;
-    out += `<span style="color:${color}">${escapeHtml(run)}</span>`;
-    run = '';
-  };
-  for (const ch of art) {
-    const next = ch === ' ' || ch === '\n' ? color : (COLOR[ch] ?? DEFAULT);
-    if (next !== color) {
-      flush();
-      color = next;
-    }
-    run += ch;
-  }
-  flush();
-  return out;
+  return escapeHtml(art);
 }
 
 function skullPlugin(): Plugin {

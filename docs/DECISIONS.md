@@ -16,12 +16,13 @@ build prompt, and what is not covered. Section numbers refer to
   config, e2e helpers using `Buffer`/`node:fs`); `src/` does not use Node APIs.
 - **Size budget (§4.5):** `scripts/size-budget.mjs` enforces 130 KB gzip for the main entry,
   40 KB for `core.worker`, 15 KB per lazy `cmd-*` chunk, 8 KB for `index.html` and 30 KB for the
-  font file. Current build: main 124.5 KB, core worker 37.8 KB, largest lazy command chunk
-  6.7 KB, `index.html` 3.2 KB, font 22.1 KB — all pass, and `npm run size` exits 1 if any fails.
+  font file. Current build: main 125.0 KB, core worker 38.1 KB, largest lazy command chunk
+  6.7 KB, `index.html` 5.8 KB, font 22.1 KB — all pass, and `npm run size` exits 1 if any fails.
   To fit the core worker under 40 KB, commands other than the beginner built-ins are loaded with
   dynamic `import()` (`load: () => import(...)` in `src/shell/registry.ts`), which also satisfies
-  the "beginner commands in the core worker" rule. The CI workflow runs `npm run size` after the
-  build.
+  the "beginner commands in the core worker" rule. The tab UI (`cmd-workspace`, 4.9 KB gzip) and
+  the tab helpers (`cmd-tabs-core`, 3.1 KB gzip) are lazy chunks as well, each within the 15 KB
+  per-chunk limit. The CI workflow runs `npm run size` after the build.
 - **Font:** the supplied IBM VGA face is shipped as WOFF (`public/fonts/IBM_VGA_8x16.woff`), not
   TTF/OTF; the 30 KB budget line is applied to that file. CSS uses `font-family: 'XZ VGA'` with
   `format("woff")`, and `loadVgaFont()` fetches `./fonts/IBM_VGA_8x16.woff` before the terminal
@@ -59,8 +60,9 @@ build prompt, and what is not covered. Section numbers refer to
 - **`MainApi` additions** beyond the sketch in the spec: `pickFiles({multiple, accept?})`,
   `pickFolder`, `preview(request)` with optional `siblings`/`index` for gallery navigation,
   `edit` with `untitled` and returning the final `name`, `enterScreen`, `setUploads`,
-  `applySetting`, `runEval`, `notify`, `measureMemory`, `getDraft`/`saveDraft`/`clearDraft`
-  (localStorage keys `xzvac:nano:<name>`), `setUnsaved`, `shareLink`, `applyUpdate`, `reload`.
+  `openTab(kind)` (see the UI section below), `applySetting`, `runEval`, `notify`,
+  `measureMemory`, `getDraft`/`saveDraft`/`clearDraft` (localStorage keys `xzvac:nano:<name>`),
+  `setUnsaved`, `shareLink`, `applyUpdate`, `reload`.
 - **`which` command:** listed in §14.3. It reports `built in (core worker)` or
   `lazy chunk (cmd-*.js)` using a `builtin` marker on loaders created by `statik()`; aliases
   come from the registry. `ver` is an alias of `version`; `log --commits` was added to the
@@ -76,6 +78,94 @@ build prompt, and what is not covered. Section numbers refer to
   The page creates a fresh worker per run and terminates it after 5 s. The worker awaits a
   returned thenable before serialising, so `fetch(...).then(...).catch(...)` shows its settled
   value (normally the CSP-blocked rejection) instead of `{}`.
+
+## UI shell, tabs, fonts and splash (later owner requirements)
+
+These supersede parts of the original spec: the window chrome, the old skull reveal, the
+Consolas option and the non-tabbed layout are gone.
+
+- **Full-tab workspace:** `#win` fills the viewport. The white title bar with minimise, maximise
+  and close buttons, the taskbar, the windowed/minimised modes and the close screen are removed.
+  A single 38 px tab strip (`#tabbar`) holds the tabs; everything else belongs to the active tab.
+  `[uploads on]` is a small badge at the right end of the tab strip. `setTitle(title)` now sets
+  `document.title`.
+- **Tab strip rules:** the **Command Prompt** tab is always present and has no close button;
+  closing the command line tab is ignored. Added tabs come from the `+` dropdown (Notepad, Media
+  player, Summariser) or from `launch newtab <name>`. There is one tab per tool: choosing an
+  already-open tool switches to it instead of duplicating it. Closing an active tab activates
+  its neighbour; closing a background tab returns focus to the command line. The dropdown closes
+  on Escape or an outside click.
+- **Lazy chunks and size:** the tab code is split out of the main bundle to stay inside the
+  130 KB entry budget and the 40 KB core-worker budget: `src/ui/workspace.ts` is loaded on first
+  need as `assets/cmd-workspace-*.js` (4.9 KB gzip) and `src/shell/tabs-core.ts` is loaded by the
+  core worker only when a tab calls it as `assets/cmd-tabs-core-*.js` (3.1 KB gzip). Both are
+  checked by the 15 KB lazy-chunk budget. `core.worker.ts` holds only one-line wrappers that
+  dynamically import `tabs-core`.
+- **Protocol additions:** `CoreApi.tabListText` / `tabReadText` / `tabWriteText` (Notepad),
+  `tabListMedia` / `tabOpenMedia` (Media player), `tabSummary` / `tabCommit` (Summariser), and
+  `MainApi.openTab(kind)` for `launch`. Types live in `src/shell/protocol.ts`.
+- **Notepad tab:** lists text-like files under `/home/user` (extension or MIME; capped at 500),
+  opens files up to 8 MB, opens files over 2 MB read-only, and saves through `replaceContent`
+  (existing file) or `writeNewFile` (new file in `C:\home\user`). New names are validated and an
+  existing name is refused with a message instead of overwriting. Discarding unsaved edits,
+  reloading and closing a dirty tab use the browser confirm dialog. The old `notepad` command
+  still uses the modal overlay.
+- **Media player tab:** lists files whose extension or MIME is audio, video or image. Opening one
+  fetches its blob through `tabOpenMedia`, creates an object URL and uses native `<video>` /
+  `<audio>` controls or an `<img>`. Play is attempted; if Chrome blocks it the status says
+  "Press play to start". Prev/Next wrap; a finished track auto-advances when there is more than
+  one file; hiding the tab pauses playback; closing revokes the URL and clears the elements.
+  Supported formats are whatever Chrome can decode; playback errors are shown in the status line.
+- **Summariser tab:** calls `tabSummary`, which runs the same `computeSummary` as `summary`
+  (loaded lazily), renders the rule-based file table, walkthrough, possible issues and suggested
+  message as plain pre text, and lists the last 20 checkpoints. Saving calls `tabCommit` (message
+  trimmed, 1-200 characters, `vfs.saveSnapshot`), refreshes and lists the new checkpoint. It
+  never calls the local model; it is the rule-based path only.
+- **`launch` command:** `launch newtab notepad | media player | summariser` (also `media`,
+  `media-player`, `player`, `summary`, `summarizer`, `editor`; `tab` / `new-tab` are accepted in
+  place of `newtab`). Unknown tools, a missing name or a missing keyword get explanatory errors
+  and exit code 1. It is a beginner Terminal command, loaded as a lazy `cmd-launch` chunk. Its
+  success line is printed on the command tab ("Opened ... in a new tab." or "Switched to the ...
+  tab.").
+- **Font - IBM VGA everywhere:** `index.html` declares only `@font-face "XZ VGA"` and sets
+  `--vga:"XZ VGA"` with no other family; every CSS rule (tab strip, menus, tool tabs, inputs,
+  buttons, overlays, preview dialog, notepad overlay, splash step/message) uses it at 16 px,
+  with square corners, 1 px borders and hard offset shadows. Xterm's `fontFamily` is `"XZ VGA"`;
+  `VGA_FAMILY` is no longer a fallback stack, and a `body .xterm, body .xterm *` rule overrides
+  xterm's own `font-family: monospace` so even its hidden helper nodes use IBM VGA. A glyph
+  check against the WOFF confirmed every non-ASCII character the app uses has a real glyph there:
+  box drawing `─ │ ┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼`, arrows `► ◄ ← → ↑ ↓`, `· — … × •`, the CP437 Latin-1
+  glyphs `° º ª`, full block `█`, shades `░ ▒ ▓`, and double-line box characters
+  `╔ ╗ ╚ ╝ ═ ║`. `bench image` no longer draws text on its synthetic sources. The `font.family`
+  setting, `font consolas`, the BIOS "Font Family" item and the overlay's Consolas toggle are
+  removed; `font <size|+n|-n>` only changes text size. `font vga` reports that the font is fixed;
+  `font consolas` explains there is no other font.
+- **New skull art:** `public/art/skull.txt` is the 16-row, 25-column skull from the supplied
+  reference screenshot (`skull11.txt`), transcribed glyph by glyph and checked against the
+  project's IBM VGA WOFF by template matching. The screenshot's block cursor hid one cell in
+  row 6; it is rendered as `$` so the shading run stays intact. The art includes the CP437
+  glyphs `ª º ° •`. `vite.config.ts` now inlines the art as plain monochrome text (the old
+  coloured spans and compact fallback are gone); `src/boot/splash.ts` paints the art and two
+  glitch copies.
+- **Splash animation:** CSS keyframes driven by a `.go` class added in `createSplash()` so every
+  timing shares one start point: `skull-in` (0.8 s clip-path wipe from the top, brightness
+  flicker and tiny horizontal jitter, no blur), two glitch copies (`#splash-g1` / `#splash-g2`,
+  red/cyan, 3.2 s step-timed clipped slices at 2-6% and around 63-66%), a hard-edged scan band
+  (`steps(24)` sweep every 2.6 s) and a scanline overlay.
+- **Logo - ANSI Shadow wordmark:** `#splash-word` holds "XZvac" as block art in FIGlet's ANSI
+  Shadow style (41 columns x 6 rows, built from `█` plus `╔ ═ ╗ ║ ╚ ╝`, embedded statically in
+  `index.html`). It sits completely underneath the skull (stage top 16.55em, height 3.36em,
+  centred with `translateX(-50%)`), so it is never blocked or covered. It uses the same
+  `#c9c9c9` colour as the skull and two hard same-colour text-shadows (0.07em right and down)
+  that close hairline seams between adjacent block cells; there is no blur or soft glow. The
+  `word-in` animation fades opacity 0 -> 1 over 1.5 s after a 2 s delay
+  (`WORD_DELAY_MS = 2000`, `WORD_FADE_MS = 1500`, `SPLASH_REVEAL_MS = 3600`; the CSS values are
+  identical). The splash is held for the full reveal measured from creation; keys typed during
+  it are still buffered for the prompt. With `prefers-reduced-motion: reduce` animations are
+  disabled, the final state is shown immediately and the hold is 800 ms. The stage reserves the
+  logo height (`margin-bottom: 3.91em`) and scales with `clamp(11px, 4.4vmin, 54px)` so the
+  whole composition (19.91em: 16em skull + 0.55em gap + 3.36em logo) fits common viewport
+  heights. Boot step text still appears after 5 s and fatal messages replace the stage.
 
 ## Storage, journal and crashes
 
@@ -197,36 +287,47 @@ build prompt, and what is not covered. Section numbers refer to
 
 ## Tests and what they cover
 
-- **Unit (`npm test`, Vitest, 110 tests):** parser/tokenizer/rawTail/flags/switches,
+- **Unit (`npm test`, Vitest, 113 tests):** parser/tokenizer/rawTail/flags/switches,
   calculator, diff/stats/unified output/rename detection/possible issues, ZIP store+deflate
   round-trip, CRC/limit/corruption/unsupported-method errors, ZIP64 end records with 65,540
   entries, SHA-256 and CRC32 against platform implementations and boundary lengths, journal
   encoding/corruption/torn tails, replay planning and idempotence, name validation/freeName/
   cleanName/NFC, nano buffer editing/cut/paste/undo/redo/graphemes/wide chars/tabs/search,
-  histograms, mutex/mapLimit/Batcher, Levenshtein suggestions, format helpers and path helpers.
-- **End-to-end (`npm run e2e`, Playwright, 24 tests in real Chrome):** splash + banner + prompt,
-  plain missing-API message, clean boot check, shell commands/help, upload gate and real file
-  chooser imports, `findstr`/`hash`/`wc`/`head`/`tail`/`copy`/`ren`/`which`, `space`, `reset`
-  prompt, `more` pager, `ping`, `nano` layout/edit/save/dirty prompt/search/undo, `notepad`
-  overlay save/discard, preview dialog, image import/probe/thumbnail/convert/ascii/rotate,
-  `optimize` dry-run/real run/trash empty/no-op, every benchmark except `summary`, `perf`,
+  histograms, mutex/mapLimit/Batcher, Levenshtein suggestions, format helpers, path helpers and
+  `launch` argument parsing.
+- **End-to-end (`npm run e2e`, Playwright, 29 tests in real Chrome):** splash timing and layout
+  (6-row ANSI Shadow logo lines, not covered by the skull, centred below it, 2 s delay, 1.5 s
+  fade, opacity and colour checks) + banner + prompt + absence of window chrome, plain
+  missing-API message, clean boot check, shell commands/help, upload gate and real file chooser
+  imports, `findstr`/`hash`/`wc`/`head`/`tail`/`copy`/`ren`/`which`, `space`, `reset` prompt,
+  `more` pager, `ping`, `nano` layout/edit/save/dirty prompt/search/undo, `notepad` overlay
+  save/discard, preview dialog, image import/probe/thumbnail/convert/ascii/rotate, `optimize`
+  dry-run/real run/trash empty/no-op, every benchmark except `summary`, `perf`,
   `commit -m`/`log --commits`/`summary`, backup ZIP contents verified by reading the downloaded
   archive in Node, restore into dated folder and `--in-place` collision rename, single-file,
   folder and `at <folder>` downloads, `eval` gating/confirm/quotes/worker context/CSP/errors,
   `trace`, `bios --quick`, `sysinfo`, `mount`, `fsck`, `net`, `log`, and full offline reload
-  through the service worker.
+  through the service worker. The tab tests cover: the `+` dropdown with its three tools, the
+  non-closable command tab, adding/switching/closing tabs, `launch newtab` for all three tools
+  plus its error messages, the Notepad tab (list, open, edit, Ctrl+S, new file, duplicate-name
+  refusal, unsaved-change dialogs for close/cancel), the Media player tab (lists wav + png and
+  skips text, plays WAV from a blob URL, auto-advances to the image, Prev returns, pauses on tab
+  switch, close resets the player), and the Summariser tab (rule-based table, TODO/FIXME issue
+  hint, custom message checkpoint, checkpoint list, command-line `log --commits` sees it, new
+  change refreshes the summary).
 - **Not automated here:** summary model download and generated text; `bench summary`; interactive
   `bios` setup; `share` clipboard; `update`; a real second-tab lock takeover UI (the Web Lock
-  itself is in `src/boot/lock.ts`). GitHub Pages deployment is done by the workflow on push and
-  was smoke-checked live, but is not part of the Playwright suite.
+  itself is in `src/boot/lock.ts`); video playback in the Media player (tested with WAV audio and
+  a PNG image only; code paths are shared with `<video>`). GitHub Pages deployment is done by the
+  workflow on push and was smoke-checked live, but is not part of the Playwright suite.
 
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context
   reports 10 GB of offered quota in fresh Playwright profiles, which is why sample outputs show
   10.0 GB rather than a larger disk.
-- A dedicated e2e hook `window.__xzvac` (`ready`, `busy`, `text`, `screen`, `alt`) is exposed by
-  `src/main.ts` for the automated tests because the WebGL renderer keeps no text in the DOM. It
-  is read-only and not used by any feature.
+- A dedicated e2e hook `window.__xzvac` (`ready`, `busy`, `text`, `screen`, `alt`, `activeTab`,
+  `tabs`) is exposed by `src/main.ts` for the automated tests because the WebGL renderer keeps no
+  text in the DOM. It is read-only and not used by any feature.
 - `npm test` is limited to `tests/unit` via `vitest.config.ts`; otherwise Vitest would try to run
   the Playwright specs.

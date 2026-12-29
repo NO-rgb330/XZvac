@@ -13,7 +13,6 @@ interface Spec {
 const SPECS: Spec[] = [
   { key: 'theme', values: THEME_NAMES, fallback: 'cmd', apply: true },
   { key: 'font.size', values: ['8', '10', '12', '14', '16', '18', '20', '24', '28', '32', '40'], fallback: '16', apply: true },
-  { key: 'font.family', values: ['vga', 'consolas'], fallback: 'vga', apply: true },
   { key: 'prompt', values: ['cmd', 'unix'], fallback: 'cmd', apply: true },
   { key: 'splash', values: ['on', 'off'], fallback: 'on' },
   { key: 'sound', values: ['on', 'off'], fallback: 'off' },
