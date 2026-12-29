@@ -57,6 +57,14 @@ async function main(): Promise<void> {
   const splash = createSplash();
   const splashShownAt = performance.now();
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // The one-time reload that lets the service worker add COOP/COEP must not replay the
+  // intro (that would look like the animation looping for twice as long).
+  let isolationReload = false;
+  try {
+    isolationReload = sessionStorage.getItem('xz-reloaded') === '1';
+  } catch {
+    /* storage may be blocked */
+  }
   const missing = missingFeatures();
   if (missing.length) {
     splash.showMessage(fatalMessage(missing));
@@ -74,8 +82,11 @@ async function main(): Promise<void> {
   const typedDuringSplash: string[] = [];
 
   // Start the 5 second clock now, before waiting for the service worker or the core.
-  armSplashTimer(reduceMotion ? 800 : SPLASH_TOTAL_MS);
-  if (!reduceMotion) {
+  // On the isolation reload pass there is no intro at all: the first pass already showed it.
+  const introMs = isolationReload ? 0 : reduceMotion ? 800 : SPLASH_TOTAL_MS;
+  if (isolationReload) document.body.classList.add('splash-off');
+  armSplashTimer(introMs);
+  if (!isolationReload && !reduceMotion) {
     stepTimer = setTimeout(() => {
       if (!splashClosed) splash.setStep('Starting XZvac and loading your files...');
     }, SPLASH_STEP_MS);
@@ -820,11 +831,10 @@ async function main(): Promise<void> {
   if (!splashSettingOn) {
     // Splash turned off in settings: no intro to wait for.
     onSplashClosed();
-  } else if (splashClosed) {
-    // The 5 second cap (or reduced-motion cap) already closed the splash while we booted.
-    void enterPrompt();
   }
-  // Otherwise the splash timer closes it at the 5 second mark and calls enterPrompt().
+  // If the 5 second cap (or reduced-motion cap, or the isolation reload pass) already
+  // closed the splash, start the prompt now. Otherwise the timer does it and calls enterPrompt().
+  if (splashClosed) void enterPrompt();
 }
 
 function showLocked(splash: ReturnType<typeof createSplash>): void {

@@ -66,7 +66,7 @@ The first visit installs the merged service worker; after that the app boots wit
 
 ```powershell
 npm test           # 113 Vitest unit tests (parser, calc, diff, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, helpers)
-npm run e2e        # 29 Playwright tests in real Chrome against a fresh build + preview (about 2.5 minutes)
+npm run e2e        # 30 Playwright tests in real Chrome against a fresh build + preview (about 4 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -86,6 +86,8 @@ registered relative to the page, so the project-site subpath works without chang
 
 On a first visit GitHub Pages itself does not send COOP/COEP headers; the service worker adds them
 and the page reloads once while the splash is showing, after which `crossOriginIsolated` is true.
+That one-time reload skips the intro (the first pass already played it, capped at 5 s), so the
+splash is never replayed in a loop.
 
 ## Size budget
 
@@ -93,7 +95,7 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 
 | File | Gzip | Limit |
 |---|---|---|
-| `assets/index-*.js` (main entry) | 125.0 KB | 130 KB |
+| `assets/index-*.js` (main entry) | 125.1 KB | 130 KB |
 | `assets/core.worker-*.js` | 38.1 KB | 40 KB |
 | lazy `assets/cmd-*.js` chunks | largest 6.7 KB (`bench`) | 15 KB each |
 | `assets/cmd-workspace-*.js` (tab tools UI) | 4.9 KB | 15 KB |

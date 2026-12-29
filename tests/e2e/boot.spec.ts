@@ -121,6 +121,25 @@ test('shows the skull splash, fades in the ANSI Shadow XZvac logo after 2 s, and
   await expect(page.locator('#uploads-badge')).toBeVisible();
 });
 
+test('the one-time service-worker isolation reload does not replay the 5 s intro', async ({ page }) => {
+  await page.addInitScript(() => {
+    try {
+      sessionStorage.setItem('xz-reloaded', '1');
+    } catch {
+      /* ignore */
+    }
+  });
+  const started = Date.now();
+  await page.goto('/');
+  await page.waitForFunction(() => window.__xzvac?.ready?.() === true, undefined, { timeout: 15_000 });
+  const elapsed = Date.now() - started;
+  // No intro on this pass: the prompt is ready after boot, far sooner than the 5 s reveal.
+  expect(elapsed).toBeLessThan(4000);
+  await expect(page.locator('#splash')).toBeHidden();
+  await expect.poll(async () => bufferText(page), { timeout: 5000 }).toContain('XZvac [Version 1.0.0]');
+  await expect.poll(async () => bufferText(page), { timeout: 5000 }).toMatch(/C:\\home\\user>/);
+});
+
 test('needs a recent Chrome: a missing API gives a plain message', async ({ page }) => {
   await page.addInitScript(() => {
     try {

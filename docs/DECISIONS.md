@@ -16,7 +16,7 @@ build prompt, and what is not covered. Section numbers refer to
   config, e2e helpers using `Buffer`/`node:fs`); `src/` does not use Node APIs.
 - **Size budget (§4.5):** `scripts/size-budget.mjs` enforces 130 KB gzip for the main entry,
   40 KB for `core.worker`, 15 KB per lazy `cmd-*` chunk, 8 KB for `index.html` and 30 KB for the
-  font file. Current build: main 125.0 KB, core worker 38.1 KB, largest lazy command chunk
+  font file. Current build: main 125.1 KB, core worker 38.1 KB, largest lazy command chunk
   6.7 KB, `index.html` 5.8 KB, font 22.1 KB — all pass, and `npm run size` exits 1 if any fails.
   To fit the core worker under 40 KB, commands other than the beginner built-ins are loaded with
   dynamic `import()` (`load: () => import(...)` in `src/shell/registry.ts`), which also satisfies
@@ -168,7 +168,12 @@ Consolas option and the non-tabbed layout are gone.
   splash, marks `splashDone` and stops the step timer. If boot has already printed the banner it
   starts the prompt immediately; if boot is still running, the splash still closes at 5 s and
   `enterPrompt()` runs the moment boot finishes, so a slow boot can never keep the looping
-  visuals on screen. The stage step line ("Starting XZvac and loading your files...") is shown
+  visuals on screen. On the one-time reload that `ensureIsolated()` triggers so the service
+  worker can add COOP/COEP headers, main sees the `xz-reloaded` sessionStorage flag from the
+  first pass, adds `splash-off` immediately and arms the timer at 0 ms: the intro is not played
+  a second time, so a slow first service-worker install plus reload can never look like a
+  looping splash (the first pass still caps its animation at 5 s). The stage step line
+  ("Starting XZvac and loading your files...") is shown
   after `SPLASH_STEP_MS = 4200`, just before the cap. Keys typed during the splash are buffered
   and replayed into the prompt. While the "already open in another tab" message is waiting for
   `Y` the timer is paused; it is replaced by an immediate splash close after takeover. Error
@@ -306,11 +311,11 @@ Consolas option and the non-tabbed layout are gone.
   cleanName/NFC, nano buffer editing/cut/paste/undo/redo/graphemes/wide chars/tabs/search,
   histograms, mutex/mapLimit/Batcher, Levenshtein suggestions, format helpers, path helpers and
   `launch` argument parsing.
-- **End-to-end (`npm run e2e`, Playwright, 29 tests in real Chrome):** splash timing and layout
+- **End-to-end (`npm run e2e`, Playwright, 30 tests in real Chrome):** splash timing and layout
   (6-row ANSI Shadow logo lines, not covered by the skull, centred below it, 2 s delay, 1.5 s
   fade, opacity and colour checks, finite two-cycle glitch/scan animations, and the splash
-  closing at about 5 s rather than looping) + banner + prompt + absence of window chrome, plain
-  missing-API message, clean boot check, shell commands/help, upload gate and real file chooser
+  closing at about 5 s rather than looping), the isolation reload pass skipping the intro,
+  banner + prompt + absence of window chrome, plain missing-API message, clean boot check, shell commands/help, upload gate and real file chooser
   imports, `findstr`/`hash`/`wc`/`head`/`tail`/`copy`/`ren`/`which`, `space`, `reset` prompt,
   `more` pager, `ping`, `nano` layout/edit/save/dirty prompt/search/undo, `notepad` overlay
   save/discard, preview dialog, image import/probe/thumbnail/convert/ascii/rotate, `optimize`
