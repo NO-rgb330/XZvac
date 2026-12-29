@@ -1,0 +1,23 @@
+IBM VGA 8x16 (WebPlus_IBM_VGA_8x16.woff)
+========================================
+
+Font: IBM VGA 8x16
+Pack: The Ultimate Oldschool PC Font Pack v2.2
+Creator and pack maintainer: VileR
+Official project: https://int10h.org/oldschool-pc-fonts/
+Documentation and attribution guidance: https://int10h.org/oldschool-pc-fonts/readme/
+
+The font file is used unmodified from the user-supplied pack archive
+"oldschool_pc_font_pack_v2.2_FULL.zip", path:
+  woff - Web (webfonts)/WebPlus_IBM_VGA_8x16.woff
+
+The font files in the pack are VileR's remakes and enhancements, licensed
+under the Creative Commons Attribution-ShareAlike 4.0 International License
+(CC BY-SA 4.0). Original raster glyph data remains credited to its respective
+designers.
+
+You are free to share and adapt the material for any purpose, provided you
+give appropriate credit (VileR, https://int10h.org/oldschool-pc-fonts/) and
+share adaptations under the same license.
+
+Full license text: https://creativecommons.org/licenses/by-sa/4.0/legalcode

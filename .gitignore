@@ -1,0 +1,12 @@
+node_modules/
+dist/
+# Local coding-agent instructions for this workspace, not part of the app.
+AGENTS.md
+test-results/
+playwright-report/
+blob-report/
+*.log
+tmp-smoke*/
+smoke*.png
+/e2e.log
+/bench-sample.txt

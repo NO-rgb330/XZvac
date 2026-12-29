@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; worker-src 'self' blob:; connect-src 'self' https://huggingface.co https://*.huggingface.co https://*.hf.co; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>XZvac Command Prompt</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/xz.svg">
+  <link rel="preload" as="font" type="font/woff" href="./fonts/IBM_VGA_8x16.woff" crossorigin>
+  <style>
+    @font-face { font-family: "XZ VGA"; src: url("./fonts/IBM_VGA_8x16.woff") format("woff"); font-display: block; }
+    :root { --bg:#0c0c0c; --fg:#cccccc; --bar:#ffffff; --bar-fg:#000000; --accent:#2b579a; --vga:"XZ VGA",Consolas,monospace; }
+    * { box-sizing: border-box; }
+    html,body { margin:0; height:100%; background:#000; overflow:hidden; color:var(--fg); }
+    body { font:12px "Segoe UI",system-ui,sans-serif; }
+    [hidden] { display:none !important; }
+    #win { position:fixed; inset:0; display:flex; flex-direction:column; background:var(--bg); border:1px solid var(--accent); }
+    body.windowed { background:#000; }
+    body.windowed #win { inset:auto; left:50%; top:50%; transform:translate(-50%,-50%); width:min(1040px,92vw); height:min(680px,86vh); box-shadow:0 18px 60px #000c; }
+    #titlebar { display:flex; align-items:center; gap:8px; height:30px; padding-left:8px; background:var(--bar); color:var(--bar-fg);
+                font:12px "Segoe UI",system-ui,sans-serif; user-select:none; flex:none; }
+    #titlebar img { width:16px; height:16px; flex:none; }
+    #title { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    #uploads-badge { font-size:11px; padding:1px 6px; border-radius:3px; background:#c50f1f; color:#fff; }
+    #titlebar .tb { width:46px; height:30px; border:0; background:transparent; color:inherit; font:inherit; font-size:14px; line-height:1; cursor:default; }
+    #titlebar .tb:hover { background:#e5e5e5; }
+    #titlebar .tb.close:hover { background:#e81123; color:#fff; }
+    #screen { position:relative; flex:1; min-height:0; background:var(--bg); }
+    #term, #splash { position:absolute; inset:0; }
+    #term { padding:6px 8px; }
+    #splash { display:grid; place-content:center; justify-items:center; background:var(--bg); color:var(--fg);
+              font:clamp(8px,1.55vw,16px)/1.05 var(--vga); z-index:2; overflow:hidden; user-select:none; padding:8px; }
+    #splash-art { margin:0; font:inherit; white-space:pre; }
+    #splash-step { text-align:center; margin-top:14px; font:12px "Segoe UI",system-ui,sans-serif; color:#8a8a8a; white-space:pre-wrap; }
+    #splash.locked { cursor:pointer; }
+    #splash-msg { margin:0; white-space:pre-wrap; text-align:center; font:14px/1.6 var(--vga); color:#cccccc; padding:0 16px; }
+    body.splash-off #splash { display:none; }
+    #taskbar { position:fixed; left:0; right:0; bottom:0; height:36px; background:#111; border-top:1px solid #2b579a; display:flex; align-items:center; padding:0 8px; z-index:40; }
+    #taskbar button { display:flex; align-items:center; gap:6px; height:28px; padding:0 12px; background:#222; color:#ddd; border:1px solid #333; border-bottom:2px solid #2b579a; font:12px "Segoe UI",system-ui,sans-serif; }
+    #taskbar button:hover { background:#2a2a2a; }
+    #taskbar img { width:16px; height:16px; }
+    body.minimised #win { display:none; }
+    body:not(.minimised) #taskbar { display:none; }
+    #drop-overlay { position:fixed; inset:0; z-index:60; display:grid; place-content:center; pointer-events:none;
+                    background:#0c0c0ce6; border:3px dashed #3a96dd; color:#e8e8e8; font:20px var(--vga); }
+    #close-screen { position:fixed; inset:0; z-index:80; background:#000; color:#999; display:grid; place-content:center; text-align:center;
+                    font:16px var(--vga); gap:10px; }
+    #moved-screen { position:fixed; inset:0; z-index:79; background:#0c0c0c; color:#ccc; display:grid; place-content:center; text-align:center;
+                    font:16px/1.6 var(--vga); padding:20px; }
+    /* Preview dialog */
+    dialog#preview { padding:0; border:1px solid var(--accent); background:#0c0c0c; color:#ccc; max-width:96vw; max-height:94vh; min-width:min(420px,92vw);
+                     box-shadow:0 12px 50px #000c; }
+    dialog#preview::backdrop { background:#000a; }
+    .pv-bar { display:flex; align-items:center; gap:8px; height:28px; padding:0 0 0 8px; background:#fff; color:#000; font:12px "Segoe UI",sans-serif; }
+    .pv-bar .pv-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .pv-bar button { width:38px; height:28px; border:0; background:transparent; color:#000; font:14px "Segoe UI",sans-serif; }
+    .pv-bar button:hover { background:#e81123; color:#fff; }
+    .pv-body { display:flex; align-items:center; justify-content:center; background:#000; min-height:180px; max-height:calc(94vh - 60px); overflow:auto; }
+    .pv-body img { display:block; max-width:92vw; max-height:calc(92vh - 64px); background:#111; }
+    .pv-body.tiny img { max-width:none; }
+    .pv-body video { max-width:92vw; max-height:calc(92vh - 64px); background:#000; }
+    .pv-body pre { margin:0; padding:12px 14px; width:min(880px,92vw); max-height:calc(92vh - 64px); overflow:auto; color:#ccc; background:#0c0c0c;
+                   font:14px/1.25 var(--vga); white-space:pre-wrap; word-break:break-word; }
+    .pv-body .pv-audio { padding:28px; display:flex; flex-direction:column; gap:12px; align-items:center; color:#aaa; }
+    .pv-foot { display:flex; gap:12px; align-items:center; padding:5px 10px; background:#1a1a1a; color:#9a9a9a; font:11px "Segoe UI",sans-serif; }
+    .pv-foot .spacer { flex:1; }
+    .pv-foot button { background:#2a2a2a; color:#ddd; border:1px solid #444; font:11px "Segoe UI",sans-serif; padding:2px 8px; }
+    /* Notepad overlay */
+    #notepad { position:fixed; z-index:30; left:50%; top:50%; transform:translate(-50%,-50%); width:min(860px,94vw); height:min(600px,88vh);
+               display:flex; flex-direction:column; background:#0c0c0c; border:1px solid var(--accent); box-shadow:0 16px 50px #000d; color:#ccc; }
+    .np-bar { display:flex; align-items:center; height:28px; background:#fff; color:#000; font:12px "Segoe UI",sans-serif; padding-left:8px; gap:8px; flex:none; }
+    .np-bar .np-title { flex:1; }
+    .np-bar button { width:38px; height:28px; border:0; background:transparent; }
+    .np-bar button:hover { background:#e81123; color:#fff; }
+    #np-text { flex:1; resize:none; border:0; outline:0; background:#0c0c0c; color:#ccc; padding:8px 10px; font:16px/1.25 var(--vga); tab-size:4; white-space:pre; overflow:auto; }
+    #np-text.consolas { font-family:Consolas,"Cascadia Mono",monospace; }
+    .np-foot { display:flex; gap:14px; padding:4px 10px; background:#1a1a1a; color:#aaa; font:11px "Segoe UI",sans-serif; flex:none; }
+    .np-foot .spacer { flex:1; }
+    #np-ask { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); background:#161616; border:1px solid #3a96dd; padding:14px 16px; font:13px "Segoe UI",sans-serif; min-width:340px; box-shadow:0 8px 30px #000; }
+    #np-ask input { width:100%; background:#0c0c0c; color:#ccc; border:1px solid #444; padding:4px 6px; font:14px var(--vga); }
+    #np-ask .row { display:flex; gap:8px; margin-top:10px; justify-content:flex-end; }
+    #np-ask button { background:#2a2a2a; color:#ddd; border:1px solid #444; padding:3px 10px; font:12px "Segoe UI",sans-serif; }
+    #np-ask button.primary { background:#2b579a; color:#fff; border-color:#3a6db8; }
+    body.dimmed #win::after { content:""; position:absolute; inset:0; background:#0008; pointer-events:none; }
+  </style>
+</head>
+<body>
+  <div id="win">
+    <div id="titlebar">
+      <img src="./icons/xz.svg" alt="" aria-hidden="true">
+      <span id="title">XZvac Command Prompt</span>
+      <span id="uploads-badge" hidden>[uploads on]</span>
+      <button class="tb" id="btn-min" aria-label="Minimise" title="Minimise">&#8211;</button>
+      <button class="tb" id="btn-max" aria-label="Maximise" title="Maximise">&#9633;</button>
+      <button class="tb close" id="btn-close" aria-label="Close" title="Close">&#215;</button>
+    </div>
+    <div id="screen">
+      <div id="term" role="application" aria-label="XZvac terminal"></div>
+      <div id="splash" role="status" aria-live="polite" aria-label="XZvac is loading">
+        <pre id="splash-art" aria-hidden="true"><!-- SKULL --></pre>
+        <div id="splash-step" hidden></div>
+        <pre id="splash-msg" hidden></pre>
+      </div>
+    </div>
+  </div>
+  <div id="taskbar" hidden><button id="taskbar-btn" type="button"><img src="./icons/xz.svg" alt="">XZvac Command Prompt</button></div>
+  <div id="drop-overlay" hidden></div>
+  <div id="close-screen" hidden><div>You can close this tab now.</div></div>
+  <div id="moved-screen" hidden></div>
+  <dialog id="preview" aria-label="Preview"></dialog>
+  <div id="notepad" hidden role="dialog" aria-modal="true" aria-label="XZvac Notepad">
+    <div class="np-bar"><span class="np-title" id="np-title">Untitled - XZvac Notepad</span><button id="np-close" aria-label="Close">&#215;</button></div>
+    <textarea id="np-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+    <div class="np-foot"><span id="np-mode">Ctrl+S Save&nbsp;&nbsp; Esc Close</span><span class="spacer"></span><span id="np-pos">Ln 1, Col 1</span><span id="np-enc">UTF-8</span><span id="np-eol">LF</span></div>
+    <div id="np-ask" hidden>
+      <div id="np-ask-text"></div>
+      <input id="np-ask-input" type="text" autocomplete="off" spellcheck="false">
+      <div class="row"><button id="np-ask-a">Save</button><button id="np-ask-b">Don't save</button><button id="np-ask-c" class="primary">Cancel</button></div>
+    </div>
+  </div>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

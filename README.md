@@ -1,0 +1,160 @@
+# XZvac
+
+XZvac is a cmd-styled terminal operating system that runs entirely in Chrome. Files, folders,
+trash, checkpoints, backups and settings all live on your own computer (OPFS + IndexedDB); nothing
+is uploaded, and the app keeps working offline after the first visit.
+
+- **Boot:** an ASCII skull splash, then `XZvac [Version 1.0.0]` and `C:\home\user>`; there is no welcome text.
+- **Files:** `dir`, `cd`, `copy`, `move`, `md`, `del`, `trash`/`undelete`, `type`, `more`, `findstr`, `search`, `tree`, `size`, `space`, `info`, `stat`.
+- **Editing:** `nano` (in-terminal, alternate screen, grapheme-aware, undo/redo ranges, drafts), `notepad` (overlay with a real text area), `start` previews.
+- **Media:** `probe`, `thumbnail`, `convert` (WebP/JPEG/PNG), `rotate`, `ascii`, `optimize` (`--dry-run`, `-y`, and optional idle reclaim with `optimize.auto on`).
+- **Checkpoints and words:** `summary`, `commit`, `log --commits`, `diff`, `check`, `bios`, `fsck`, `backup`, `restore`, `download`.
+- **Network and safety:** `ping` times same-origin HTTPS requests and says it is not ICMP; uploads are off in every tab until `fileupload true`; `share` refuses HTML/SVG; `eval` only after `debug on`, in a disposable worker with its own CSP.
+- **Speed tools:** `bench` (write sweep, read, image, cat, tree, memory, boot, summary model) and `perf`/`memory`/`trace`, with real measurements only.
+
+The full command list is in [docs/COMMANDS.md](docs/COMMANDS.md). Design decisions, spec
+disagreements and known gaps are in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## Run it locally
+
+Requires Node 22+ (built and tested with Node 26) and Google Chrome.
+
+```powershell
+npm install
+npm run build      # tsc --noEmit && vite build && inject precache list into dist/sw.js
+npm run preview    # serves dist on http://localhost:4173 with COOP/COEP headers
+```
+
+Open `http://localhost:4173/` in Chrome. Opening `index.html` straight from disk does not work:
+XZvac needs a web origin (https or localhost) for OPFS, workers, the service worker and the
+cross-origin isolation headers it adds through its service worker.
+
+The first visit installs the merged service worker; after that the app boots with the network off.
+
+### Checks
+
+```powershell
+npm test           # 110 Vitest unit tests (parser, calc, diff, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, helpers)
+npm run e2e        # 24 Playwright tests in real Chrome against a fresh build + preview (about 1.5 minutes)
+npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
+npm run build      # type-checks src and tests, builds, injects the precache list
+```
+
+`npm run e2e` rebuilds the app and starts `vite preview` on port 4173 itself, so that port must be
+free. Playwright uses the installed Chrome channel (`channel: 'chrome'`), not a downloaded browser.
+
+### Deploying to GitHub Pages
+
+A workflow for GitHub Pages is included at `.github/workflows/deploy.yml` (build, unit tests, size
+check, upload `dist`, deploy). It was **not run from this machine**: there is no git repository,
+remote, GitHub CLI or credentials here, so the live URL has not been published. To deploy, push this
+folder to a repository with Pages set to "GitHub Actions". `vite.config.ts` uses `base: './'` and
+the service worker is registered relative to the page, so a project site such as
+`https://<user>.github.io/<repo>/` works without changes.
+
+## Size budget
+
+Measured by `npm run size` after the current build (section 4.5 limits):
+
+| File | Gzip | Limit |
+|---|---|---|
+| `assets/index-*.js` | 124.5 KB | 130 KB |
+| `assets/core.worker-*.js` | 37.8 KB | 40 KB |
+| each `assets/cmd-*.js` | largest 6.7 KB | 15 KB |
+| `index.html` | 3.2 KB | 8 KB |
+| `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
+
+Run `npm run size` for the exact per-file table; the numbers above move by a few tenths as code
+changes. The budget script exits non-zero when a limit is exceeded.
+
+## Measured sample
+
+One real run of the final build on 2026-12-29, Chrome 159 (headless, 16 logical cores, Windows,
+`vite preview`), is recorded below. Numbers depend on the machine, disk and browser load; run
+`bench` yourself for yours. Every result line names the chunk size, worker count, Chrome version
+and UTC date or time.
+
+```text
+$ bench write --files 20 --size 5MB --workers 4
+ chunk    workers   files/s    MB/s    p50 ms    p99 ms
+ 256 KB          4       56.0   279.8     67.48     88.57
+  Write: 20 files x 5 MB. Random data, warm-up discarded, temporary files removed.
+  Chrome 159.0.0.0 · 2026-12-29 07:58 UTC
+
+$ bench read --files 20 --size 1MB --workers 4
+Read 20 files x 1 MB (chunk 256 KB, 4 workers)
+  files/s    MB/s    p50 ms    p99 ms
+    851.6   851.6      4.61      5.36
+  Files were created first (not timed); one warm-up read was discarded; all output removed afterwards.
+  Chrome 159.0.0.0 · 2026-12-29 07:58 UTC
+
+$ bench cat
+cat path: readFirstLines, the same function cat/type uses (5,000-line print limit, 64 KB -> 4 MB slice growth)
+  lines       bytes   cold ms   warm ms
+     20        1480      0.42      0.33
+    100        7400      0.53      0.34
+    500       37000      0.38      0.42
+  10000      740000      3.38      4.01
+
+$ bench tree --files 10000
+Tree: an in-memory tree of 10,000 entries (same Tree class and walker; no disk reads are involved)
+  10,100 lines, 10,000 files, 100 folders
+  walk 1.1 ms (warm-up discarded) · first screen 0.07 ms · budget: first screen under 500 ms
+  The 5,000-line viewer limit and the terminal writer are not part of this number.
+  Building the in-memory tree itself took 7.2 ms (not counted).
+
+$ bench memory --files 10000
+Memory benchmark: added 10,000 entries (folders, so no blobs were written) under C:\system\bench in 270 ms
+  Whole origin (page + workers) 15.4 MB (measureUserAgentSpecificMemory, measured now)
+  Core JS heap                  unavailable in this worker
+
+$ bench image --count 10 --max-dim 1920 --quality 0.75 --workers 4
+Image benchmark: 10 images (source 1920x1080, max 1920, WebP quality 0.75, 4 workers)
+ decode ms/img   draw ms/img   encode ms/img   write ms/img   total p50   total p99
+      133.58           0.26          219.43           4.38      389.72      409.39
+  10.1 images/s · 0.27 MB/s written · average output 27.7 KB (2074k pixels)
+  Synthetic source images drawn in memory; webp files went to C:\system\bench and were removed. Warm-up was not skipped here because the first image includes real decoder setup.
+```
+
+No other performance claims are made. The splash is decorative and is not part of the startup
+measurement shown by `perf`/`version`.
+
+## Honest limits
+
+- **Summary model:** the optional `Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC` model (about 870 MB, from
+  Hugging Face, only after you agree and only with WebGPU) is implemented and loaded lazily in a
+  dedicated worker. It was **not downloaded or run** while building this workspace, so the
+  model-generated walkthrough/commit message path and `bench summary` have not been exercised at
+  runtime here. Everything rule-based (`summary`, `commit` draft messages, `Possible issues`) works
+  without it and is covered by tests.
+- **Media scope:** still images only (JPEG, PNG, WebP; AVIF is not offered because Chrome cannot
+  encode it through canvas). There is no video or audio conversion: WebCodecs only handles encoded
+  frames, and containers would need a demuxer/muxer or FFmpeg. The app says so instead of pretending.
+- **No encryption at rest:** files and checkpoints are not encrypted; anyone using this Chrome
+  profile can open them. Clearing Chrome's site data deletes them, so keep backups.
+- **Not every UI path has an automated test:** covered by Playwright are boot/splash, the plain
+  missing-API message, shell commands and uploads, `nano`, `notepad`, previews, the pager,
+  image/media commands, `optimize`, the benchmarks (except `summary`), backup/restore/download,
+  `eval` and its worker CSP, `check`, `bios --quick`, `ping`, and offline boot through the service
+  worker. The interactive BIOS setup screen, `share` clipboard links, `update` (waiting service
+  worker), checkpoint drafts with a downloaded model, and real GitHub Pages deployment were not run
+  end to end.
+
+## Layout
+
+```text
+index.html            CSP, splash container, window chrome, preview and notepad markup
+public/               service worker, eval worker, skull art, icons, manifest, font
+src/main.ts           window chrome, xterm, line editor, MainApi implementation
+src/shell/            parser, registry, executor, core worker, protocol, perf, importer, io pool
+src/vfs/              journal, recovery, OPFS/IndexedDB storage, quota, tree, text cache, names
+src/commands/         beginner, media and Phase 6 commands; advanced/ has the rest
+src/workers/          io, image, regex, llm workers
+src/media/            sniffing, probing, image pool
+src/lib/              zip/ZIP64, SHA-256, CRC32, diff, calc, pool, histogram, levenshtein
+src/boot/, src/bios/  splash, capability checks, service worker, lock, idle governor, POST/setup/checks
+src/terminal/, src/ui/ xterm setup, writer, line editor, nano buffer, preview, notepad, upload gate
+scripts/              precache injection, size budget, icon generator
+tests/unit/, tests/e2e/ Vitest and Playwright suites
+docs/                 DECISIONS.md, COMMANDS.md
+```

@@ -1,0 +1,795 @@
+import * as Comlink from 'comlink';
+import { fatalMessage, missingFeatures } from './boot/assert';
+import { formatMB, idleGovernor, memoryMB } from './boot/idle';
+import { acquireWriterLock } from './boot/lock';
+import { createSplash, holdSplash, paintSplash, COMPACT_ART, fitsWideArt } from './boot/splash';
+import { applyUpdate as applySwUpdate, checkForUpdate, ensureIsolated, onUpdateReady } from './boot/sw';
+import art from 'virtual:skull-art';
+import type {
+  BootReport,
+  ClientInfo,
+  ClientPerf,
+  CoreApi,
+  EditRequest,
+  EditResult,
+  ImportItem,
+  KeyStream,
+  MainApi,
+  PreviewRequest,
+  ScreenKind,
+} from './shell/protocol';
+import { toDisplay } from './shell/paths';
+import { themeFor } from './terminal/theme';
+import { createTerminal, loadVgaFont, type TerminalHandle } from './terminal/terminal';
+import { FrameWriter } from './terminal/writer';
+import { LineEditor } from './terminal/editor';
+import { History } from './terminal/history';
+import { Notepad } from './ui/editor-overlay';
+import { Preview } from './ui/preview';
+import { ScreenBridge } from './ui/screen-bridge';
+import {
+  filesFromHandles,
+  installDropZone,
+  onUploadsChange,
+  setUploads,
+  uploadsEnabled,
+} from './ui/upload-gate';
+
+const version = __VERSION__;
+const LOCKED_MESSAGE =
+  'XZvac is already open in another tab.\nPress Y to move it here (the other tab will stop), or close this tab.';
+
+interface CoreHandle {
+  api: Comlink.Remote<CoreApi>;
+  worker: Worker;
+}
+
+function startCore(): CoreHandle {
+  const worker = new Worker(new URL('./shell/core.worker.ts', import.meta.url), { type: 'module', name: 'xzvac-core' });
+  return { api: Comlink.wrap<CoreApi>(worker), worker };
+}
+
+async function main(): Promise<void> {
+  const splash = createSplash();
+  const missing = missingFeatures();
+  if (missing.length) {
+    splash.showMessage(fatalMessage(missing));
+    return;
+  }
+
+  const perf0 = performance.now();
+  const longTasks: number[] = [];
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) longTasks.push(e.duration);
+      if (longTasks.length > 300) longTasks.splice(0, longTasks.length - 300);
+    }).observe({ type: 'longtask', buffered: true });
+  } catch {
+    /* longtask timing needs isolation; perf simply reports none */
+  }
+
+  const isolatedP = ensureIsolated();
+  const fontP = loadVgaFont();
+  const core = startCore();
+  const isolated = await isolatedP;
+  const fontOk = await fontP;
+
+  // ------------------------------------------------------------ single writer
+  let haveLock = await acquireWriterLock(false);
+  if (!haveLock) {
+    showLocked(splash);
+    await waitForY();
+    haveLock = await acquireWriterLock(true);
+    if (!haveLock) {
+      splash.showMessage('Could not take over from the other tab. Close this tab and try again.');
+      return;
+    }
+  } else {
+    // First boot: the splash art is already inline. Keep the compact art on phones.
+    splash.refreshArt();
+  }
+
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // ------------------------------------------------------------------ splash keys
+  const typedDuringSplash: string[] = [];
+  let splashDone = false;
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (splashDone) return;
+      if (e.key === 'Enter') typedDuringSplash.push('\r');
+      else if (e.key === 'Backspace') typedDuringSplash.push('\x7f');
+      else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) typedDuringSplash.push(e.key);
+      if (e.key === ' ' || e.key === 'Tab') e.preventDefault();
+    },
+    true,
+  );
+
+  const stepTimer = setTimeout(() => {
+    if (!splashDone) splash.setStep('Starting XZvac and loading your files\u2026');
+  }, 5000);
+
+  // -------------------------------------------------------------- terminal + UI
+  let fontSize = 16;
+  let fontFamily: 'vga' | 'consolas' = 'vga';
+  let shuttingDown = false;
+
+  const termHost = document.getElementById('term') as HTMLElement;
+  const handle: TerminalHandle = createTerminal(termHost, { fontSize, family: fontFamily });
+  const term = handle.term;
+  const writer = new FrameWriter(term);
+  const screens = new ScreenBridge();
+  const preview = new Preview();
+
+  let unsavedJobs = false;
+  let notepadDirty = false;
+  window.addEventListener('beforeunload', (e) => {
+    if (unsavedJobs || notepadDirty) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  const notepad = new Notepad((dirty) => {
+    notepadDirty = dirty;
+  });
+
+  let cwd = '/home/user';
+  let promptMode: 'cmd' | 'unix' = 'cmd';
+  let splashSettingOn = true;
+
+  const promptText = (): string => {
+    if (promptMode === 'unix') {
+      const shown = cwd === '/home/user' ? '~' : cwd.startsWith('/home/user/') ? '~' + cwd.slice('/home/user'.length) : cwd;
+      return `${shown} $ `;
+    }
+    return `${toDisplay(cwd)}>`;
+  };
+
+  let lastMemoryMB: number | undefined;
+  let readyColdMs: number | undefined;
+  let readyWarmMs: number | undefined;
+  const cold = !sessionStorage.getItem('xzvac-booted');
+
+  const copyText = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const pasteFromClipboard = (): void => {
+    const clip = navigator.clipboard;
+    if (!clip || typeof clip.readText !== 'function') return;
+    clip.readText().then(
+      (text) => {
+        if (text && !screens.active && !shuttingDown) editor.paste(text);
+      },
+      () => {
+        /* permission denied or no gesture; nothing to paste */
+      },
+    );
+  };
+
+  const host = {
+    write: (s: string) => writer.write(s),
+    submit: async (line: string) => {
+      if (shuttingDown) return;
+      const cmdName = line.trim().split(/\s+/)[0] ?? '';
+      if (cmdName) titleEl.textContent = `XZvac Command Prompt - ${cmdName}`;
+      try {
+        const res = await core.api.exec(line);
+        cwd = res.cwd;
+      } catch {
+        writer.write('XZvac lost its connection to the core worker. Save a backup in a new tab if you can.\n');
+      } finally {
+        titleEl.textContent = titleForWindow();
+      }
+      try {
+        const hist = await core.api.getHistory();
+        editor.setHistory(hist);
+      } catch {
+        /* history is a convenience */
+      }
+      idlePoke();
+      if (updateWaiting && !updateNotified) {
+        updateNotified = true;
+        setTimeout(() => editor.notice("A new version of XZvac is ready. Type 'update' to restart with it."), 0);
+      }
+    },
+    interrupt: () => {
+      void core.api.cancel();
+    },
+    complete: (line: string, cursor: number) => core.api.complete(line, cursor),
+    prompt: promptText,
+    cols: () => term.cols,
+    started: () => undefined,
+    pasteClipboard: pasteFromClipboard,
+    screenActive: () => screens.active,
+  };
+
+  const history = new History();
+  const editor = new LineEditor(host, history.all());
+
+  // Read-only hook for the automated tests: the WebGL renderer keeps no text in the DOM.
+  Object.defineProperty(window, '__xzvac', {
+    value: {
+      ready: () => splashDone,
+      busy: () => !splashDone || editor.isBusy || screens.active,
+      text(): string {
+        const buf = term.buffer.active;
+        const lines: string[] = [];
+        for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '');
+        // Trailing blank viewport rows are not content.
+        return lines.join('\n').replace(/\n+$/, '');
+      },
+      screen(): string {
+        const buf = term.buffer.active;
+        const lines: string[] = [];
+        for (let i = buf.viewportY; i < buf.viewportY + term.rows; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '');
+        return lines.join('\n');
+      },
+      alt: () => term.buffer.active.type === 'alternate',
+    },
+  });
+
+  // ------------------------------------------------------------- terminal keys
+  term.onData((data) => {
+    if (shuttingDown) return;
+    idlePoke();
+    if (screens.active) screens.push(data);
+    else void editor.key(data);
+  });
+
+  term.attachCustomKeyEventHandler((ev) => {
+    if (ev.type !== 'keydown') return true;
+    const key = ev.key.toLowerCase();
+    if (ev.ctrlKey && ev.shiftKey && key === 'c') {
+      const sel = term.getSelection();
+      if (sel) void copyText(sel);
+      return false;
+    }
+    if (ev.ctrlKey && ev.shiftKey && key === 'v') {
+      pasteFromClipboard();
+      return false;
+    }
+    if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && key === 'c' && term.hasSelection()) {
+      void copyText(term.getSelection());
+      return false;
+    }
+    return true;
+  });
+
+  termHost.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (term.hasSelection()) void copyText(term.getSelection());
+    else pasteFromClipboard();
+    term.focus();
+  });
+
+  // Keep browser shortcuts from stealing nano's keys while a screen is open.
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!screens.active) return;
+      const key = e.key.toLowerCase();
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && ['o', 'f', 'k', 'u', 'x'].includes(key)) {
+        e.preventDefault();
+      }
+      if (e.key === 'F6') e.preventDefault();
+    },
+    true,
+  );
+
+  // Keep the core worker informed about the grid size.
+  let resizeFrame = 0;
+  term.onResize(({ cols, rows }) => {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      void core.api.resize(cols, rows);
+      if (!editor.isBusy) editor.redraw();
+    });
+  });
+
+  // -------------------------------------------------------------------- window
+  const titleEl = document.getElementById('title') as HTMLElement;
+  const badge = document.getElementById('uploads-badge') as HTMLElement;
+  const upperTitle = (): string => (titleEl.textContent ?? '').toUpperCase();
+  const titleForWindow = (): string => `XZvac Command Prompt${uploadsEnabled() ? ' [uploads on]' : ''}`;
+  void upperTitle;
+
+  const win = document.getElementById('win') as HTMLElement;
+  const taskbar = document.getElementById('taskbar') as HTMLElement;
+  document.getElementById('btn-min')?.addEventListener('click', () => {
+    document.body.classList.add('minimised');
+    taskbar.hidden = false;
+    void win;
+  });
+  document.getElementById('taskbar-btn')?.addEventListener('click', () => {
+    document.body.classList.remove('minimised');
+    taskbar.hidden = true;
+    requestAnimationFrame(() => {
+      handle.fit();
+      term.focus();
+    });
+  });
+  const toggleWindowed = () => {
+    document.body.classList.toggle('windowed');
+    requestAnimationFrame(() => {
+      handle.fit();
+      term.focus();
+    });
+  };
+  document.getElementById('btn-max')?.addEventListener('click', toggleWindowed);
+  document.getElementById('titlebar')?.addEventListener('dblclick', (e) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    toggleWindowed();
+  });
+  document.getElementById('btn-close')?.addEventListener('click', () => {
+    if (confirm('Close XZvac?')) {
+      window.close();
+      setTimeout(() => {
+        document.getElementById('close-screen')!.hidden = false;
+      }, 200);
+    }
+  });
+
+  onUploadsChange((on) => {
+    badge.hidden = !on;
+    titleEl.textContent = titleForWindow();
+  });
+
+  installDropZone(
+    (handles) => {
+      void filesFromHandles(handles).then((files) => {
+        if (!files.length) return;
+        const items: ImportItem[] = files.map((f) => (f.path ? { file: f.file, path: f.path } : { file: f.file }));
+        void core.api.importFiles(items);
+      });
+    },
+    (text) => editor.notice(text),
+    document.getElementById('drop-overlay') as HTMLElement,
+  );
+
+  // ------------------------------------------------------------------ MainApi
+  let updateWaiting = false;
+  let updateNotified = false;
+  onUpdateReady(() => {
+    updateWaiting = true;
+  });
+
+  const evalWorker = (code: string, timeoutMs: number): Promise<string> =>
+    new Promise<string>((resolve) => {
+      let worker: Worker;
+      try {
+        worker = new Worker('./eval-worker.js');
+      } catch (e) {
+        resolve(`Could not start the eval worker: ${(e as Error).message}`);
+        return;
+      }
+      let settled = false;
+      const finish = (text: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          worker.terminate();
+        } catch {
+          /* already gone */
+        }
+        resolve(text);
+      };
+      const timer = setTimeout(() => finish(`Stopped after ${Math.round(timeoutMs / 1000)} s (it may have been stuck in a loop).`), timeoutMs);
+      worker.onmessage = (e: MessageEvent<{ ok: boolean; value: string }>) => {
+        finish(e.data.ok ? e.data.value : `Error: ${e.data.value}`);
+      };
+      worker.onerror = (e) => finish(`Error: ${e.message || 'the eval worker failed'}`);
+      worker.postMessage({ code });
+    });
+
+  const measureMemory = async (): Promise<void> => {
+    const mb = await memoryMB();
+    if (mb !== undefined) lastMemoryMB = mb;
+  };
+
+  let idlePoke: () => void = () => undefined;
+
+  const mainApi: MainApi = {
+    write(chunk: string) {
+      writer.write(chunk);
+    },
+    progress(jobId: number, done: number, total: number, label: string) {
+      void jobId;
+      if (done < 0 || total <= 0) {
+        writer.write('\r\x1b[K');
+        return;
+      }
+      const pct = Math.min(100, Math.floor((done / total) * 100));
+      const filled = Math.round((pct / 100) * 20);
+      const bar = '#'.repeat(filled) + '\u00b7'.repeat(20 - filled);
+      writer.write(`\r\x1b[K${label} [${bar}] ${String(pct).padStart(3)}% ${done}/${total}`);
+      if (done >= total) writer.write('\n');
+    },
+    async confirm(question: string): Promise<boolean> {
+      idlePoke();
+      const wasBusy = editor.isBusy;
+      const answer = await editor.askYesNo(question);
+      if (!wasBusy) editor.start();
+      return answer;
+    },
+    async promptLine(question: string): Promise<string> {
+      idlePoke();
+      const wasBusy = editor.isBusy;
+      const answer = await editor.promptLine(question);
+      if (!wasBusy) editor.start();
+      return answer;
+    },
+    async pickFiles(opts: { multiple: boolean; accept?: string }): Promise<File[]> {
+      idlePoke();
+      return new Promise<File[]>((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = opts.multiple;
+        if (opts.accept) input.accept = opts.accept;
+        input.style.display = 'none';
+        document.body.append(input);
+        let settled = false;
+        const finish = (files: File[]) => {
+          if (settled) return;
+          settled = true;
+          input.remove();
+          resolve(files);
+        };
+        input.addEventListener('change', () => finish(Array.from(input.files ?? [])));
+        input.addEventListener('cancel', () => finish([]));
+        input.click();
+      });
+    },
+    async pickFolder(): Promise<ImportItem[]> {
+      idlePoke();
+      return new Promise<ImportItem[]>((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = true;
+        input.webkitdirectory = true;
+        input.style.display = 'none';
+        document.body.append(input);
+        let settled = false;
+        const finish = (items: ImportItem[]) => {
+          if (settled) return;
+          settled = true;
+          input.remove();
+          resolve(items);
+        };
+        input.addEventListener('change', () =>
+          finish(
+            Array.from(input.files ?? []).map((file) =>
+              file.webkitRelativePath ? { file, path: file.webkitRelativePath } : { file },
+            ),
+          ),
+        );
+        input.addEventListener('cancel', () => finish([]));
+        input.click();
+      });
+    },
+    download(name: string, blob: File | Blob) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 120_000);
+    },
+    async preview(req: PreviewRequest): Promise<void> {
+      idlePoke();
+      await preview.open(req);
+      term.focus();
+    },
+    async edit(req: EditRequest): Promise<EditResult> {
+      idlePoke();
+      const result = await notepad.open(req);
+      term.focus();
+      return result;
+    },
+    enterScreen(kind: ScreenKind): Promise<KeyStream> {
+      idlePoke();
+      if (!editor.isBusy) {
+        // A screen should only open from a running command; paint a newline if not.
+        writer.write('\n');
+      }
+      return Promise.resolve(Comlink.proxy(screens.enter(kind)));
+    },
+    setTitle(title: string) {
+      titleEl.textContent = title || titleForWindow();
+    },
+    setUploads(on: boolean) {
+      setUploads(on);
+    },
+    applySetting(key: string, value: unknown) {
+      switch (key) {
+        case 'theme':
+          handle.setTheme(themeFor(value));
+          break;
+        case 'font.size':
+          if (typeof value === 'number' && Number.isFinite(value) && value >= 8 && value <= 40) {
+            fontSize = value;
+            handle.setFont(fontSize, fontFamily);
+          }
+          break;
+        case 'font.family':
+          if (value === 'vga' || value === 'consolas') {
+            fontFamily = value;
+            handle.setFont(fontSize, fontFamily);
+          }
+          break;
+        case 'prompt':
+          if (value === 'cmd' || value === 'unix') {
+            promptMode = value;
+            // Before the first prompt exists (during boot) redraw() does nothing.
+            editor.redraw();
+          }
+          break;
+        case 'colors': {
+          const c = value as { bg?: string; fg?: string };
+          if (c && typeof c.bg === 'string' && typeof c.fg === 'string') {
+            const base = themeFor('cmd');
+            handle.setTheme({ ...base, background: c.bg, foreground: c.fg, cursor: c.fg });
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    },
+    async runEval(code: string, timeoutMs: number): Promise<string> {
+      idlePoke();
+      return evalWorker(code, timeoutMs);
+    },
+    async applyUpdate(): Promise<boolean> {
+      return applySwUpdate();
+    },
+    notify(text: string) {
+      editor.notice(text);
+    },
+    async requestPersistence(): Promise<boolean> {
+      try {
+        if (navigator.storage && typeof navigator.storage.persist === 'function') {
+          return await navigator.storage.persist();
+        }
+      } catch {
+        /* denied */
+      }
+      return false;
+    },
+    async clientInfo(): Promise<ClientInfo> {
+      const ua = navigator.userAgent;
+      const m = /Chrome\/(\d+(?:\.\d+)?)/.exec(ua);
+      const nav = navigator as Navigator & { gpu?: unknown };
+      return {
+        chrome: m?.[1] ?? 'unknown',
+        renderer: handle.renderer,
+        platform: navigator.platform || 'unknown',
+        appInstalled: matchMedia('(display-mode: standalone)').matches,
+        reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+        webgpu: 'gpu' in nav && nav.gpu != null,
+      };
+    },
+    async getPerf(): Promise<ClientPerf> {
+      return {
+        coldMs: readyColdMs,
+        warmMs: readyWarmMs,
+        longTasks: [...longTasks],
+        memoryMB: lastMemoryMB,
+      };
+    },
+    async measureMemory(): Promise<number | undefined> {
+      const mb = await memoryMB();
+      if (mb !== undefined) lastMemoryMB = mb;
+      return mb;
+    },
+    async shareLink(name: string, file: File): Promise<string> {
+      void name;
+      const url = URL.createObjectURL(file);
+      shareUrls.add(url);
+      const ok = await copyText(url);
+      if (!ok) {
+        // Still return the link; the share command prints a note when copying fails.
+        return url;
+      }
+      return url;
+    },
+    reload() {
+      location.reload();
+    },
+    beep(hz = 880, ms = 120) {
+      try {
+        const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctor) return;
+        beepCtx ??= new Ctor();
+        const ctx = beepCtx;
+        void ctx.resume();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.value = hz;
+        gain.gain.value = 0.03;
+        osc.connect(gain).connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + ms / 1000);
+      } catch {
+        /* audio blocked until a user gesture */
+      }
+    },
+    setUnsaved(on: boolean) {
+      unsavedJobs = on;
+    },
+    saveDraft(name: string, text: string) {
+      try {
+        localStorage.setItem(`xzvac:nano:${name}`, text);
+      } catch {
+        /* best effort */
+      }
+    },
+    async getDraft(name: string): Promise<string | null> {
+      try {
+        return localStorage.getItem(`xzvac:nano:${name}`);
+      } catch {
+        return null;
+      }
+    },
+    clearDraft(name: string) {
+      try {
+        localStorage.removeItem(`xzvac:nano:${name}`);
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+
+  const shareUrls = new Set<string>();
+  let beepCtx: AudioContext | undefined;
+  window.addEventListener('pagehide', () => {
+    for (const u of shareUrls) URL.revokeObjectURL(u);
+    shareUrls.clear();
+  });
+
+  // ------------------------------------------------------------------ lock loss
+  window.addEventListener('xz-lock-lost', () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      core.worker.terminate();
+    } catch {
+      /* already gone */
+    }
+    try {
+      preview.close();
+    } catch {
+      /* ignore */
+    }
+    const moved = document.getElementById('moved-screen') as HTMLElement;
+    moved.textContent = 'XZvac moved to another tab.\n\nThis tab stopped so your files are never changed in two places. You can close it.';
+    moved.hidden = false;
+    splash.hide();
+  });
+
+  // ------------------------------------------------------------------- idle governor
+  idlePoke = idleGovernor(() => {
+    if (shuttingDown || editor.isBusy || screens.active || notepad.isOpen || previewOpen()) return;
+    void core.api.releaseIdle();
+    void measureMemory();
+  }, 30_000);
+
+  function previewOpen(): boolean {
+    return (document.getElementById('preview') as HTMLDialogElement).open;
+  }
+
+  // -------------------------------------------------------------------- boot core
+  let report: BootReport;
+  try {
+    report = await core.api.boot(Comlink.proxy(mainApi));
+  } catch (e) {
+    clearTimeout(stepTimer);
+    splash.showMessage(`XZvac could not start its core worker.\n\n${(e as Error)?.message ?? String(e)}\n\nTry reloading. If it keeps happening, your browser storage may be blocked.`);
+    return;
+  }
+
+  splashSettingOn = report.splash;
+  if (!splashSettingOn) document.body.classList.add('splash-off');
+  if (!isolated) {
+    report.warnings.push('Running without cross-origin isolation. Threads and the memory meter are unavailable; check reports details.');
+  }
+  void fontOk;
+
+  await core.api.resize(term.cols, term.rows);
+  handle.fit();
+  await core.api.resize(term.cols, term.rows);
+
+  // The banner and prompt are printed under the splash.
+  writer.write(`XZvac [Version ${version}]\n`);
+  if (report.recovered > 0) {
+    writer.write(`Recovered ${report.recovered} file${report.recovered === 1 ? '' : 's'} from an interrupted session.\n`);
+  }
+  for (const w of report.warnings) writer.write(`${w}\n`);
+  writer.write('\n');
+  await writer.whenPainted();
+
+  clearTimeout(stepTimer);
+  const readyAt = performance.now();
+  if (cold) readyColdMs = Math.round(readyAt);
+  else readyWarmMs = Math.round(readyAt);
+  performance.mark('xz:ready');
+  void perf0;
+
+  const minMs = splashSettingOn ? 700 : 0;
+  await holdSplash(Promise.resolve(), minMs);
+  splash.hide();
+  splashDone = true;
+  term.focus();
+  editor.start();
+  history.set(await core.api.getHistory());
+  editor.setHistory(history.all());
+
+  // Replay anything typed during the splash into the prompt.
+  for (const k of typedDuringSplash) {
+    if (k === '\r') break;
+    await editor.key(k);
+  }
+
+  try {
+    sessionStorage.setItem('xzvac-booted', '1');
+  } catch {
+    /* ignore */
+  }
+
+  // Idle work after boot: memory sample, update check, orphan scan happens in core.releaseIdle.
+  setTimeout(() => {
+    if (!shuttingDown) void measureMemory();
+  }, 35_000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !shuttingDown) void checkForUpdate();
+  });
+  setTimeout(() => {
+    if (!shuttingDown) void checkForUpdate();
+  }, 20_000);
+}
+
+function showLocked(splash: ReturnType<typeof createSplash>): void {
+  splash.showMessage(LOCKED_MESSAGE);
+}
+
+function waitForY(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === 'y') {
+        removeEventListener('keydown', onKey, true);
+        resolve();
+      }
+    };
+    addEventListener('keydown', onKey, true);
+  });
+}
+
+// Keep the unused-import guard happy for paintSplash/COMPACT_ART/fitsWideArt which are
+// re-exported for tooling; they are also used by tests.
+void art;
+void paintSplash;
+void COMPACT_ART;
+void fitsWideArt;
+
+void main().catch((e) => {
+  const msg = document.getElementById('splash-msg');
+  const splashEl = document.getElementById('splash');
+  if (msg && splashEl) {
+    splashEl.hidden = false;
+    splashEl.querySelectorAll('#splash-art, #splash-step').forEach((el) => ((el as HTMLElement).hidden = true));
+    msg.hidden = false;
+    msg.textContent = `XZvac could not start.\n\n${(e as Error)?.message ?? String(e)}`;
+  }
+});
