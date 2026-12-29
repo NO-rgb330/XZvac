@@ -1,12 +1,6 @@
-import type {
-  CoreApi,
-  TabMediaFile,
-  TabOpenResult,
-  TabSummaryResult,
-  TabTextFile,
-  ToolTabKind,
-} from '../shell/protocol';
+import type { CoreApi, TabOpenResult, TabSummaryResult, TabTextFile, ToolTabKind } from '../shell/protocol';
 import { formatBytes } from '../shell/format';
+import type { ToolController } from './tool';
 
 function byId<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -17,17 +11,6 @@ function span(className: string, text: string): HTMLSpanElement {
   el.className = className;
   el.textContent = text;
   return el;
-}
-
-interface ToolController {
-  readonly kind: ToolTabKind;
-  readonly title: string;
-  onShow(): void;
-  onHide(): void;
-  /** Clean up and return false when the user cancels closing. */
-  requestClose(): boolean;
-  focus(): void;
-  shutdown(): void;
 }
 
 const TOOL_META: Record<ToolTabKind, { title: string }> = {
@@ -304,246 +287,6 @@ class NotepadTab implements ToolController {
   }
 }
 
-// ---------------------------------------------------------------------------- Media player tab
-
-class MediaTab implements ToolController {
-  readonly kind = 'media' as const;
-  readonly title = 'Media player';
-
-  private readonly filesEl = byId('mp-files');
-  private readonly emptyEl = byId('mp-empty');
-  private readonly refreshBtn = byId<HTMLButtonElement>('mp-refresh');
-  private readonly prevBtn = byId<HTMLButtonElement>('mp-prev');
-  private readonly nextBtn = byId<HTMLButtonElement>('mp-next');
-  private readonly titleEl = byId('mp-title');
-  private readonly infoEl = byId('mp-info');
-  private readonly statusEl = byId('mp-status');
-  private readonly idleEl = byId('mp-idle');
-  private readonly video = byId<HTMLVideoElement>('mp-video');
-  private readonly audio = byId<HTMLAudioElement>('mp-audio');
-  private readonly image = byId<HTMLImageElement>('mp-image');
-
-  private files: TabMediaFile[] = [];
-  private index = -1;
-  private url: string | undefined;
-  private requestSeq = 0;
-
-  constructor(private readonly core: CoreApi) {
-    this.refreshBtn.addEventListener('click', () => void this.refresh());
-    this.prevBtn.addEventListener('click', () => void this.step(-1));
-    this.nextBtn.addEventListener('click', () => void this.step(1));
-    for (const [el, label] of [
-      [this.video, 'video'],
-      [this.audio, 'audio'],
-    ] as const) {
-      el.addEventListener('play', () => this.status(`Playing ${label}.`));
-      el.addEventListener('pause', () => {
-        if (this.url && !el.ended && el.currentSrc) this.status('Paused.');
-      });
-      el.addEventListener('ended', () => {
-        if (!this.url) return;
-        if (this.files.length > 1) void this.step(1);
-        else this.status('Finished.');
-      });
-      el.addEventListener('error', () => {
-        if (this.url) this.status("This format can't be played here. Try 'download' to open it on your computer.");
-      });
-    }
-    this.image.addEventListener('error', () => {
-      if (this.url) this.status("This image couldn't be decoded by your browser.");
-    });
-  }
-
-  private status(text: string): void {
-    this.statusEl.textContent = text;
-  }
-
-  private renderList(): void {
-    this.filesEl.replaceChildren();
-    this.emptyEl.hidden = this.files.length > 0;
-    this.files.forEach((f, i) => {
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'tool-item';
-      item.setAttribute('role', 'option');
-      item.setAttribute('aria-selected', i === this.index ? 'true' : 'false');
-      if (i === this.index) item.classList.add('active');
-      const name = document.createElement('span');
-      name.textContent = f.name;
-      const sub = document.createElement('small');
-      const rel = f.path.replace(/^\/home\/user\//, '');
-      sub.textContent = `${f.kind} | ${formatBytes(f.size)} | ${rel}`;
-      item.append(name, sub);
-      item.addEventListener('click', () => void this.select(i));
-      this.filesEl.append(item);
-    });
-    this.prevBtn.disabled = this.files.length < 2;
-    this.nextBtn.disabled = this.files.length < 2;
-  }
-
-  async refresh(): Promise<void> {
-    try {
-      this.files = await this.core.tabListMedia();
-    } catch {
-      this.files = [];
-      this.status('Could not list your media files.');
-    }
-    const activePath = this.currentPath;
-    this.index = activePath ? this.files.findIndex((f) => f.path === activePath) : -1;
-    if (this.index < 0 && this.url) this.resetPlayer(false);
-    this.renderList();
-  }
-
-  private currentPath: string | undefined;
-  private currentFile: TabMediaFile | undefined;
-
-  onShow(): void {
-    void this.refresh();
-  }
-
-  onHide(): void {
-    this.video.pause();
-    this.audio.pause();
-  }
-
-  private hideMedia(): void {
-    this.video.hidden = true;
-    this.audio.hidden = true;
-    this.image.hidden = true;
-    this.image.removeAttribute('src');
-  }
-
-  private pauseAndClear(): void {
-    try {
-      this.video.pause();
-      this.audio.pause();
-    } catch {
-      /* ignore */
-    }
-    this.video.removeAttribute('src');
-    this.audio.removeAttribute('src');
-    this.image.removeAttribute('src');
-    try {
-      this.video.load();
-      this.audio.load();
-    } catch {
-      /* ignore */
-    }
-  }
-
-  private releaseUrl(): void {
-    if (this.url) URL.revokeObjectURL(this.url);
-    this.url = undefined;
-  }
-
-  private resetPlayer(resetList: boolean): void {
-    this.requestSeq++;
-    this.releaseUrl();
-    this.pauseAndClear();
-    this.hideMedia();
-    this.currentPath = undefined;
-    this.currentFile = undefined;
-    this.index = -1;
-    this.idleEl.hidden = false;
-    this.idleEl.textContent = 'Choose a file from the list to play it.';
-    this.titleEl.textContent = 'Nothing playing';
-    this.infoEl.textContent = '';
-    this.status('Ready.');
-    if (resetList) this.renderList();
-  }
-
-  private async select(i: number): Promise<void> {
-    const file = this.files[i];
-    if (!file) return;
-    const seq = ++this.requestSeq;
-    this.releaseUrl();
-    this.pauseAndClear();
-    this.hideMedia();
-    this.index = i;
-    this.currentPath = file.path;
-    this.currentFile = file;
-    this.renderList();
-    this.titleEl.textContent = file.name;
-    this.infoEl.textContent = `${file.kind} | ${formatBytes(file.size)}`;
-    this.idleEl.hidden = true;
-    this.status('Opening...');
-    let res;
-    try {
-      res = await this.core.tabOpenMedia(file.path);
-    } catch {
-      if (seq === this.requestSeq) this.status('The file could not be opened.');
-      return;
-    }
-    if (seq !== this.requestSeq) return;
-    if (!res.ok) {
-      this.titleEl.textContent = file.name;
-      this.idleEl.hidden = false;
-      this.idleEl.textContent = res.error;
-      this.status(res.error);
-      return;
-    }
-    this.url = URL.createObjectURL(res.blob);
-    this.infoEl.textContent = `${res.kind} | ${formatBytes(file.size)} | ${res.mime}`;
-    if (res.kind === 'video') {
-      this.video.src = this.url;
-      this.video.hidden = false;
-      this.video.load();
-      this.tryPlay(this.video);
-    } else if (res.kind === 'audio') {
-      this.audio.src = this.url;
-      this.audio.hidden = false;
-      this.audio.load();
-      this.tryPlay(this.audio);
-    } else {
-      this.image.src = this.url;
-      this.image.hidden = false;
-      this.status('Image loaded.');
-    }
-  }
-
-  private tryPlay(el: HTMLMediaElement): void {
-    this.status('Ready. Press play to start.');
-    try {
-      const p = el.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          if (this.url && el.currentSrc === this.url) this.status('Ready. Press play to start.');
-        });
-      }
-    } catch {
-      /* autoplay blocked: the controls still work */
-    }
-  }
-
-  private async step(delta: number): Promise<void> {
-    if (!this.files.length) return;
-    const n = this.files.length;
-    const next = this.index < 0 ? 0 : (this.index + delta + n) % n;
-    await this.select(next);
-  }
-
-  requestClose(): boolean {
-    this.resetPlayer(true);
-    return true;
-  }
-
-  focus(): void {
-    if (!this.video.hidden) this.video.focus();
-    else if (!this.audio.hidden) this.audio.focus();
-    else if (!this.image.hidden) this.image.focus();
-    else {
-      const item = this.filesEl.querySelector<HTMLElement>('.tool-item');
-      if (item) item.focus();
-      else this.refreshBtn.focus();
-    }
-  }
-
-  shutdown(): void {
-    this.pauseAndClear();
-    this.releaseUrl();
-  }
-}
-
 // ---------------------------------------------------------------------------- Summariser tab
 
 class SummariserTab implements ToolController {
@@ -694,7 +437,7 @@ class WorkspaceImpl implements Workspace {
     media: byId('tab-media'),
     summariser: byId('tab-summariser'),
   };
-  private readonly tools: Record<ToolTabKind, ToolController>;
+  private readonly tools: Partial<Record<ToolTabKind, ToolController>>;
   private readonly toolTabEls: Partial<Record<ToolTabKind, HTMLElement>> = {};
   private readonly toolTabButtons: Partial<Record<ToolTabKind, HTMLButtonElement>> = {};
   private order: Array<'cmd' | ToolTabKind> = ['cmd'];
@@ -704,7 +447,6 @@ class WorkspaceImpl implements Workspace {
     document.body.dataset.tab = 'cmd';
     this.tools = {
       notepad: new NotepadTab(opts.core, opts.onDirtyChange),
-      media: new MediaTab(opts.core),
       summariser: new SummariserTab(opts.core),
     };
     this.cmdTab.addEventListener('click', () => this.activate('cmd'));
@@ -728,6 +470,19 @@ class WorkspaceImpl implements Workspace {
         this.addBtn.focus();
       }
     }, true);
+  }
+
+  /** The media player lives in its own lazy chunk (code + CSS) and loads on first use. */
+  private async ensureTool(kind: ToolTabKind): Promise<ToolController | undefined> {
+    const existing = this.tools[kind];
+    if (existing) return existing;
+    if (kind === 'media') {
+      const { MediaTab } = await import('./media-tab');
+      const tool = new MediaTab(this.opts.core);
+      this.tools.media = tool;
+      return tool;
+    }
+    return undefined;
   }
 
   private tabButtonFor(kind: ToolTabKind): HTMLButtonElement {
@@ -772,7 +527,7 @@ class WorkspaceImpl implements Workspace {
       return;
     }
     const prev = this.active;
-    if (prev !== 'cmd') this.tools[prev].onHide();
+    if (prev !== 'cmd') this.tools[prev]?.onHide();
     this.active = kind;
     (Object.keys(this.panels) as Array<'cmd' | ToolTabKind>).forEach((id) => {
       this.panels[id].hidden = id !== kind;
@@ -791,27 +546,31 @@ class WorkspaceImpl implements Workspace {
     if (kind === 'cmd') {
       this.opts.onShowCmd();
     } else {
-      this.tools[kind].onShow();
-      this.tools[kind].focus();
+      const tool = this.tools[kind];
+      tool?.onShow();
+      tool?.focus();
     }
   }
 
-  open(kind: ToolTabKind): Promise<TabOpenResult> {
+  async open(kind: ToolTabKind): Promise<TabOpenResult> {
     const meta = TOOL_META[kind];
-    if (!meta) return Promise.resolve({ ok: false, opened: false, title: '', error: `There is no '${String(kind)}' tab to open.` });
+    if (!meta) return { ok: false, opened: false, title: '', error: `There is no '${String(kind)}' tab to open.` };
+    const tool = await this.ensureTool(kind);
+    if (!tool) return { ok: false, opened: false, title: '', error: `The ${meta.title} tab could not be loaded.` };
     const opened = !this.order.includes(kind);
     if (opened) {
       this.tabButtonFor(kind);
       this.order.push(kind);
     }
     this.activate(kind);
-    return Promise.resolve({ ok: true, opened, title: meta.title });
+    return { ok: true, opened, title: meta.title };
   }
 
   private close(kind: ToolTabKind): void {
     if (!this.order.includes(kind)) return;
-    if (!this.tools[kind].requestClose()) return;
-    this.tools[kind].shutdown();
+    const tool = this.tools[kind];
+    if (!tool || !tool.requestClose()) return;
+    tool.shutdown();
     const i = this.order.indexOf(kind);
     this.order.splice(i, 1);
     this.toolTabEls[kind]?.remove();
@@ -826,7 +585,7 @@ class WorkspaceImpl implements Workspace {
       // Closing a background tab with the mouse should leave the command line ready for typing.
       this.opts.onShowCmd();
     } else {
-      this.tools[this.active].focus();
+      this.tools[this.active]?.focus();
     }
   }
 
@@ -855,7 +614,7 @@ class WorkspaceImpl implements Workspace {
   }
 
   shutdown(): void {
-    for (const kind of ['notepad', 'media', 'summariser'] as const) this.tools[kind].shutdown();
+    for (const kind of ['notepad', 'media', 'summariser'] as const) this.tools[kind]?.shutdown();
   }
 }
 

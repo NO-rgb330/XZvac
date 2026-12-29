@@ -20,6 +20,10 @@ test('tab strip: + dropdown adds Notepad, Media player and Summariser; the comma
   const cmdBox = await page.locator('#tab-cmd').boundingBox();
   expect(cmdBox!.width).toBeGreaterThan(1200);
   expect(cmdBox!.height).toBeGreaterThan(700);
+  // The + button is not crammed against the Command Prompt tab.
+  const tabBox = (await page.locator('#tab-btn-cmd').boundingBox())!;
+  const addBox = (await page.locator('#tab-add').boundingBox())!;
+  expect(addBox.x - (tabBox.x + tabBox.width)).toBeGreaterThanOrEqual(12);
 
   // The + button opens a small dropdown with exactly the three addable tabs.
   await page.click('#tab-add');
@@ -184,52 +188,323 @@ test('Notepad tab opens, edits and saves files, creates new ones, and guards uns
   expect(out2).toContain('written in the notepad tab');
 });
 
-test('Media player tab lists audio, video and images, plays audio from the vault and resets on close', async ({ page, context }) => {
-  test.setTimeout(150_000);
+test('custom Media player: queue, transport, speed, loop, A-B, 300% volume boost and image slideshow', async ({ page, context }) => {
+  test.setTimeout(180_000);
   await boot(page);
-  const wav = wavFile('tone.wav');
-  const png = await makeImage(context, 'cover.png', 200, 150, 'image/png');
-  await importFiles(page, [wav, png.payload, textFile('notes.txt', 'not media\n')]);
+  const one = wavFile('one.wav', 0.6, 440);
+  const two = wavFile('two.wav', 0.6, 660);
+  const cover = await makeImage(context, 'cover.png', 200, 150, 'image/png');
+  const second = await makeImage(context, 'second.png', 300, 200, 'image/png');
+  await importFiles(page, [one, two, cover.payload, second.payload, textFile('notes.txt', 'not media\n')]);
   await run(page, 'launch newtab media player');
   await expect(page.locator('#tab-media')).toBeVisible();
+  const wrap = page.locator('#mp-files').locator('xpath=ancestor::div[contains(@class,"mp-wrap")]');
 
-  await expect(page.locator('#mp-files .tool-item')).toHaveCount(2);
-  await expect(page.locator('#mp-files')).toContainText('tone.wav');
+  // Library lists media only, and the filters narrow it.
+  await expect(page.locator('#mp-files .mp-item')).toHaveCount(4);
+  await expect(page.locator('#mp-files')).toContainText('one.wav');
   await expect(page.locator('#mp-files')).toContainText('cover.png');
   await expect(page.locator('#mp-files')).not.toContainText('notes.txt');
+  await page.click('.mp-filter[data-filter="audio"]');
+  await expect(page.locator('#mp-files .mp-item')).toHaveCount(2);
+  await expect(page.locator('#mp-files')).not.toContainText('cover.png');
+  await page.click('.mp-filter[data-filter="image"]');
+  await expect(page.locator('#mp-files .mp-item')).toHaveCount(2);
+  await expect(page.locator('#mp-files')).toContainText('cover.png');
+  await page.click('.mp-filter[data-filter="audio"]');
 
-  // Play the WAV: an audio element fed from a blob URL.
-  await page.locator('#mp-files .tool-item', { hasText: 'tone.wav' }).click();
-  await expect(page.locator('#mp-audio')).toBeVisible();
-  await expect(page.locator('#mp-video')).toBeHidden();
+  // Play list queues the visible files and starts the first one.
+  await page.click('#mp-play-list');
+  await expect(page.locator('#mp-queue .mp-q-item')).toHaveCount(2);
+  await expect(page.locator('#mp-queue-count')).toHaveText('2');
+  await expect(page.locator('#mp-title')).toHaveText('one.wav');
+  await expect(wrap).toHaveAttribute('data-kind', 'audio');
+  await expect(page.locator('#mp-video')).toBeVisible();
+  await expect(page.locator('#mp-audio-card')).toBeVisible();
+  await expect(page.locator('#mp-audio-name')).toHaveText('one.wav');
   await expect(page.locator('#mp-image')).toBeHidden();
-  await expect(page.locator('#mp-title')).toHaveText('tone.wav');
+  await expect(page.locator('#mp-video')).toHaveAttribute('src', /^blob:/);
   await expect(page.locator('#mp-info')).toContainText('audio');
-  await expect(page.locator('#mp-audio')).toHaveAttribute('src', /^blob:/);
-  await expect(page.locator('#mp-status')).toContainText(/Playing audio|Ready\. Press play/);
-  // Let the short clip finish (it auto-advances to the next item in the list).
-  await expect(page.locator('#mp-image')).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('#mp-status')).toContainText('Playing audio.');
+  await expect.poll(() => page.evaluate(() => !(document.getElementById('mp-video') as HTMLVideoElement).paused)).toBe(true);
+
+  // Pause while checking the controls so the short clip does not run away.
+  await page.click('#mp-play');
+  await expect(page.locator('#mp-play')).toHaveText('Play');
+  await expect(page.locator('#mp-status')).toHaveText('Paused.');
+  await expect(page.locator('#mp-queue .mp-q-item').first()).toHaveClass(/active/);
+
+  // Custom volume: up to 300% through a Web Audio gain node, mute, and real playbackRate.
+  await page.locator('#mp-volume').evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.value = '300';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page.locator('#mp-volume-label')).toHaveText('300% boost');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('xzvac:media:prefs') ?? '{}').volume)).toBe(300);
+  await expect.poll(() => page.evaluate(() => (document.getElementById('mp-video') as HTMLVideoElement).volume)).toBe(1);
+  await page.click('#mp-mute');
+  await expect(page.locator('#mp-mute')).toHaveText('Mute: on');
+  await expect(page.locator('#mp-volume-label')).toHaveText('Muted');
+  await page.click('#mp-mute');
+  await expect(page.locator('#mp-mute')).toHaveText('Mute: off');
+  await expect(page.locator('#mp-volume-label')).toHaveText('300% boost');
+  await page.click('#mp-speed');
+  await expect(page.locator('#mp-speed')).toHaveText('1.25x');
+  await expect.poll(() => page.evaluate(() => Number((document.getElementById('mp-video') as HTMLVideoElement).playbackRate.toFixed(2)))).toBe(1.25);
+
+  // Loops cycle off -> all -> one -> off; shuffle toggles.
+  await page.click('#mp-loop');
+  await expect(page.locator('#mp-loop')).toHaveText('Loop: all');
+  await page.click('#mp-loop');
+  await expect(page.locator('#mp-loop')).toHaveText('Loop: one');
+  await page.click('#mp-loop');
+  await expect(page.locator('#mp-loop')).toHaveText('Loop: off');
+  await page.click('#mp-shuffle');
+  await expect(page.locator('#mp-shuffle')).toHaveText('Shuffle: on');
+  await page.click('#mp-shuffle');
+  await expect(page.locator('#mp-shuffle')).toHaveText('Shuffle: off');
+
+  // A-B loop markers.
+  await page.evaluate(() => {
+    (document.getElementById('mp-video') as HTMLVideoElement).currentTime = 0.1;
+  });
+  await expect.poll(() => page.evaluate(() => (document.getElementById('mp-video') as HTMLVideoElement).currentTime)).toBeGreaterThan(0.05);
+  await page.click('#mp-ab-a');
+  await expect(page.locator('#mp-ab-label')).toHaveText('A 0:00');
+  await page.evaluate(() => {
+    (document.getElementById('mp-video') as HTMLVideoElement).currentTime = 0.35;
+  });
+  await expect.poll(() => page.evaluate(() => (document.getElementById('mp-video') as HTMLVideoElement).currentTime)).toBeGreaterThan(0.3);
+  await page.click('#mp-ab-b');
+  await expect(page.locator('#mp-ab-label')).toContainText('A-B 0:00-0:00');
+  await expect(page.locator('#mp-status')).toContainText('Looping A-B.');
+  await page.click('#mp-ab-clear');
+  await expect(page.locator('#mp-ab-label')).toHaveText('A-B off');
+
+  // Resume: the first clip ends, the queue advances to two.wav, then finishes with loop off.
+  await page.click('#mp-play');
+  await expect(page.locator('#mp-title')).toHaveText('two.wav', { timeout: 6000 });
+  await expect(page.locator('#mp-queue .mp-q-item').nth(1)).toHaveClass(/active/);
+  await expect(page.locator('#mp-status')).toHaveText('Finished.', { timeout: 6000 });
+  await expect(page.locator('#mp-play')).toHaveText('Play');
+  await expect(page.locator('#mp-title')).toHaveText('two.wav');
+
+  // Queue editing: add from the library (+), reorder with up, remove with x.
+  await page.click('.mp-filter[data-filter="image"]');
+  await page.locator('#mp-files .mp-item', { hasText: 'cover.png' }).locator('.mp-add').click();
+  await page.locator('#mp-files .mp-item', { hasText: 'second.png' }).locator('.mp-add').click();
+  await expect(page.locator('#mp-queue .mp-q-item')).toHaveCount(4);
+  await expect(page.locator('#mp-queue')).toContainText('cover.png');
+  await expect(page.locator('#mp-queue')).toContainText('second.png');
+  await page.locator('#mp-queue .mp-q-item').nth(3).locator('[data-qact="up"]').click();
+  await expect(page.locator('#mp-queue .mp-q-item').nth(2)).toContainText('second.png');
+  await page.locator('#mp-queue .mp-q-item').nth(3).locator('[data-qact="rm"]').click();
+  await expect(page.locator('#mp-queue .mp-q-item')).toHaveCount(3);
+
+  // Image viewer: image set from the visible list, slideshow with 1 s interval and loop all, zoom, rotate, fit.
+  await page.click('#mp-loop'); // off -> all
+  await expect(page.locator('#mp-loop')).toHaveText('Loop: all');
+  await page.click('#mp-play-list');
   await expect(page.locator('#mp-title')).toHaveText('cover.png');
+  await expect(wrap).toHaveAttribute('data-kind', 'image');
+  await expect(page.locator('#mp-image')).toBeVisible();
+  await expect(page.locator('#mp-video')).toBeHidden();
   await expect(page.locator('#mp-image')).toHaveAttribute('src', /^blob:/);
   await expect.poll(() => page.evaluate(() => (document.getElementById('mp-image') as HTMLImageElement).naturalWidth)).toBe(200);
-  await expect(page.locator('#mp-info')).toContainText('image');
+  await expect(page.locator('#mp-info')).toContainText('image | 200 x 150');
+  // Interval cycles 3s -> 5s -> 10s -> 1s.
+  await page.click('#mp-interval');
+  await expect(page.locator('#mp-interval')).toHaveText('Slide: 5s');
+  await page.click('#mp-interval');
+  await page.click('#mp-interval');
+  await expect(page.locator('#mp-interval')).toHaveText('Slide: 1s');
+  // Zoom, rotate and fit controls.
+  await page.click('#mp-zoom-in');
+  await expect(page.locator('#mp-image')).toHaveAttribute('style', /scale\(1\.25\)/);
+  await page.click('#mp-rot-r');
+  await expect(page.locator('#mp-image')).toHaveAttribute('style', /rotate\(90deg\)/);
+  await page.click('#mp-fit');
+  await expect(page.locator('#mp-fit')).toHaveText('Fit: off');
+  await page.click('#mp-fit');
+  await expect(page.locator('#mp-fit')).toHaveText('Fit: on');
+  // Start the slideshow: 1 s later the second image, then it wraps because loop is all.
+  await page.click('#mp-play');
+  await expect(page.locator('#mp-play')).toHaveText('Pause');
+  await expect(page.locator('#mp-title')).toHaveText('second.png', { timeout: 5000 });
+  await expect(page.locator('#mp-title')).toHaveText('cover.png', { timeout: 5000 });
+  await page.click('#mp-play');
+  await expect(page.locator('#mp-play')).toHaveText('Play');
+  await expect(page.locator('#mp-status')).toHaveText('Slideshow paused.');
 
-  // Prev goes back to the audio file; leaving the tab pauses it.
+  // Previous wraps to the last image.
   await page.click('#mp-prev');
-  await expect(page.locator('#mp-audio')).toBeVisible();
+  await expect(page.locator('#mp-title')).toHaveText('second.png');
+
+  // Leaving the tab pauses media; closing resets the player and keeps preferences and library.
+  await page.click('.mp-filter[data-filter="audio"]');
+  await page.locator('#mp-files .mp-item', { hasText: 'one.wav' }).locator('.mp-item-main').click();
+  await expect.poll(() => page.evaluate(() => !(document.getElementById('mp-video') as HTMLVideoElement).paused)).toBe(true);
   await page.click('#tab-btn-cmd');
   await expect(page.locator('#tab-media')).toBeHidden();
-  expect(await page.evaluate(() => (document.getElementById('mp-audio') as HTMLAudioElement).paused)).toBe(true);
-
-  // Closing the media tab clears the player; reopening starts empty.
+  await expect.poll(() => page.evaluate(() => (document.getElementById('mp-video') as HTMLVideoElement).paused)).toBe(true);
   await page.click('.tab[data-tab="media"] .tab-x');
   await expect(page.locator('#tab-media')).toBeHidden();
   await run(page, 'launch newtab media player');
   await expect(page.locator('#tab-media')).toBeVisible();
-  await expect(page.locator('#mp-title')).toHaveText('Nothing playing');
-  await expect(page.locator('#mp-audio')).toBeHidden();
+  await expect(page.locator('#mp-title')).toHaveText('Nothing loaded');
+  await expect(page.locator('#mp-video')).toBeHidden();
   await expect(page.locator('#mp-image')).toBeHidden();
-  await expect(page.locator('#mp-files .tool-item')).toHaveCount(2);
+  await expect(page.locator('#mp-queue .mp-q-item')).toHaveCount(0);
+  await expect(page.locator('#mp-files .mp-item')).toHaveCount(4); // closing reset the filter to All
+});
+
+test('Media player set maker: playlists, image sets and video sets are built, played, saved, edited and deleted', async ({ page, context }) => {
+  test.setTimeout(180_000);
+  await boot(page);
+  const one = wavFile('one.wav', 0.6, 440);
+  const two = wavFile('two.wav', 0.6, 660);
+  const cover = await makeImage(context, 'cover.png', 200, 150, 'image/png');
+  const second = await makeImage(context, 'second.png', 240, 180, 'image/png');
+  const clip = {
+    name: 'clip.mp4',
+    mimeType: 'video/mp4',
+    buffer: Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0, 0, 0, 0]),
+  };
+  await importFiles(page, [one, two, cover.payload, second.payload, clip]);
+  await run(page, 'launch newtab media player');
+  await expect(page.locator('#tab-media')).toBeVisible();
+  await expect(page.locator('#mp-files .mp-item')).toHaveCount(5);
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(0);
+  await expect(page.locator('#mp-sets-empty')).toBeVisible();
+
+  // --- Playlist maker (audio + video candidates only) ---
+  await page.click('#mp-new-set');
+  await expect(page.locator('#mp-maker')).toBeVisible();
+  await expect(page.locator('#mp-maker-title')).toHaveText('New set');
+  await expect(page.locator('.mp-kind[data-kind="playlist"]')).toHaveClass(/active/);
+  await expect(page.locator('#mp-maker-files .mp-maker-item')).toHaveCount(3); // one, two, clip
+  await expect(page.locator('#mp-maker-files')).not.toContainText('cover.png');
+  await expect(page.locator('#mp-maker-name')).toHaveValue('Playlist 1');
+  await page.click('#mp-maker-save');
+  await expect(page.locator('#mp-maker-msg')).toHaveText('Choose at least one file.');
+  await page.fill('#mp-maker-name', '   ');
+  await page.click('#mp-maker-save');
+  await expect(page.locator('#mp-maker-msg')).toHaveText('Give the set a name.');
+  await page.fill('#mp-maker-name', 'Road trip');
+  await page.locator('#mp-maker-files .mp-maker-item', { hasText: 'one.wav' }).locator('input').check();
+  await page.locator('#mp-maker-files .mp-maker-item', { hasText: 'two.wav' }).locator('input').check();
+  await expect(page.locator('#mp-maker-count')).toHaveText('2 of 3 selected');
+  await page.click('#mp-maker-save');
+  await expect(page.locator('#mp-maker')).toBeHidden();
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(1);
+  await expect(page.locator('#mp-sets')).toContainText('Playlist - Road trip (2)');
+  await expect(page.locator('#mp-status')).toContainText("Saved playlist 'Road trip' (2 files).");
+
+  // --- Image set maker ---
+  await page.click('#mp-new-set');
+  await page.click('.mp-kind[data-kind="images"]');
+  await expect(page.locator('#mp-maker-files .mp-maker-item')).toHaveCount(2);
+  await expect(page.locator('#mp-maker-files')).toContainText('cover.png');
+  await expect(page.locator('#mp-maker-files')).not.toContainText('one.wav');
+  await page.fill('#mp-maker-name', 'Holiday');
+  const imgChecks = page.locator('#mp-maker-files .mp-maker-item input');
+  await imgChecks.nth(0).check();
+  await imgChecks.nth(1).check();
+  await page.click('#mp-maker-save');
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(2);
+  await expect(page.locator('#mp-sets')).toContainText('Image set - Holiday (2)');
+
+  // --- Video set maker ---
+  await page.click('#mp-new-set');
+  await page.click('.mp-kind[data-kind="videos"]');
+  await expect(page.locator('#mp-maker-files .mp-maker-item')).toHaveCount(1);
+  await expect(page.locator('#mp-maker-files')).toContainText('clip.mp4');
+  await page.fill('#mp-maker-name', 'Clips');
+  await page.locator('#mp-maker-files .mp-maker-item input').nth(0).check();
+  await page.click('#mp-maker-save');
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(3);
+  await expect(page.locator('#mp-sets')).toContainText('Video set - Clips (1)');
+
+  // Escape closes the maker without creating anything.
+  await page.click('#mp-new-set');
+  await expect(page.locator('#mp-maker')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#mp-maker')).toBeHidden();
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(3);
+
+  // --- Play the image set: loads the queue as a slideshow with one image visible ---
+  await page.locator('#mp-sets .mp-set-item', { hasText: 'Holiday' }).locator('[data-sact="play"]').click();
+  await expect(page.locator('#mp-title')).toHaveText('cover.png');
+  await expect(page.locator('#mp-image')).toBeVisible();
+  await expect(page.locator('#mp-video')).toBeHidden();
+  await expect(page.locator('#mp-queue .mp-q-item')).toHaveCount(2);
+  await expect(page.locator('#mp-play')).toHaveText('Pause');
+  await page.click('#mp-play'); // pause the slideshow
+  await expect(page.locator('#mp-play')).toHaveText('Play');
+
+  // --- Play the playlist: audio queue, keyboard Right skips to the next track ---
+  await page.locator('#mp-sets .mp-set-item', { hasText: 'Road trip' }).locator('[data-sact="play"]').click();
+  await expect(page.locator('#mp-title')).toHaveText('one.wav');
+  await expect(page.locator('#mp-queue .mp-q-item')).toHaveCount(2);
+  await expect(page.locator('#mp-video')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !(document.getElementById('mp-video') as HTMLVideoElement).paused)).toBe(true);
+  await page.locator('#mp-play').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#mp-title')).toHaveText('two.wav');
+  await page.click('#mp-play'); // pause
+  await expect(page.locator('#mp-play')).toHaveText('Play');
+
+  // --- Save the current queue as a playlist from the Queue header ---
+  await page.click('#mp-save-queue');
+  await expect(page.locator('#mp-maker')).toBeVisible();
+  await expect(page.locator('#mp-maker-name')).toHaveValue('Playlist 2');
+  await expect(page.locator('#mp-maker-files .mp-maker-item input:checked')).toHaveCount(2);
+  await page.click('#mp-maker-save');
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(4);
+  await expect(page.locator('#mp-sets')).toContainText('Playlist - Playlist 2 (2)');
+
+  // --- Exit and return: saved sets and preferences persist; queue starts clean ---
+  await page.click('#tab-btn-cmd');
+  await expect(page.locator('#tab-media')).toBeHidden();
+  await page.click('.tab[data-tab="media"] .tab-main');
+  await expect(page.locator('#tab-media')).toBeVisible();
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(4);
+  await expect(page.locator('#mp-queue .mp-q-item')).toHaveCount(2); // queue survives switching tabs
+  await page.click('#tab-btn-cmd');
+  await page.click('.tab[data-tab="media"] .tab-x');
+  await expect(page.locator('#tab-media')).toBeHidden();
+  await run(page, 'launch newtab media player');
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(4); // persisted in localStorage
+  await expect(page.locator('#mp-queue .mp-q-item')).toHaveCount(0); // a fresh open starts empty
+  await expect(page.locator('#mp-title')).toHaveText('Nothing loaded');
+
+  // --- Edit an existing set: drop one image and rename ---
+  await page.locator('#mp-sets .mp-set-item', { hasText: 'Holiday' }).locator('[data-sact="edit"]').click();
+  await expect(page.locator('#mp-maker')).toBeVisible();
+  await expect(page.locator('#mp-maker-title')).toHaveText('Edit image set');
+  await expect(page.locator('.mp-kind[data-kind="images"]')).toHaveClass(/active/);
+  await expect(page.locator('#mp-maker-name')).toHaveValue('Holiday');
+  await expect(page.locator('#mp-maker-files .mp-maker-item input:checked')).toHaveCount(2);
+  await page.locator('#mp-maker-files .mp-maker-item input').nth(1).uncheck();
+  await page.fill('#mp-maker-name', 'Holiday best');
+  await page.click('#mp-maker-save');
+  await expect(page.locator('#mp-sets')).toContainText('Image set - Holiday best (1)');
+  await expect(page.locator('#mp-sets')).not.toContainText('Holiday (2)');
+
+  // --- Delete a set after confirming ---
+  page.once('dialog', (d) => void d.accept());
+  await page.locator('#mp-sets .mp-set-item', { hasText: 'Clips' }).locator('[data-sact="del"]').click();
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(3);
+  await expect(page.locator('#mp-sets')).not.toContainText('Clips');
+
+  // --- Saved sets survive a full reload of the tab ---
+  await page.reload();
+  await page.waitForFunction(() => window.__xzvac?.ready?.() === true, undefined, { timeout: 45000 });
+  await run(page, 'launch newtab media player');
+  await expect(page.locator('#mp-sets .mp-set-item')).toHaveCount(3);
+  await expect(page.locator('#mp-sets')).toContainText('Road trip');
+  await expect(page.locator('#mp-sets')).toContainText('Holiday best');
 });
 
 test('Summariser tab shows rule-based changes and issues, saves checkpoints and lists them', async ({ page }) => {

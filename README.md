@@ -13,14 +13,22 @@ is uploaded, and the app keeps working offline after the first visit.
 - **Workspace:** the command line fills the whole tab; there is no window title bar, minimise,
   maximise or close button. A thin tab strip holds the **Command Prompt** tab (it cannot be
   closed), a `+` button with a small dropdown for **Notepad**, **Media player** and
-  **Summariser**, and the `[uploads on]` badge.
+  **Summariser**, and the `[uploads on]` badge. The `+` button sits 18 px apart from the
+  Command Prompt tab so it is not cramped against it.
 - **Tabs:**
   - **Notepad** - lists text files under `C:\home\user`, opens and edits them in place, saves
     existing files, creates new ones, shows cursor position, encoding and line endings, and opens
     files over 2 MB read-only. Unsaved changes are guarded when switching files or closing the tab.
-  - **Media player** - lists audio, video and image files in the vault, plays them from `blob:`
-    URLs with native controls, has Prev/Next and auto-advance, pauses when you leave the tab and
-    releases the URLs when closed.
+  - **Media player** - a custom player for audio, video and images from the vault. The library
+    filters by All / Audio / Video / Images and can play, append or shuffle the visible files into
+    a queue (per-file `+`, reorder, remove, clear, save as playlist). Transport: Prev / Play-Pause
+    / Next / Stop, seek bar with time, loop off / all / one, A-B loop, shuffle, speed
+    0.25x-2x, mute, volume up to **300%** through a Web Audio gain node, fullscreen and
+    picture-in-picture for video. Images get zoom, rotate, fit / actual size and a slideshow with
+    a 1-10 s interval. A set maker creates, edits, plays and deletes playlists (audio + video),
+    image sets and video sets. Preferences and sets persist in `localStorage`; the queue is kept
+    while switching tabs, playback pauses when you leave the tab, and closing revokes object URLs
+    and clears the queue.
   - **Summariser** - shows the rule-based change summary (files, counts, walkthrough, possible
     issues, suggested message) and checkpoints; you can type a message and save a checkpoint
     without returning to the command line.
@@ -66,7 +74,7 @@ The first visit installs the merged service worker; after that the app boots wit
 
 ```powershell
 npm test           # 113 Vitest unit tests (parser, calc, diff, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, helpers)
-npm run e2e        # 30 Playwright tests in real Chrome against a fresh build + preview (about 4 minutes)
+npm run e2e        # 31 Playwright tests in real Chrome against a fresh build + preview (about 5 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -97,10 +105,11 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 |---|---|---|
 | `assets/index-*.js` (main entry) | 125.1 KB | 130 KB |
 | `assets/core.worker-*.js` | 38.1 KB | 40 KB |
-| lazy `assets/cmd-*.js` chunks | largest 6.7 KB (`bench`) | 15 KB each |
-| `assets/cmd-workspace-*.js` (tab tools UI) | 4.9 KB | 15 KB |
+| lazy `assets/cmd-*.js` chunks | largest 10.2 KB (`cmd-media-tab`) | 15 KB each |
+| `assets/cmd-workspace-*.js` (tab strip + Notepad / Summariser UI) | 4.0 KB | 15 KB |
+| `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.2 KB (+ 1.6 KB CSS) | 15 KB |
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 3.1 KB | 15 KB |
-| `index.html` (inline CSS, splash markup) | 5.8 KB | 8 KB |
+| `index.html` (inline CSS, splash markup) | 5.5 KB | 8 KB |
 | `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
 
 The build and the CI workflow run `npm run size`; it exits non-zero when a limit is exceeded.
@@ -176,11 +185,14 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
   ANSI Shadow logo placement, the plain missing-API message, shell commands and uploads, `nano`,
   the overlay `notepad`, previews, the pager, image/media commands, `optimize`, the benchmarks
   (except `summary`), backup/restore/download, `eval` and its worker CSP, `check`, `bios --quick`,
-  `ping`, offline boot through the service worker, the tab strip and `launch newtab`, the Notepad
-  tab, the Media player tab and the Summariser tab. The interactive BIOS setup screen, `share`
+  `ping`, offline boot through the service worker, the tab strip spacing and `launch newtab`, the
+  Notepad tab, the custom Media player (queue, transport, speed, loop, shuffle, A-B loop,
+  volume/mute, image zoom/rotate/fit and slideshow) with its playlist / image-set / video-set
+  maker and persistence, and the Summariser tab. The interactive BIOS setup screen, `share`
   clipboard links, `update` (waiting service worker), checkpoint drafts with a downloaded model,
-  and writes from the Media player to disk were not run end to end. (The GitHub Pages deployment
-  itself runs through the workflow and is smoke-checked at the live URL.)
+  and fullscreen / picture-in-picture in the player (browser UI that headless Playwright does not
+  show) were not run end to end. (The GitHub Pages deployment itself runs through the workflow
+  and is smoke-checked at the live URL.)
 
 ## Layout
 
@@ -188,7 +200,9 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
 index.html            CSP, VGA-only CSS, tab strip, splash (skull + ANSI Shadow logo), tool tabs, overlays
 public/               service worker, eval worker, skull art, icons, manifest, font
 src/main.ts           xterm, line editor, splash timing, MainApi implementation, lazy workspace loader
-src/ui/workspace.ts   tab strip + Notepad, Media player and Summariser tab controllers (lazy chunk)
+src/ui/workspace.ts   tab strip + Notepad and Summariser tab controllers; lazy-loads the media tab
+src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
+src/ui/tool.ts        ToolController interface shared by the tab controllers
 src/shell/            parser, registry, executor, core worker, protocol, perf, importer, io pool, tabs-core
 src/vfs/              journal, recovery, OPFS/IndexedDB storage, quota, tree, text cache, names
 src/commands/         beginner, media and Phase 6 commands (+ launch); advanced/ has the rest

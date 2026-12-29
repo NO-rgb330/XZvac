@@ -94,13 +94,20 @@ Consolas option and the non-tabbed layout are gone.
   player, Summariser) or from `launch newtab <name>`. There is one tab per tool: choosing an
   already-open tool switches to it instead of duplicating it. Closing an active tab activates
   its neighbour; closing a background tab returns focus to the command line. The dropdown closes
-  on Escape or an outside click.
+  on Escape or an outside click. `#tab-add-wrap` carries `margin-left: 18px`, so the `+` button
+  sits clearly apart from the Command Prompt tab instead of being cramped against it (the e2e
+  suite asserts a gap of at least 12 px).
 - **Lazy chunks and size:** the tab code is split out of the main bundle to stay inside the
   130 KB entry budget and the 40 KB core-worker budget: `src/ui/workspace.ts` is loaded on first
-  need as `assets/cmd-workspace-*.js` (4.9 KB gzip) and `src/shell/tabs-core.ts` is loaded by the
-  core worker only when a tab calls it as `assets/cmd-tabs-core-*.js` (3.1 KB gzip). Both are
-  checked by the 15 KB lazy-chunk budget. `core.worker.ts` holds only one-line wrappers that
-  dynamically import `tabs-core`.
+  need as `assets/cmd-workspace-*.js` (4.0 KB gzip), the custom Media player lives in its own
+  lazily imported `src/ui/media-tab.ts` (`assets/cmd-media-tab-*.js`, 10.2 KB gzip, plus a
+  1.6 KB gzip `media-tab-*.css` file), and `src/shell/tabs-core.ts` is loaded by the core worker
+  only when a tab calls it as `assets/cmd-tabs-core-*.js` (3.1 KB gzip). All are checked by the
+  15 KB lazy-chunk budget. `core.worker.ts` holds only one-line wrappers that dynamically import
+  `tabs-core`. Tab controllers share a small `ToolController` interface (`src/ui/tool.ts`:
+  `kind`, `title`, `onShow`, `onHide`, `requestClose`, `focus`, `shutdown`); `workspace.ts` only
+  dynamically imports `media-tab` when the Media player tab is first opened, so the command tab
+  and Notepad/Summariser never pay for it.
 - **Protocol additions:** `CoreApi.tabListText` / `tabReadText` / `tabWriteText` (Notepad),
   `tabListMedia` / `tabOpenMedia` (Media player), `tabSummary` / `tabCommit` (Summariser), and
   `MainApi.openTab(kind)` for `launch`. Types live in `src/shell/protocol.ts`.
@@ -110,12 +117,55 @@ Consolas option and the non-tabbed layout are gone.
   existing name is refused with a message instead of overwriting. Discarding unsaved edits,
   reloading and closing a dirty tab use the browser confirm dialog. The old `notepad` command
   still uses the modal overlay.
-- **Media player tab:** lists files whose extension or MIME is audio, video or image. Opening one
-  fetches its blob through `tabOpenMedia`, creates an object URL and uses native `<video>` /
-  `<audio>` controls or an `<img>`. Play is attempted; if Chrome blocks it the status says
-  "Press play to start". Prev/Next wrap; a finished track auto-advances when there is more than
-  one file; hiding the tab pauses playback; closing revokes the URL and clears the elements.
-  Supported formats are whatever Chrome can decode; playback errors are shown in the status line.
+- **Media player tab - custom player:** replaces the earlier native-controls view with a custom,
+  performance-minded player in `src/ui/media-tab.ts` + `src/ui/media-player.css`. All blobs still
+  come through `tabOpenMedia`, become `blob:` URLs and are revoked when replaced or closed.
+  - **Library:** `tabListMedia` files (extension or MIME is audio, video or image), with All /
+    Audio / Video / Images filters, a count, a Refresh button and per-file `+` (add to queue).
+    `Play list` replaces the queue with the visible files and plays from the first; `Add list`
+    appends them; `Shuffle` shuffles the visible files into the queue.
+  - **Queue:** ordered list with play, move up / move down, remove, Clear and Save as playlist.
+    Duplicate paths are ignored. Removing the current item moves to the nearest remaining item and
+    keeps playing only if it was playing; the queue survives switching tabs but is cleared when
+    the tab is closed. Removing files from the vault (Refresh) drops missing queue entries.
+  - **One stage, one decoder:** a single `<video>` serves both audio and video (audio is shown as
+    a 1px hidden element plus an AUDIO card), and one `<img>` serves images. Selecting an item
+    bumps a request sequence number so a slow earlier `tabOpenMedia` reply can never overwrite a
+    newer choice; only the current object URL is kept.
+  - **Transport:** Prev / Play-Pause / Next / Stop, a seek bar (0-1000) with `m:ss / m:ss`
+    time, and auto-advance when a track ends. Prev / Next wrap around the queue. Keyboard
+    shortcuts (Space, Left / Right, Up / Down for volume, M, L, S, F) work when focus is not in a
+    text field and yield when a button itself handles Space.
+  - **Loop, shuffle, A-B:** loop cycles `off -> all -> one`; shuffle changes automatic next /
+    slideshow advance; A-B loop stores two timestamps, rejects B <= A, rewinds when playback
+    reaches B and is cleared on every new selection.
+  - **Speed:** cycles 0.25x, 0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x through `video.playbackRate`.
+  - **Volume up to 300%:** a `MediaElementAudioSourceNode -> GainNode -> destination` graph is
+    created lazily on first play and reused; the element stays at 100% and the gain node applies
+    0-3.0. Mute sets gain to 0. If Web Audio is unavailable the element volume is used (capped at
+    100%) and the label still reports the requested level. `Mute` and the volume slider are
+    persisted.
+  - **Visual controls:** fullscreen on the stage for video and images, picture-in-picture for
+    video (button disabled when the API is missing), and for images: zoom in / out (25%-800%),
+    rotate left / right, fit on / off (actual pixel size when off, removing the max-width /
+    max-height cap) and a slideshow with play / pause and a 1, 2, 3, 5 or 10 s interval that
+    honours loop and shuffle.
+  - **Set maker:** an overlay (not a browser prompt) builds `playlist` (audio + video), `images`
+    and `videos` sets with a name and checkboxes limited to eligible files. It validates a name
+    (1-48 control-free characters after whitespace collapsing) and at least one selected file,
+    writes to `localStorage` only after verifying the write succeeds, and restores the previous
+    list if storage is full or blocked. Sets can be played (missing library files are skipped
+    with a note; an image set starts its slideshow), edited, or deleted after confirmation.
+    "Save as playlist" opens the same maker pre-filled with the eligible queue files.
+    Preferences and sets use `localStorage` keys `xzvac:media:prefs` and `xzvac:media:sets`, so
+    the existing `reset` behaviour that removes `xzvac:` keys clears them too.
+  - **Performance and lifecycle:** lists render with `DocumentFragment` and `textContent` only,
+    clicks use event delegation on the library / queue / sets containers, the seek bar and time
+    are updated at most once per animation frame from `timeupdate`, and the static panel is
+    parsed from one trusted template string. Hiding the tab pauses the video, stops the slideshow
+    timer and keeps the current item; `shutdown` cancels timers / rAF, revokes the URL, clears
+    the `<video>` source and suspends the AudioContext. Supported formats are whatever Chrome
+    can decode; playback errors are shown in the status line.
 - **Summariser tab:** calls `tabSummary`, which runs the same `computeSummary` as `summary`
   (loaded lazily), renders the rule-based file table, walkthrough, possible issues and suggested
   message as plain pre text, and lists the last 20 checkpoints. Saving calls `tabCommit` (message
@@ -311,7 +361,7 @@ Consolas option and the non-tabbed layout are gone.
   cleanName/NFC, nano buffer editing/cut/paste/undo/redo/graphemes/wide chars/tabs/search,
   histograms, mutex/mapLimit/Batcher, Levenshtein suggestions, format helpers, path helpers and
   `launch` argument parsing.
-- **End-to-end (`npm run e2e`, Playwright, 30 tests in real Chrome):** splash timing and layout
+- **End-to-end (`npm run e2e`, Playwright, 31 tests in real Chrome):** splash timing and layout
   (6-row ANSI Shadow logo lines, not covered by the skull, centred below it, 2 s delay, 1.5 s
   fade, opacity and colour checks, finite two-cycle glitch/scan animations, and the splash
   closing at about 5 s rather than looping), the isolation reload pass skipping the intro,
@@ -325,18 +375,30 @@ Consolas option and the non-tabbed layout are gone.
   folder and `at <folder>` downloads, `eval` gating/confirm/quotes/worker context/CSP/errors,
   `trace`, `bios --quick`, `sysinfo`, `mount`, `fsck`, `net`, `log`, and full offline reload
   through the service worker. The tab tests cover: the `+` dropdown with its three tools, the
-  non-closable command tab, adding/switching/closing tabs, `launch newtab` for all three tools
-  plus its error messages, the Notepad tab (list, open, edit, Ctrl+S, new file, duplicate-name
-  refusal, unsaved-change dialogs for close/cancel), the Media player tab (lists wav + png and
-  skips text, plays WAV from a blob URL, auto-advances to the image, Prev returns, pauses on tab
-  switch, close resets the player), and the Summariser tab (rule-based table, TODO/FIXME issue
-  hint, custom message checkpoint, checkpoint list, command-line `log --commits` sees it, new
-  change refreshes the summary).
+  non-closable command tab, the gap between the Command Prompt tab and the `+` button (>= 12 px;
+  CSS is 18 px), adding/switching/closing tabs, `launch newtab` for all three tools plus its
+  error messages, the Notepad tab (list, open, edit, Ctrl+S, new file, duplicate-name refusal,
+  unsaved-change dialogs for close/cancel), the custom Media player tab and the Summariser tab
+  (rule-based table, TODO/FIXME issue hint, custom message checkpoint, checkpoint list,
+  command-line `log --commits` sees it, new change refreshes the summary).
+  The Media player tests cover: media-only library with All/Audio/Video/Images filters, Play
+  list, queue add (`+`), reorder, remove and count, WAV playback from a blob URL (audio card, real
+  `paused` state), Play/Pause, auto-advance and stop at the end with loop off, loop off/all/one
+  (including a 1 s slideshow wrapping with loop all), shuffle toggle, speed 1.25x on the real
+  `playbackRate`, volume 300% (Web Audio path keeps the element at 1 and persists the pref),
+  mute label, A-B set/clear, image viewer (natural size, zoom transform, rotate, fit toggle),
+  Pause on tab switch, close resetting the player and filter, and the set maker: validation
+  messages, playlist / image set / video set creation restricted to eligible files, Escape to
+  cancel, playing each kind, Save as playlist, persistence across tab switch and reopen, editing
+  and confirming deletion, and sets surviving a full reload.
 - **Not automated here:** summary model download and generated text; `bench summary`; interactive
   `bios` setup; `share` clipboard; `update`; a real second-tab lock takeover UI (the Web Lock
-  itself is in `src/boot/lock.ts`); video playback in the Media player (tested with WAV audio and
-  a PNG image only; code paths are shared with `<video>`). GitHub Pages deployment is done by the
-  workflow on push and was smoke-checked live, but is not part of the Playwright suite.
+  itself is in `src/boot/lock.ts`); fullscreen and picture-in-picture (browser UI not shown in
+  headless Playwright); and real video decoding in the Media player - tests play real WAV audio
+  and real PNG images, while the `.mp4` used for the video-set test is deliberately a tiny
+  placeholder used only for classification, so the video decode path is shared with the tested
+  `<video>` element but not exercised with a real encoded movie. GitHub Pages deployment is done
+  by the workflow on push and was smoke-checked live, but is not part of the Playwright suite.
 
 ## Environment notes
 

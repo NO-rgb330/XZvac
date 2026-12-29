@@ -35,7 +35,7 @@
     .tab-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .tab .tab-x { flex:none; width:26px; height:26px; margin-right:4px; padding:0; border:0; background:transparent; color:#9b9b9b; font:16px/1 var(--vga); cursor:default; }
     .tab .tab-x:hover { background:#c50f1f; color:#ffffff; }
-    #tab-add-wrap { position:relative; display:flex; align-items:center; margin-left:2px; }
+    #tab-add-wrap { position:relative; display:flex; align-items:center; margin-left:18px; }
     #tab-add { width:32px; height:30px; border:0; background:transparent; color:#c4c4c4; font:16px/1 var(--vga); cursor:default; }
     #tab-add:hover { background:#242424; color:#ffffff; }
     #tab-add[aria-expanded="true"] { background:#2b579a; color:#ffffff; }
@@ -146,13 +146,6 @@
     .nt-name[readonly] { border-color:transparent; background:transparent; padding-left:0; }
     .nt-state { color:#8f8f8f; font:16px/1 var(--vga); white-space:nowrap; }
     .tool-msg.err { color:#ff8f8f; }
-    .mp-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#eeeeee; }
-    .mp-info { color:#8f8f8f; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .mp-stage { position:relative; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; padding:12px; background:#000000; }
-    .mp-stage video { max-width:100%; max-height:100%; background:#000000; }
-    .mp-stage audio { width:min(560px,86%); }
-    .mp-stage img { max-width:100%; max-height:100%; object-fit:contain; }
-    .mp-idle { color:#8a8a8a; text-align:center; }
     .sm-title { color:#eeeeee; }
     .sm-meta { color:#8f8f8f; white-space:nowrap; }
     .sm-text { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:auto; background:#0c0c0c; color:#cccccc; font:16px/1.25 var(--vga); white-space:pre; tab-size:4; }
@@ -255,25 +248,7 @@
         </div>
       </section>
 
-      <section id="tab-media" class="tab-panel tool-panel" role="tabpanel" aria-label="Media player" hidden>
-        <div class="tool-wrap">
-          <aside class="tool-side">
-            <div class="tool-side-head"><span>Media</span><button id="mp-refresh" class="mini" type="button">Refresh</button></div>
-            <div id="mp-files" class="tool-list" role="listbox" aria-label="Media files"></div>
-            <div id="mp-empty" class="tool-empty">No audio, video or images yet. Import some with 'import'.</div>
-          </aside>
-          <div class="tool-main">
-            <div class="tool-head"><span id="mp-title" class="mp-title">Nothing playing</span><span class="spacer"></span><span id="mp-info" class="mp-info"></span></div>
-            <div class="mp-stage">
-              <video id="mp-video" controls playsinline hidden></video>
-              <audio id="mp-audio" controls hidden></audio>
-              <img id="mp-image" alt="" hidden>
-              <div id="mp-idle" class="mp-idle">Choose a file from the list to play it.</div>
-            </div>
-            <div class="tool-foot"><button id="mp-prev" class="tb-btn" type="button">Prev</button><button id="mp-next" class="tb-btn" type="button">Next</button><span id="mp-status" class="tool-msg">Ready.</span></div>
-          </div>
-        </div>
-      </section>
+      <section id="tab-media" class="tab-panel tool-panel" role="tabpanel" aria-label="Media player" hidden></section>
 
       <section id="tab-summariser" class="tab-panel tool-panel" role="tabpanel" aria-label="Summariser" hidden>
         <div class="tool-wrap">
