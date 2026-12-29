@@ -1,21 +1,22 @@
-import type { Ctx } from '../shell/context';
 import { formatBytes, relativeTime } from '../shell/format';
-import { formatMB } from '../boot/idle';
 import { sha256Hex } from '../lib/sha256';
 import { CAP } from '../vfs/quota';
+import type { CheckResult } from '../shell/verify-format';
 
-export type Status = 'ok' | 'warn' | 'fail';
-
-export interface CheckResult {
-  id: string;
-  label: string;
-  status: Status;
-  value: string;
-  ms: number;
-  hint?: string;
-}
+export type { CheckResult } from '../shell/verify-format';
 
 export type Check = () => Promise<Omit<CheckResult, 'ms'>>;
+
+/**
+ * Read-only view the two storage-aware checks need. In the independent verify
+ * worker it is built from the database/OPFS directly, not from the core VFS.
+ */
+export interface CheckEnv {
+  pendingJournal(): number;
+  getSetting<T>(key: string, fallback: T): T;
+  /** Newest modifiedAt among files under /home/user, or 0 when there are none. */
+  homeNewestChange(): number;
+}
 
 /** One runner, several formatters (section 18.6). Each check touches a real browser API. */
 export async function* runChecks(checks: Check[]): AsyncGenerator<CheckResult> {
@@ -274,8 +275,8 @@ export const integrity: Check = async () => {
   return { id: 'integrity', label: 'Integrity', status: 'ok', value: 'sha256 match' };
 };
 
-export const journal = async (ctx: Ctx): Promise<Omit<CheckResult, 'ms'>> => {
-  const pending = ctx.vfs.pendingJournal;
+export const journal = async (env: CheckEnv): Promise<Omit<CheckResult, 'ms'>> => {
+  const pending = env.pendingJournal();
   return {
     id: 'journal',
     label: 'Journal',
@@ -284,13 +285,9 @@ export const journal = async (ctx: Ctx): Promise<Omit<CheckResult, 'ms'>> => {
   };
 };
 
-export const backup = async (ctx: Ctx): Promise<Omit<CheckResult, 'ms'>> => {
-  const lastAt = ctx.vfs.getSetting<number>('backup.lastAt', 0);
-  const home = ctx.vfs.tree.lookup('/home/user');
-  let newestChange = 0;
-  if (home) {
-    for (const d of ctx.vfs.tree.descendants(home.id)) if (d.type === 'file' && d.modifiedAt > newestChange) newestChange = d.modifiedAt;
-  }
+export const backup = async (env: CheckEnv): Promise<Omit<CheckResult, 'ms'>> => {
+  const lastAt = env.getSetting<number>('backup.lastAt', 0);
+  const newestChange = env.homeNewestChange();
   if (!lastAt) {
     const hasFiles = newestChange > 0;
     return {
@@ -316,40 +313,12 @@ export const backup = async (ctx: Ctx): Promise<Omit<CheckResult, 'ms'>> => {
 };
 
 /** All checks from section 18.7, in the order shown by `check` and the BIOS. */
-export function createChecks(ctx: Ctx): Check[] {
+export function createChecks(env: CheckEnv): Check[] {
   async function journalCheck(): Promise<Omit<CheckResult, 'ms'>> {
-    return journal(ctx);
+    return journal(env);
   }
   async function backupCheck(): Promise<Omit<CheckResult, 'ms'>> {
-    return backup(ctx);
+    return backup(env);
   }
   return [cpu, memory, opfs, idb, quota, persistence, isolated, codecs, writeTest, clock, entropy, integrity, journalCheck, backupCheck];
-}
-
-export function summarize(results: CheckResult[]): { ok: number; warn: number; fail: number } {
-  const out = { ok: 0, warn: 0, fail: 0 };
-  for (const r of results) out[r.status]++;
-  return out;
-}
-
-/** Text lines shared by POST (`bios --quick`), DIAG and `check`. */
-export function postLine(r: CheckResult): string {
-  const dots = '.'.repeat(Math.max(3, 18 - r.label.length));
-  const tail = r.status === 'ok' ? '' : r.status === 'warn' ? '   WARNING' : '   FAILED';
-  return `${r.label} ${dots} ${r.value}${tail}`;
-}
-
-export function formatCheckLines(results: CheckResult[]): string[] {
-  const lines: string[] = [];
-  const labelWidth = Math.max(...results.map((r) => r.label.length), 10);
-  for (const r of results) {
-    const tag = r.status === 'ok' ? '[ OK ]' : r.status === 'warn' ? '[WARN]' : '[FAIL]';
-    lines.push(`  ${tag}  ${r.label.padEnd(labelWidth)}  ${r.value}`);
-    if (r.hint) lines.push(`          ${' '.repeat(labelWidth)}  ${r.hint}`);
-  }
-  return lines;
-}
-
-export function formatMBText(mb: number | undefined): string {
-  return mb === undefined ? 'not measured yet' : formatMB(mb);
 }

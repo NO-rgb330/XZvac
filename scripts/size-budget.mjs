@@ -6,6 +6,8 @@ const budgets = [
   [/^index-.*\.js$/, 130, 'assets'],
   [/^core\.worker-.*\.js$/, 40, 'assets'],
   [/^cmd-.*\.js$/, 15, 'assets'],
+  // Internal guard for the independent verify worker (checks + BIOS + integrity scan).
+  [/^verify\.worker-.*\.js$/, 20, 'assets'],
 ];
 
 let failed = false;

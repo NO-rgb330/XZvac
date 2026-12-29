@@ -1,9 +1,10 @@
-import type { Ctx } from '../shell/context';
 import type { ClientInfo } from '../shell/protocol';
+import type { KeyStream } from '../shell/protocol';
 import { formatBytes } from '../shell/format';
-import { runtime } from '../shell/runtime';
-import { createChecks, runChecks, summarize, type CheckResult } from './checks';
+import type { CheckResult } from '../shell/verify-format';
+import { summarize } from '../shell/verify-format';
 import { ALT_ENTER, ALT_LEAVE, RESET, bg, center, fg, fit } from './screen';
+import type { BiosIo } from './post';
 
 export const TABS = ['Main', 'Advanced', 'Storage', 'Boot', 'Security', 'Diag', 'Exit'] as const;
 export type Tab = (typeof TABS)[number];
@@ -12,6 +13,37 @@ const LEFT_W = 52;
 const RIGHT_W = 25;
 
 type Theme = 'gray' | 'blue';
+
+export interface StorageView {
+  used: number;
+  limit: number;
+  cap: number;
+  browserQuota: number;
+  free: number;
+  files: number;
+  dirs: number;
+  pendingJournal: number;
+  persisted: boolean;
+}
+
+/**
+ * Everything the setup utility needs from its host. The independent verify worker
+ * implements it: terminal I/O and settings go through the page, while storage
+ * numbers are read from OPFS/IndexedDB by the worker itself.
+ */
+export interface SetupEnv extends BiosIo {
+  version: string;
+  buildHash: string;
+  buildDate: string;
+  orphanAt: number;
+  size(): Promise<{ cols: number; rows: number }>;
+  applySetting(key: string, value: unknown): void | Promise<void>;
+  saveSetting(key: string, value: unknown): Promise<void>;
+  getSetting<T>(key: string, fallback: T): Promise<T>;
+  clientInfo(): Promise<ClientInfo>;
+  requestPersistence(): Promise<boolean>;
+  storage(): Promise<StorageView>;
+}
 
 interface View {
   info: ClientInfo;
@@ -29,7 +61,6 @@ interface View {
   persisted: boolean;
   orphanAt: number;
   now: number;
-  csp: boolean;
 }
 
 interface Pending {
@@ -48,50 +79,35 @@ const DEFAULTS: Pending = {
   'font.size': 16,
 };
 
-async function gather(ctx: Ctx): Promise<View> {
-  const info = await ctx.ui.clientInfo();
-  await ctx.vfs.quota.refresh();
-  const q = ctx.vfs.quota;
-  const counts = ctx.vfs.tree.counts();
-  let persisted = false;
-  try {
-    persisted = await navigator.storage.persisted();
-  } catch {
-    persisted = false;
-  }
-  let csp = false;
-  try {
-    csp = typeof document !== 'undefined';
-  } catch {
-    csp = false;
-  }
+async function gather(env: SetupEnv): Promise<View> {
+  const info = await env.clientInfo();
+  const st = await env.storage();
   return {
     info,
-    version: typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0',
-    buildHash: typeof __BUILD_HASH__ !== 'undefined' ? __BUILD_HASH__ : 'dev',
-    buildDate: typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '',
-    used: q.used,
-    limit: q.limit,
-    cap: q.cap,
-    browserQuota: q.browserQuota,
-    free: q.free,
-    files: counts.files,
-    dirs: counts.dirs,
-    pendingJournal: ctx.vfs.pendingJournal,
-    persisted,
-    orphanAt: runtime.hooks?.lastOrphanScan ?? 0,
+    version: env.version,
+    buildHash: env.buildHash,
+    buildDate: env.buildDate,
+    used: st.used,
+    limit: st.limit,
+    cap: st.cap,
+    browserQuota: st.browserQuota,
+    free: st.free,
+    files: st.files,
+    dirs: st.dirs,
+    pendingJournal: st.pendingJournal,
+    persisted: st.persisted,
+    orphanAt: env.orphanAt,
     now: Date.now(),
-    csp,
   };
 }
 
-async function loadPending(ctx: Ctx): Promise<Pending> {
+async function loadPending(env: SetupEnv): Promise<Pending> {
   return {
-    splash: (await ctx.vfs.getSetting<string>('splash', 'on')) === 'off' ? 'off' : 'on',
-    prompt: (await ctx.vfs.getSetting<string>('prompt', 'cmd')) === 'unix' ? 'unix' : 'cmd',
-    theme: String(await ctx.vfs.getSetting<string>('theme', 'cmd')).toLowerCase(),
-    sound: (await ctx.vfs.getSetting<string>('sound', 'off')) === 'on' ? 'on' : 'off',
-    'font.size': Number(await ctx.vfs.getSetting<number>('font.size', 16)) || 16,
+    splash: (await env.getSetting<string>('splash', 'on')) === 'off' ? 'off' : 'on',
+    prompt: (await env.getSetting<string>('prompt', 'cmd')) === 'unix' ? 'unix' : 'cmd',
+    theme: String(await env.getSetting<string>('theme', 'cmd')).toLowerCase(),
+    sound: (await env.getSetting<string>('sound', 'off')) === 'on' ? 'on' : 'off',
+    'font.size': Number(await env.getSetting<number>('font.size', 16)) || 16,
   };
 }
 
@@ -106,10 +122,6 @@ function dateText(ms: number): string {
   const p = (n: number) => String(n).padStart(2, '0');
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   return `${days[d.getDay()]} ${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()}`;
-}
-
-function capText(n: number): string {
-  return `${(n / 1024 ** 3).toFixed(1)} GB`;
 }
 
 const HELP: Record<Tab, string[]> = {
@@ -138,41 +150,39 @@ export interface SetupResult {
   saved?: boolean;
 }
 
-/**
- * The BIOS Setup Utility on the alternate screen (section 18.3/18.4). Returns
- * undefined when the screen is too small even at the smallest font.
- */
-export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<SetupResult | undefined> {
+/** Shows the BIOS setup utility on the alternate screen. Returns undefined when the window is too small. */
+export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Promise<SetupResult | undefined> {
   let theme: Theme = opts.theme === 'blue' ? 'blue' : 'gray';
   // Needs 80x25. Temporarily shrink the font to fit, and always restore it.
-  const originalSize = Number(await ctx.vfs.getSetting<number>('font.size', 16)) || 16;
-  let tempSize = originalSize;
+  const originalSize = Number(await env.getSetting<number>('font.size', 16)) || 16;
   const fits = async (): Promise<boolean> => {
     await new Promise((r) => setTimeout(r, 90));
-    return ctx.cols >= 80 && ctx.rows >= 25;
+    const s = await env.size();
+    return s.cols >= 80 && s.rows >= 25;
   };
   let shrunk = false;
-  if (!(ctx.cols >= 80 && ctx.rows >= 25)) {
+  const first = await env.size();
+  if (!(first.cols >= 80 && first.rows >= 25)) {
     let size = originalSize;
     while (size > 8) {
       size = Math.max(8, size - 2);
-      tempSize = size;
-      ctx.ui.applySetting('font.size', size);
+      await env.applySetting('font.size', size);
       shrunk = true;
       if (await fits()) break;
     }
   }
   const restoreFont = () => {
-    if (shrunk) ctx.ui.applySetting('font.size', originalSize);
+    if (shrunk) void Promise.resolve(env.applySetting('font.size', originalSize)).catch(() => undefined);
   };
-  if (ctx.cols < 80 || ctx.rows < 25) {
+  const sized = await env.size();
+  if (sized.cols < 80 || sized.rows < 25) {
     restoreFont();
     return undefined;
   }
 
-  const stream = await ctx.ui.enterScreen('bios');
-  let view = await gather(ctx);
-  let saved = await loadPending(ctx);
+  const stream = await env.enterScreen('bios');
+  let view = await gather(env);
+  let saved = await loadPending(env);
   let pending: Pending = { ...saved };
   let checks: CheckResult[] = [];
   let tab = 0;
@@ -200,6 +210,11 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
   }
 
   const label = (k: string, v: string): string => `${k.padEnd(20)}: ${v}`;
+
+  function memoryLabel(): string {
+    const gb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    return typeof gb === 'number' ? `${gb} GB (browser bucket)` : 'not reported';
+  }
 
   function tabLines(t: Tab): Screen {
     const lines: Line[] = [];
@@ -238,8 +253,8 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
       add(label('Device Memory', memoryLabel()));
       blank();
       add('Pools');
-      add(label('  I/O workers', runtime.hooks ? `${runtime.hooks.poolReport().ioWorkers} (lazy, idle-release)` : 'not reported'));
-      add(label('  Image workers', runtime.hooks ? `${runtime.hooks.poolReport().imageWorkers} (by megapixel)` : 'not reported'));
+      add(label('  I/O workers', 'lazy, idle-release (owned by the core)'));
+      add(label('  Verify worker', 'independent (BIOS and self-check)'));
       add(label('  Chunk size', '256 KB per blob write'));
       blank();
       add('Values are read from this running instance only.');
@@ -318,11 +333,6 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
       }
     }
     return { lines, selectable };
-  }
-
-  function memoryLabel(): string {
-    const gb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-    return typeof gb === 'number' ? `${gb} GB (browser bucket)` : 'not reported';
   }
 
   function render(): void {
@@ -404,20 +414,20 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
     out += `\x1b[24;1H${bg(barBg)}${fg(barFg)}${fit(footerText, 80)}${RESET}`;
     out += `\x1b[25;1H${bg('#000000')}${fg(statusLine ? '#ffffff' : '#000000')}${fit(statusLine, 80)}${RESET}`;
     out += `\x1b[?25l`;
-    ctx.ui.write(out);
+    env.write(out);
   }
 
   async function applyPending(): Promise<void> {
     const keys = Object.keys(DEFAULTS) as Array<keyof Pending>;
     for (const k of keys) {
       if (pending[k] === saved[k]) continue;
-      await ctx.vfs.setSetting(k, pending[k]);
-      if (k === 'theme') await ctx.vfs.setSetting('colors', undefined);
-      ctx.ui.applySetting(k, pending[k]);
+      await env.saveSetting(k, pending[k]);
+      if (k === 'theme') await env.saveSetting('colors', undefined);
+      await env.applySetting(k, pending[k]);
     }
     saved = { ...pending };
     dirty = false;
-    view = await gather(ctx);
+    view = await gather(env);
   }
 
   const cycle = (key: keyof Pending, options: readonly string[]): void => {
@@ -433,18 +443,18 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
     render();
     void (async () => {
       const results: CheckResult[] = [];
-      for await (const r of runChecks(createChecks(ctx))) {
+      for await (const r of env.runChecks()) {
         results.push(r);
         if (!running) break;
         checks = [...results];
         if (TABS[tab] === 'Diag') render();
       }
-    })();
+    })().catch(() => undefined);
 
     while (running) {
       const key = await stream.next();
       if (!running) break;
-      if (ctx.signal.aborted) break;
+      if (env.aborted()) break;
       if (key === '') break;
 
       if (helpOpen) {
@@ -456,8 +466,18 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
 
       if (exitAsk) {
         if (key === 'y' || key === 'Y') {
-          await applyPending();
-          result = { saved: true };
+          busy = true;
+          try {
+            await applyPending();
+            result = { saved: true };
+          } catch (e) {
+            status = `Could not save: ${(e as Error).message}`;
+            exitAsk = false;
+            busy = false;
+            render();
+            continue;
+          }
+          busy = false;
           running = false;
           break;
         }
@@ -521,14 +541,17 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
         busy = true;
         status = 'Running checks...';
         render();
-        const results: CheckResult[] = [];
-        for await (const r of runChecks(createChecks(ctx))) results.push(r);
-        checks = results;
-        view = await gather(ctx);
+        try {
+          const results: CheckResult[] = [];
+          for await (const r of env.runChecks()) results.push(r);
+          checks = results;
+          view = await gather(env);
+          status = `Checks finished: ${summarize(results).fail} failed`;
+        } catch (e) {
+          status = `Checks failed: ${(e as Error).message}`;
+        }
         busy = false;
-        status = `Checks finished: ${summarize(results).fail} failed`;
-        if (TABS[tab] === 'Diag') render();
-        else render();
+        render();
         continue;
       }
       if (key === '\x1b[20~') {
@@ -585,8 +608,13 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
           const action = screen.lines[screen.selectable[row] ?? -1]?.text ?? '';
           if (action.includes('Request Persistence')) {
             busy = true;
-            const granted = await ctx.ui.requestPersistence();
-            view = await gather(ctx);
+            let granted = false;
+            try {
+              granted = await env.requestPersistence();
+            } catch {
+              granted = false;
+            }
+            view = await gather(env);
             busy = false;
             status = granted ? 'Persistence granted.' : 'The browser did not grant persistence. Back up now and then.';
             render();
@@ -607,9 +635,16 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
           const action = screen.lines[screen.selectable[row] ?? -1]?.text ?? '';
           if (action.includes('Save Changes')) {
             busy = true;
-            await applyPending();
+            try {
+              await applyPending();
+              result = { saved: true };
+            } catch (e) {
+              busy = false;
+              status = `Could not save: ${(e as Error).message}`;
+              render();
+              continue;
+            }
             busy = false;
-            result = { saved: true };
             running = false;
             break;
           }
@@ -630,7 +665,7 @@ export async function runSetup(ctx: Ctx, opts: { theme?: Theme } = {}): Promise<
   } finally {
     running = false;
     stream.close();
-    ctx.ui.write(ALT_LEAVE);
+    env.write(ALT_LEAVE);
     restoreFont();
   }
   return result;

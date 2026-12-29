@@ -19,6 +19,7 @@ import type {
   TabOpenResult,
   ToolTabKind,
 } from './shell/protocol';
+import type { BiosRequest, BiosResult, CheckResult, VerifyHost, VerifyReport } from './shell/verify-format';
 import type { Workspace } from './ui/workspace';
 import { toDisplay } from './shell/paths';
 import { themeFor } from './terminal/theme';
@@ -40,6 +41,8 @@ import {
 const version = __VERSION__;
 /** Set when a fatal startup message replaces the splash, so the intro timer never hides it. */
 let fatalSplash = false;
+/** Lets the outermost catch open the recovery box even when main() throws early. */
+let reportFatal: ((message: string) => void) | undefined;
 const LOCKED_MESSAGE =
   'XZvac is already open in another tab.\nPress Y to move it here (the other tab will stop), or close this tab.';
 
@@ -48,8 +51,10 @@ interface CoreHandle {
   worker: Worker;
 }
 
-function startCore(): CoreHandle {
+function startCore(onError: (message: string) => void): CoreHandle {
   const worker = new Worker(new URL('./shell/core.worker.ts', import.meta.url), { type: 'module', name: 'xzvac-core' });
+  worker.addEventListener('error', (e) => onError(e.message || 'The core worker script could not be loaded or stopped unexpectedly.'));
+  worker.addEventListener('messageerror', () => onError('The core worker sent a message this page could not read.'));
   return { api: Comlink.wrap<CoreApi>(worker), worker };
 }
 
@@ -65,11 +70,66 @@ async function main(): Promise<void> {
   } catch {
     /* storage may be blocked */
   }
+  // --------------------------------------------------------------- recovery box
+  // Shown when XZvac reports an error. It accepts exactly one command, `launch help`,
+  // which runs the independent self-check and lists what to do. Loaded lazily.
+  let recoveryOpen = false;
+  let shuttingDown = false;
+  let onRecoveryClosed: () => void = () => undefined;
+  const showRecovery = (message: string, opts: { fatal?: boolean } = {}): void => {
+    recoveryOpen = true;
+    void import('./ui/recovery')
+      .then(({ openRecovery }) => {
+        openRecovery({
+          message,
+          fatal: !!opts.fatal,
+          runHelp: async () => (await import('./boot/verify-client')).recoveryHelpText(),
+          onClose: () => {
+            recoveryOpen = false;
+            onRecoveryClosed();
+          },
+        });
+      })
+      .catch(() => {
+        /* the recovery chunk could not load; the splash or terminal message remains */
+        recoveryOpen = false;
+      });
+  };
+  reportFatal = (message) => showRecovery(`${message}\n\nType "launch help" in this box, or reload the page.`, { fatal: true });
+
   const missing = missingFeatures();
   if (missing.length) {
     splash.showMessage(fatalMessage(missing));
+    reportFatal(fatalMessage(missing));
     return;
   }
+
+  const reportUnexpected = (message: string): void => {
+    if (shuttingDown || recoveryOpen) return;
+    if (/ResizeObserver loop/i.test(message) || /\bAbortError\b/.test(message)) return;
+    showRecovery(
+      `XZvac hit an unexpected error:\n${message}\n\nYour files are still in this browser's storage. Type "launch help" in this box for recovery steps, or reload.`,
+      { fatal: false },
+    );
+  };
+  window.addEventListener('error', (e) => {
+    // Resource load failures carry no message; only report real script errors.
+    const msg = e.message || (e.error as Error | undefined)?.message || '';
+    if (msg) reportUnexpected(msg);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const reason = e.reason as { message?: string } | undefined;
+    reportUnexpected(reason?.message ? String(reason.message) : String(e.reason ?? 'Unknown error'));
+  });
+
+  const handleCoreError = (message: string): void => {
+    if (shuttingDown) return;
+    if (!bootFinished) stopSplashTimers();
+    showRecovery(
+      `XZvac's core worker stopped unexpectedly.\n${message}\n\nYour files are still in this browser's storage. Type "launch help" in this box and reload.`,
+      { fatal: !bootFinished },
+    );
+  };
 
   // Splash lifecycle: the intro ends exactly once, no later than the 5 second cap,
   // whether or not boot has finished. Keys pressed meanwhile are buffered for the prompt.
@@ -105,7 +165,7 @@ async function main(): Promise<void> {
 
   const isolatedP = ensureIsolated();
   const fontP = loadVgaFont();
-  const core = startCore();
+  const core = startCore(handleCoreError);
   const isolated = await isolatedP;
   const fontOk = await fontP;
 
@@ -119,6 +179,10 @@ async function main(): Promise<void> {
     haveLock = await acquireWriterLock(true);
     if (!haveLock) {
       splash.showMessage('Could not take over from the other tab. Close this tab and try again.');
+      showRecovery(
+        'XZvac could not take over from the other tab. Close the other XZvac tab if it is still open, then reload this page.',
+        { fatal: true },
+      );
       return;
     }
     // Takeover accepted: close the message splash now; the prompt appears when boot finishes.
@@ -145,7 +209,6 @@ async function main(): Promise<void> {
 
   // -------------------------------------------------------------- terminal + UI
   let fontSize = 16;
-  let shuttingDown = false;
 
   const termHost = document.getElementById('term') as HTMLElement;
   const handle: TerminalHandle = createTerminal(termHost, { fontSize });
@@ -153,6 +216,9 @@ async function main(): Promise<void> {
   const writer = new FrameWriter(term);
   const screens = new ScreenBridge();
   const preview = new Preview();
+  onRecoveryClosed = () => {
+    if (!shuttingDown && !screens.active) term.focus();
+  };
 
   let unsavedJobs = false;
   let notepadDirty = false;
@@ -248,6 +314,10 @@ async function main(): Promise<void> {
         cwd = res.cwd;
       } catch {
         writer.write('XZvac lost its connection to the core worker. Save a backup in a new tab if you can.\n');
+        showRecovery(
+          'XZvac lost its connection to the core worker. Your files are still in this browser\'s storage.\n\nType "launch help" in this box for recovery steps, then reload.',
+          { fatal: false },
+        );
       }
       try {
         const hist = await core.api.getHistory();
@@ -307,6 +377,38 @@ async function main(): Promise<void> {
     }, remaining);
   }
 
+  let verifyRunning = false;
+  /**
+   * Background self-check in the independent verify worker shortly after the prompt
+   * appears. Only hard failures (missing blobs, index damage, missing files) open the
+   * recovery box; warnings such as orphan blobs stay silent until `verify` is run.
+   */
+  async function autoVerify(): Promise<void> {
+    if (verifyRunning || shuttingDown || recoveryOpen) return;
+    verifyRunning = true;
+    try {
+      const { runVerify } = await import('./boot/verify-client');
+      const report = await runVerify(true);
+      if (shuttingDown || recoveryOpen) return;
+      if (report.counts.fail > 0) {
+        const first = [...report.works, ...report.fetched, ...report.filesystem].find((i) => i.status === 'fail');
+        showRecovery(
+          `XZvac's self-check found ${report.counts.fail} problem${report.counts.fail === 1 ? '' : 's'}:\n${first ? `${first.label}: ${first.value}` : 'see the verify command.'}\n\nType "launch help" in this box for details and next steps.`,
+          { fatal: false },
+        );
+      }
+    } catch (e) {
+      if (!shuttingDown && !recoveryOpen) {
+        showRecovery(
+          `XZvac's self-check could not run:\n${(e as Error)?.message ?? String(e)}\n\nType "launch help" in this box for recovery steps, or reload.`,
+          { fatal: false },
+        );
+      }
+    } finally {
+      verifyRunning = false;
+    }
+  }
+
   /** Runs once, after both the splash has closed and the boot banner has been painted. */
   async function enterPrompt(): Promise<void> {
     if (promptStarted || !bootFinished || !splashClosed) return;
@@ -334,6 +436,10 @@ async function main(): Promise<void> {
     setTimeout(() => {
       if (!shuttingDown) void ensureWorkspace().catch(() => undefined);
     }, 60);
+    // Independent self-check once the prompt is up and boot traffic has settled.
+    setTimeout(() => {
+      if (!shuttingDown) void autoVerify();
+    }, 4500);
     // Idle work after boot: memory sample, update check, orphan scan happens in core.releaseIdle.
     setTimeout(() => {
       if (!shuttingDown) void measureMemory();
@@ -612,6 +718,46 @@ async function main(): Promise<void> {
         return { ok: false, opened: false, title: '', error: `The tab could not be opened: ${(e as Error)?.message ?? String(e)}` };
       }
     },
+    async runVerify(): Promise<VerifyReport> {
+      idlePoke();
+      return (await import('./boot/verify-client')).runVerify(true);
+    },
+    async runChecks(): Promise<CheckResult[]> {
+      idlePoke();
+      return (await import('./boot/verify-client')).runChecks();
+    },
+    async runBios(req: BiosRequest): Promise<BiosResult> {
+      idlePoke();
+      let client: typeof import('./boot/verify-client');
+      try {
+        client = await import('./boot/verify-client');
+      } catch (e) {
+        return { ok: false, error: `The verify worker could not load: ${(e as Error)?.message ?? String(e)}` };
+      }
+      const host: VerifyHost = {
+        write(text: string) {
+          writer.write(text);
+        },
+        enterScreen(kind) {
+          return mainApi.enterScreen(kind);
+        },
+        applySetting(key, value) {
+          mainApi.applySetting(key, value);
+        },
+        async saveSetting(key, value) {
+          await core.api.setSetting(key, value);
+        },
+        clientInfo: () => mainApi.clientInfo(),
+        requestPersistence: () => mainApi.requestPersistence(),
+        size: async () => ({ cols: term.cols, rows: term.rows }),
+      };
+      const res = await client.runBios(req, host);
+      if (!res.ok) {
+        // Never leave the terminal stuck on the BIOS alternate screen after a worker error.
+        screens.dismiss();
+      }
+      return res;
+    },
     applySetting(key: string, value: unknown) {
       switch (key) {
         case 'theme':
@@ -797,7 +943,9 @@ async function main(): Promise<void> {
     report = await core.api.boot(Comlink.proxy(mainApi));
   } catch (e) {
     stopSplashTimers();
-    splash.showMessage(`XZvac could not start its core worker.\n\n${(e as Error)?.message ?? String(e)}\n\nTry reloading. If it keeps happening, your browser storage may be blocked.`);
+    const msg = `XZvac could not start its core worker.\n\n${(e as Error)?.message ?? String(e)}\n\nTry reloading. If it keeps happening, your browser storage may be blocked.`;
+    splash.showMessage(msg);
+    showRecovery(`${msg}\n\nType "launch help" in this box for recovery steps.`, { fatal: true });
     return;
   }
 
@@ -855,6 +1003,7 @@ function waitForY(): Promise<void> {
 
 void main().catch((e) => {
   fatalSplash = true;
+  const text = `XZvac could not start.\n\n${(e as Error)?.message ?? String(e)}`;
   const msg = document.getElementById('splash-msg');
   const splashEl = document.getElementById('splash');
   if (msg && splashEl) {
@@ -862,6 +1011,7 @@ void main().catch((e) => {
     splashEl.classList.remove('go', 'leaving');
     splashEl.querySelectorAll('#splash-stage, #splash-step').forEach((el) => ((el as HTMLElement).hidden = true));
     msg.hidden = false;
-    msg.textContent = `XZvac could not start.\n\n${(e as Error)?.message ?? String(e)}`;
+    msg.textContent = text;
   }
+  reportFatal?.(text);
 });

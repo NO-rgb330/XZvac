@@ -1,6 +1,7 @@
 import type { Ctx } from '../shell/context';
 import { CliError } from '../shell/errors';
-import { createChecks, formatCheckLines, runChecks, summarize, type CheckResult } from '../bios/checks';
+import type { CheckResult } from '../shell/verify-format';
+import { formatCheckLines, summarize } from '../shell/verify-format';
 import { isLockedPath, SYS_IDS } from '../vfs/types';
 import { resolve } from '../shell/paths';
 import { validName } from '../vfs/names';
@@ -30,15 +31,6 @@ export function checkReport(results: CheckResult[], version: string): Record<str
   };
 }
 
-export async function runAllChecks(ctx: Ctx, onResult?: (r: CheckResult) => void): Promise<CheckResult[]> {
-  const results: CheckResult[] = [];
-  for await (const r of runChecks(createChecks(ctx))) {
-    results.push(r);
-    onResult?.(r);
-  }
-  return results;
-}
-
 export async function saveCheckReport(ctx: Ctx, results: CheckResult[]): Promise<void> {
   const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
   const text = JSON.stringify(checkReport(results, version), null, 2) + '\n';
@@ -51,7 +43,13 @@ export default {
   async run(ctx: Ctx): Promise<number> {
     const asJson = ctx.args.flags.json === true;
     const outFlag = typeof ctx.args.flags.out === 'string' ? ctx.args.flags.out : undefined;
-    const results = await runAllChecks(ctx);
+    let results: CheckResult[];
+    try {
+      // The checks run in the independent verify worker, not in the core worker.
+      results = await ctx.ui.runChecks();
+    } catch (e) {
+      throw new CliError(`The verify worker could not run the checks: ${(e as Error)?.message ?? String(e)}`);
+    }
     const sum = summarize(results);
     const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
     const jsonText = JSON.stringify(checkReport(results, version), null, 2) + '\n';

@@ -27,4 +27,13 @@ describe('launch', () => {
     );
     expect(() => parseLaunch(['newtab', 'notepad', 'extra'])).toThrow("not 'notepad extra'");
   });
+
+  it('refuses launch help in the normal command prompt', () => {
+    // `launch help` belongs to the recovery box only; it must never be a command here.
+    expect(() => parseLaunch(['help'])).toThrow('not a command prompt command');
+    expect(() => parseLaunch(['HELP'])).toThrow('not a command prompt command');
+    expect(() => parseLaunch(['newtab', 'help'])).toThrow('not a command prompt command');
+    expect(() => parseLaunch(['tab', 'help'])).toThrow('not a command prompt command');
+    expect(() => parseLaunch(['help', 'me'])).toThrow('Use: launch newtab <notepad | media player | summariser>');
+  });
 });

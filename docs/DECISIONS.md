@@ -16,13 +16,16 @@ build prompt, and what is not covered. Section numbers refer to
   config, e2e helpers using `Buffer`/`node:fs`); `src/` does not use Node APIs.
 - **Size budget (§4.5):** `scripts/size-budget.mjs` enforces 130 KB gzip for the main entry,
   40 KB for `core.worker`, 15 KB per lazy `cmd-*` chunk, 8 KB for `index.html` and 30 KB for the
-  font file. Current build: main 125.1 KB, core worker 38.1 KB, largest lazy command chunk
-  6.7 KB, `index.html` 5.8 KB, font 22.1 KB — all pass, and `npm run size` exits 1 if any fails.
-  To fit the core worker under 40 KB, commands other than the beginner built-ins are loaded with
-  dynamic `import()` (`load: () => import(...)` in `src/shell/registry.ts`), which also satisfies
-  the "beginner commands in the core worker" rule. The tab UI (`cmd-workspace`, 4.9 KB gzip) and
-  the tab helpers (`cmd-tabs-core`, 3.1 KB gzip) are lazy chunks as well, each within the 15 KB
-  per-chunk limit. The CI workflow runs `npm run size` after the build.
+  font file. Current build: main 126.0 KB, core worker 38.2 KB, largest lazy command chunk
+  10.2 KB (`cmd-media-tab`), `index.html` 5.5 KB, font 22.1 KB — all pass, and `npm run size`
+  exits 1 if any fails. An extra guard added with the verify worker caps `verify.worker-*.js` at
+  20 KB gzip (currently 16.1 KB); it is not one of the §4.5 limits. To fit the core worker under
+  40 KB, commands other than the beginner built-ins are loaded with dynamic `import()`
+  (`load: () => import(...)` in `src/shell/registry.ts`), which also satisfies the "beginner
+  commands in the core worker" rule. The tab UI (`cmd-workspace`, 4.0 KB gzip), the verify client
+  (`cmd-verify-client`, 1.6 KB), the recovery box (`cmd-recovery`, 1.9 KB) and the tab helpers
+  (`cmd-tabs-core`, 3.1 KB) are lazy chunks as well, each within the 15 KB per-chunk limit. The
+  CI workflow runs `npm run size` after the build.
 - **Font:** the supplied IBM VGA face is shipped as WOFF (`public/fonts/IBM_VGA_8x16.woff`), not
   TTF/OTF; the 30 KB budget line is applied to that file. CSS uses `font-family: 'XZ VGA'` with
   `format("woff")`, and `loadVgaFont()` fetches `./fonts/IBM_VGA_8x16.woff` before the terminal
@@ -233,6 +236,95 @@ Consolas option and the non-tabbed layout are gone.
   (`margin-bottom: 3.91em`) and scales with `clamp(11px, 4.4vmin, 54px)` so the whole
   composition (19.91em: 16em skull + 0.55em gap + 3.36em logo) fits common viewport heights.
 
+## Independent verify worker, BIOS and recovery box (later owner requirements)
+
+- **A separate, tiny verify worker:** `src/workers/verify.worker.ts` is its own module worker
+  (`assets/verify.worker-*.js`, 16.1 KB gzip, capped at 20 KB by `size-budget.mjs`). It shares no
+  code or state with the core worker and is owned by the page through `src/boot/verify-client.ts`
+  (a lazy chunk, 1.6 KB gzip). Comlink calls have timeouts; a timed-out or crashed worker is
+  terminated and lazily restarted on the next call. Three entry points: `verify` (full report),
+  `runChecks` (the classic browser checks) and `runBios` (POST/setup screens with a page host).
+- **What `verify` checks, in three groups:**
+  - *Works*: the standard checks from `src/bios/checks.ts` (CPU, memory, OPFS, IndexedDB
+    read/write sentinel, quota, persistence, isolation/SharedArrayBuffer, codecs, 1 MB sync write
+    test, monotonic clock, entropy, SHA-256 test vector, journal, backup) plus a "Verify worker"
+    item proving the report comes from the separate worker. They run in the verify worker, not
+    in core.
+  - *Fetched*: the worker resolves the app folder URL passed by the page, fetches `sw.js` (the
+    service worker now precaches `sw.js` itself, so this works offline) and parses its
+    `PRECACHE` list and `VERSION`. Each listed file is looked up in the active `xzvac-<version>`
+    Cache Storage cache; misses are fetched fresh (6 at a time, 5 s timeout) and put into the
+    active cache when it matches, so the check can self-heal. It reports in-cache / fresh /
+    missing counts, whether the page is controlled and whether the expected cache is active, and
+    it fails when `sw.js` or the page's resources report a failure. The page supplies a
+    `performance.getEntriesByType('resource')` summary (same-origin assets with
+    `responseStatus >= 400` count as failures), since a worker cannot read the page's timeline.
+  - *Filesystem data*: the worker opens IndexedDB read-only without creating it (`databases()`
+    first, and an upgrade attempt is aborted), reading `inodes`, `meta`, `settings`, `snapshots`
+    and any other stores. It walks the tree from `root` to find invalid records, bad parent
+    links and unreachable nodes; matches every file's `blobId` and recorded size against the real
+    files under `xzvac/blobs/xx/<id>` in OPFS; verifies every checkpoint's blob references;
+    counts orphan blobs (warning); parses `xzvac/journal/journal.log` and checks each record's
+    CRC32 and JSON (a bad tail is a warning, not a hard failure, because it can be a torn write);
+    and hashes blobs that carry a recorded `contentHash` (`hash <file>`) and compares them.
+    Missing blobs, size mismatches, damaged index/checkpoints or hash mismatches are `fail`;
+    missing database, orphans, journal notes and absent hashes are `warn`. It never writes to
+    IndexedDB, OPFS or the app cache except the self-heal cache put above, and never repairs.
+- **`verify` command:** a lazy `cmd-verify` chunk (0.5 KB gzip) calling `MainApi.runVerify()`,
+  printing the grouped report, saving `/system/logs/verify.json` (and `--out <file>`) and exiting
+  1 when there is a failure. `check` keeps its old output and flags but runs its checks through
+  `MainApi.runChecks()` in the verify worker; `src/commands/check.ts` keeps the report/JSON
+  helpers. `src/shell/verify-format.ts` holds the shared types, `summarize`, `postLine`,
+  `formatCheckLines`, `formatVerifyItems`, `formatVerifyReport` and the worker API types (the
+  core bundle only pays for the tiny formatting helpers in its lazy `cmd-check`/`cmd-bios`/
+  `cmd-verify` chunks).
+- **Background self-check:** 4.5 s after the prompt starts, `main.ts` asks the verify worker for
+  one full report. Only hard failures (`counts.fail > 0`) or a worker that cannot run open the
+  recovery box; warnings never interrupt. It runs once, is skipped when shutting down or when a
+  recovery box is already open, and a database that does not exist yet is a warning ("not created
+  yet"), so it is safe during a reset. Concurrent writes can at worst produce an orphan-blob
+  warning (blobs are written before metadata is flushed), never a false hard failure.
+- **BIOS moved into the verify worker:** POST, the setup utility and the checks now execute in
+  `verify.worker` (`src/bios/post.ts`, `setup.ts`, `checks.ts`, `run.ts`); the core worker keeps
+  only a thin `bios` command that validates flags, calls `MainApi.runBios(request)`, prints the
+  returned quick/fallback text, saves `C:\system\logs\bios.log` from the returned results and
+  runs a returned `runAfter` (`fsck`/`backup`) through `ctx.run`. The page forwards terminal
+  writes and `enterScreen('bios')` through a small Comlink host, applies appearance changes via
+  `applySetting`, and persists settings through a new `CoreApi.setSetting` so the core VFS stays
+  the single writer. The worker reads its own storage view (quota estimate, inode counts,
+  journal pending, persisted flag) and reads settings from IndexedDB. The window size is asked
+  from the page (`term.cols/rows`) so font shrinking still works. The `Advanced` tab now lists a
+  "Verify worker" row instead of the core's I/O pool internals.
+- **Reliability fixes that came with the move:** quitting at the POST prompt (`q`/Esc) now writes
+  the alternate-screen leave sequence (previously it could leave the terminal on the alt screen);
+  setup saves on the Exit tab and the confirm dialog are wrapped so a storage error shows a status
+  line instead of rejecting; a dead verify worker closes any BIOS key stream (`ScreenBridge.dismiss`)
+  and the client returns `{ ok: false, error }` which the command reports as a `CliError`;
+  `bios --quick` and `check` show a clear message if the worker cannot start.
+- **Recovery box (`src/ui/recovery.ts`, lazy `cmd-recovery`, 1.9 KB gzip + inline CSS):** a
+  centred, VGA-only, flat 1px-bordered dialog over a dim overlay (z-index 95, injected styles so
+  `index.html` stays at 5.5 KB). It accepts exactly one command, `launch help` (trimmed,
+  whitespace-collapsed, case-insensitive). Anything else — including `help`, `launch newtab ...`
+  or any normal command — is refused with "not accepted here" and never reaches the terminal;
+  every keystroke is trapped in the box (capture-phase window guard plus focusin redirection and
+  a keydown stop on the box) so xterm, the splash buffer and window shortcuts never see it.
+  `launch help` calls the verify worker for a fresh self-check and shows a summary (failures and
+  up to 8 warnings), "no hard failures" when clean, and what to try: Reload, `backup` then
+  `verify` from the prompt, don't clear site data, allow storage. Reload and (for non-fatal
+  errors) Close buttons appear after help; Esc closes only a non-fatal box. `launch help` can be
+  run again to re-run the check. The box is shown for: missing browser features (fatal), lock
+  takeover failure (fatal), core boot failure (fatal), the core worker's `error`/`messageerror`
+  events (fatal before boot, otherwise dismissible), a lost connection when submitting a command,
+  uncaught window `error` events (ignoring resource errors, ResizeObserver loops and AbortError),
+  unhandled promise rejections, failures or errors of the background self-check, and fatal
+  errors thrown out of `main()` (via `reportFatal`). `main.ts` only adds a small lazy loader; the
+  dialog module and its CSS are not in the startup bundle.
+- **`launch help` is refused in the command prompt:** `parseLaunch` rejects `launch help`,
+  `launch HELP`, `launch newtab help` and `launch tab help` with
+  "'launch help' is not a command prompt command. It is only accepted in the recovery box when
+  XZvac reports an error." Other unknown tabs keep the old messages. It opens no tab, prints no
+  help and is unit-tested as well as e2e-tested.
+
 ## Storage, journal and crashes
 
 - The journal is OPFS `xzvac/journal/journal.log`, one CRC32-prefixed JSON line per record. A
@@ -353,15 +445,16 @@ Consolas option and the non-tabbed layout are gone.
 
 ## Tests and what they cover
 
-- **Unit (`npm test`, Vitest, 113 tests):** parser/tokenizer/rawTail/flags/switches,
+- **Unit (`npm test`, Vitest, 117 tests):** parser/tokenizer/rawTail/flags/switches,
   calculator, diff/stats/unified output/rename detection/possible issues, ZIP store+deflate
   round-trip, CRC/limit/corruption/unsupported-method errors, ZIP64 end records with 65,540
   entries, SHA-256 and CRC32 against platform implementations and boundary lengths, journal
   encoding/corruption/torn tails, replay planning and idempotence, name validation/freeName/
   cleanName/NFC, nano buffer editing/cut/paste/undo/redo/graphemes/wide chars/tabs/search,
-  histograms, mutex/mapLimit/Batcher, Levenshtein suggestions, format helpers, path helpers and
-  `launch` argument parsing.
-- **End-to-end (`npm run e2e`, Playwright, 31 tests in real Chrome):** splash timing and layout
+  histograms, mutex/mapLimit/Batcher, Levenshtein suggestions, format helpers, path helpers,
+  verify report formatting (`summarize`, `postLine`, `formatCheckLines`, `formatVerifyReport`)
+  and `launch` argument parsing including the refused `launch help`.
+- **End-to-end (`npm run e2e`, Playwright, 40 tests in real Chrome):** splash timing and layout
   (6-row ANSI Shadow logo lines, not covered by the skull, centred below it, 2 s delay, 1.5 s
   fade, opacity and colour checks, finite two-cycle glitch/scan animations, and the splash
   closing at about 5 s rather than looping), the isolation reload pass skipping the intro,
@@ -391,14 +484,35 @@ Consolas option and the non-tabbed layout are gone.
   messages, playlist / image set / video set creation restricted to eligible files, Escape to
   cancel, playing each kind, Save as playlist, persistence across tab switch and reopen, editing
   and confirming deletion, and sets surviving a full reload.
-- **Not automated here:** summary model download and generated text; `bench summary`; interactive
-  `bios` setup; `share` clipboard; `update`; a real second-tab lock takeover UI (the Web Lock
-  itself is in `src/boot/lock.ts`); fullscreen and picture-in-picture (browser UI not shown in
-  headless Playwright); and real video decoding in the Media player - tests play real WAV audio
-  and real PNG images, while the `.mp4` used for the video-set test is deliberately a tiny
-  placeholder used only for classification, so the video decode path is shared with the tested
-  `<video>` element but not exercised with a real encoded movie. GitHub Pages deployment is done
-  by the workflow on push and was smoke-checked live, but is not part of the Playwright suite.
+  The verify / BIOS / recovery tests cover: `verify` reporting Works, Fetched files (precache
+  counts, service worker version/cache/control, page resources) and Filesystem data (database,
+  inodes, blobs, checkpoints, journal, orphans, hashes) with zero failures on a clean vault, the
+  report saved to `/system/logs/verify.json`, `check` and `check --json` through the verify
+  worker, deleting one OPFS blob behind XZvac's back and seeing `verify` fail with "1 missing"
+  and exit through the failure total; `bios` full flow (POST on the alternate screen, F2 into
+  setup, tabs to Boot, cycling Prompt Style to Unix, F10 saving through `CoreApi.setSetting`,
+  the prompt changing to `~ $`, the BIOS log containing the worker's results, and the setting
+  surviving a reload), `bios --quick` (POST text, log), quitting at POST with `q` returning to
+  the normal screen, and `bios --setup` opening setup directly with background checks on the
+  Diag tab and Esc leaving; the recovery box: `launch help` refused in the normal prompt for
+  `launch help` and `launch newtab help` (no tab, no box, prompt still works), the background
+  self-check staying silent after boot, an injected error event opening the box with focus in
+  the input, `help` / a normal command / `launch newtab notepad` refused without reaching the
+  terminal, `launch help` (and `LAUNCH   HELP` again) running the independent self-check and
+  showing recovery help plus Reload/Close, Esc closing a non-fatal box and the prompt working
+  again, and a fatal missing-API start showing the box with no Close button where Esc does not
+  dismiss it.
+- **Not automated here:** summary model download and generated text; `bench summary`; `share`
+  clipboard; `update`; a real second-tab lock takeover UI (the Web Lock itself is in
+  `src/boot/lock.ts`); fullscreen and picture-in-picture (browser UI not shown in headless
+  Playwright); real video decoding in the Media player - tests play real WAV audio and real PNG
+  images, while the `.mp4` used for the video-set test is deliberately a tiny placeholder used
+  only for classification, so the video decode path is shared with the tested `<video>` element
+  but not exercised with a real encoded movie; and a genuinely crashing core worker or verify
+  worker in the browser (the recovery and BIOS tests trigger the error-event path, a fatal start
+  and a missing blob, but do not kill a worker process mid-command). GitHub Pages deployment is
+  done by the workflow on push and was smoke-checked live, but is not part of the Playwright
+  suite.
 
 ## Environment notes
 
@@ -410,3 +524,37 @@ Consolas option and the non-tabbed layout are gone.
   text in the DOM. It is read-only and not used by any feature.
 - `npm test` is limited to `tests/unit` via `vitest.config.ts`; otherwise Vitest would try to run
   the Playwright specs.
+
+## Ideas for later (not implemented)
+
+Brainstormed while adding the verify worker; nothing here is built yet.
+
+- **Summariser - richer rule-based notes:** per-hunk "what changed" summaries (renamed functions,
+  added/removed exports, TODO/FIXME/introduction, debug statements, new dependencies in
+  `package.json`, encoding/EOL switches); media-aware notes that use `probe` (e.g. "image resized
+  1920x1080 -> 1280x720", "duration changed") instead of "binary changed"; and a warning when a
+  newly added text file looks like it contains a secret (long random token, private-key header).
+- **Summariser - stage and compare:** choose which changed files a checkpoint includes
+  (checkbox per row) instead of always snapshotting everything; compare the working tree against
+  any earlier checkpoint (not just the latest), with a small timeline of checkpoints and their
+  diffstats; show a side-by-side view and word-level diff highlighting, plus a toggle for context
+  lines.
+- **Summariser - message workflow:** conventional-commit style suggestions (feat/fix/docs/chore)
+  derived from paths and change shapes, an editable subject + body with a live character count,
+  "insert changed file list", copy-to-clipboard, and `summary --markdown` / `--json` exports for
+  pasting into a PR or issue.
+- **Summariser - checkpoint tools:** search/filter checkpoints, pin or label important ones,
+  restore one file or folder from an older checkpoint, and show a diffstat sparkline per
+  checkpoint.
+- **Summariser - optional local model:** summarise file-by-file and cache each model note by
+  blob hash so repeated refreshes are free; show an estimate (tokens/time) before running and
+  keep the rule-based text beside the model text, never letting the model change counts.
+- **Summariser - pre-commit checklist:** large deletions, binary additions, files outside
+  `C:\home\user`, runtime errors seen this session, and the result of the independent verify
+  worker's filesystem group as a last "is my vault healthy?" line.
+- **Verify worker - future checks:** optional byte-for-byte hash of every blob (`verify --deep`),
+  a check that every snapshot is internally consistent, and a `verify --repair` that only
+  suggests the matching `fsck --repair` actions instead of doing them silently.
+- **Media player / Notepad:** import/export playlist files; multiple open Notepad documents;
+  reusing the verify worker's cache reader for a proper offline "which assets are up to date"
+  badge.

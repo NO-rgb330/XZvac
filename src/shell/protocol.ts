@@ -1,3 +1,5 @@
+import type { BiosRequest, BiosResult, CheckResult, VerifyReport } from './verify-format';
+
 export interface ClientInfo {
   chrome: string;
   renderer: string;
@@ -34,6 +36,12 @@ export interface MainApi {
   /** Add (or switch to) a tool tab: notepad, media player or summariser. */
   openTab(kind: ToolTabKind): Promise<TabOpenResult>;
   applySetting(key: string, value: unknown): void;
+  /** Run the full self-check (works, fetched files, filesystem data) in the independent verify worker. */
+  runVerify(): Promise<VerifyReport>;
+  /** Run only the standard "does everything work" checks in the verify worker. */
+  runChecks(): Promise<CheckResult[]>;
+  /** Run the BIOS POST / setup screens inside the verify worker. */
+  runBios(req: BiosRequest): Promise<BiosResult>;
   runEval(code: string, timeoutMs: number): Promise<string>;
   applyUpdate(): Promise<boolean>;
   notify(text: string): void;
@@ -188,6 +196,8 @@ export interface CoreApi {
   releaseIdle(): Promise<void>;
   screenDone(): Promise<void>;
   runQuiet(line: string): Promise<number>;
+  /** Persist one setting (used by the BIOS, which runs in the verify worker). */
+  setSetting(key: string, value: unknown): Promise<void>;
   // Tool tab helpers (Notepad, Media player, Summariser). Paths are virtual paths under /home/user.
   tabListText(): Promise<TabTextFile[]>;
   tabReadText(path: string): Promise<TabReadText>;

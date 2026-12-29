@@ -9,7 +9,7 @@ const files = walk('dist')
   .map((f) => './' + relative('dist', f).replaceAll('\\', '/'))
   .filter(
     (f) =>
-      !f.endsWith('sw.js') &&
+      // sw.js caches itself too, so the verify worker can read the precache list offline.
       !f.endsWith('.map') &&
       !f.includes('ffmpeg') &&
       !/\/llm-[^/]*\.js$/.test(f) &&

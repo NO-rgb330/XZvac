@@ -36,6 +36,16 @@ export class ScreenBridge {
     return true;
   }
 
+  /** Force any open screen closed (used when the BIOS worker dies mid-screen). */
+  dismiss(): void {
+    const s = this.cur;
+    if (!s) return;
+    this.cur = null;
+    const w = s.waiter;
+    s.waiter = null;
+    w?.('');
+  }
+
   enter(kind: ScreenKind): KeyStream {
     const old = this.cur;
     if (old) {

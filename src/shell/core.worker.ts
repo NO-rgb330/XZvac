@@ -399,6 +399,9 @@ const api: CoreApi = {
   async screenDone(): Promise<void> {
     /* the main thread closes the KeyStream; nothing else to release here */
   },
+  async setSetting(key: string, value: unknown): Promise<void> {
+    await requireVfs().setSetting(key, value);
+  },
   async runQuiet(line: string): Promise<number> {
     if (!vfs || shuttingDown) return 1;
     const quiet: ExecBase = {

@@ -267,9 +267,17 @@ export const manifest: Meta[] = [
   },
   {
     name: 'check', alias: ['syscheck'], tier: 'beginner', group: 'System', listed: true, label: 'Test that everything works',
-    summary: 'Tests that everything works', usage: 'check', note: 'WARN is usually fine. --json prints machine-readable results.',
+    summary: 'Tests that everything works', usage: 'check', note: 'Runs in the independent verify worker. WARN is usually fine. --json prints machine-readable results.',
     flags: { json: 'bool', out: 'string' },
     load: () => import('../commands/check'),
+  },
+  {
+    name: 'verify', tier: 'beginner', group: 'System', listed: true, label: 'Check files, assets and storage',
+    summary: 'Verifies the app, every fetched file and all filesystem data',
+    usage: 'verify [--json] [--out file]',
+    note: "Runs in the independent verify worker: browser checks, every precached file, the index, blobs, checkpoints and the journal. 'check' runs only the browser checks.",
+    flags: { json: 'bool', out: 'string' },
+    load: () => import('../commands/verify'),
   },
   {
     name: 'bios', tier: 'beginner', group: 'System', listed: true, label: 'Open the setup screen',

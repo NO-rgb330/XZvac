@@ -18,6 +18,17 @@ const NAMES: Record<string, ToolTabKind> = {
 /** `launch newtab <tool>`: the only accepted shape is a new tab for notepad, media player or summariser. */
 export function parseLaunch(rest: string[]): ToolTabKind {
   const first = (rest[0] ?? '').toLowerCase();
+  const whole = rest
+    .join(' ')
+    .toLowerCase()
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // `launch help` exists only in the recovery box (see src/ui/recovery.ts). The
+  // normal command prompt must refuse it instead of opening a tab or printing help.
+  if (whole === 'help' || whole === 'newtab help' || whole === 'tab help') {
+    throw new CliError("'launch help' is not a command prompt command. It is only accepted in the recovery box when XZvac reports an error.");
+  }
   if (first !== 'newtab' && first !== 'new-tab' && first !== 'tab') {
     throw new CliError('Use: launch newtab <notepad | media player | summariser>');
   }
