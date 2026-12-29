@@ -1,15 +1,12 @@
-/**
+﻿/**
  * Core-side helpers for the Notepad, Media player and Summariser tabs. Loaded lazily
  * from the core worker so these features do not grow the core worker bundle.
  */
-import type { Ctx } from './context';
 import type {
   TabCommitResult,
   TabMediaFile,
   TabOpenMedia,
   TabReadText,
-  TabSnapshotInfo,
-  TabSummaryResult,
   TabTextFile,
   TabWriteText,
 } from './protocol';
@@ -69,13 +66,6 @@ function encodeTabText(text: string, eol: '\n' | '\r\n', bom: boolean): Uint8Arr
   out.set([0xef, 0xbb, 0xbf], 0);
   out.set(body, 3);
   return out;
-}
-
-function tabSnapshotList(vfs: Vfs): TabSnapshotInfo[] {
-  return vfs.snapshots
-    .slice(-20)
-    .reverse()
-    .map((s) => ({ id: s.id, message: s.message, at: s.at, files: Object.keys(s.files).length }));
 }
 
 export async function tabListText(vfs: Vfs | null): Promise<TabTextFile[]> {
@@ -179,82 +169,6 @@ export async function tabOpenMedia(vfs: Vfs | null, path: string): Promise<TabOp
     return { ok: true, name: node.name, mime: mediaMime(node, kind), kind, blob };
   } catch (e) {
     return { ok: false, error: (e as Error)?.message ?? 'The file could not be opened.' };
-  }
-}
-
-export async function tabSummary(vfs: Vfs | null, makeCtx: () => Ctx): Promise<TabSummaryResult> {
-  const empty: TabSummaryResult = {
-    ok: false, text: '', draft: '', hasChanges: false, hasSnapshot: false, filesChanged: 0, added: 0, removed: 0,
-    walkthrough: [], issues: [], snapshots: [], at: Date.now(),
-  };
-  if (!vfs) return { ...empty, text: 'XZvac storage is not open.\n' };
-  try {
-    const [{ computeSummary }, { possibleIssues, formatCounts }] = await Promise.all([
-      import('../commands/summary-lib'),
-      import('../lib/diff'),
-    ]);
-    const data = await computeSummary(makeCtx());
-    const pad = (s: string, n: number): string => (s.length >= n ? s.slice(0, n - 1) + '~' : s.padEnd(n));
-    const shown = (p: string): string => p.replace(/^\/home\/user\/?/, '').replaceAll('/', '\\') || '(home)';
-    const snaps = tabSnapshotList(vfs);
-    if (!data.rows.length) {
-      const lines: string[] = [];
-      if (!data.hasSnapshot) lines.push('No checkpoint yet. Saving one will make later summaries compare against it.', '');
-      lines.push('Nothing changed since the last checkpoint. Working tree matches it.');
-      return { ...empty, ok: true, text: lines.join('\n') + '\n', hasChanges: false, hasSnapshot: data.hasSnapshot, snapshots: snaps, at: Date.now() };
-    }
-    const lines: string[] = [];
-    if (!data.hasSnapshot) lines.push('No checkpoint yet, so every file counts as new.', '');
-    lines.push(`${data.rows.length} file${data.rows.length === 1 ? '' : 's'} changed, ${formatCounts({ added: data.added, removed: data.removed })}`, '');
-    lines.push(`  ${pad('FILE', 26)} ${pad('CHANGE', 10)} ${pad('LINES', 21)} WHAT`);
-    for (const r of data.rows.slice(0, 200)) {
-      const st = r.stat;
-      let linesCell = '(not counted)';
-      if (st) {
-        if (r.binary || r.tooLarge) linesCell = r.binary ? '(binary)' : '(large file)';
-        else {
-          const counts = formatCounts(st);
-          if (r.change.kind === 'added') linesCell = `1-${Math.max(1, st.added)} (${counts})`;
-          else if (r.change.kind === 'deleted') linesCell = `1-${Math.max(1, st.removed)} (${counts})`;
-          else linesCell = `${st.ranges || '-'} (${counts})`;
-        }
-      }
-      lines.push(`  ${pad(shown(r.change.path), 26)} ${pad(r.change.kind, 10)} ${pad(linesCell, 21)} ${r.what}`);
-    }
-    if (data.rows.length > 200) lines.push(`  ...and ${data.rows.length - 200} more files.`);
-    const issues = possibleIssues(
-      data.rows.map((r) => ({
-        path: r.change.path,
-        kind: r.change.kind,
-        ...(r.change.from !== undefined ? { from: r.change.from } : {}),
-        ...(r.diff !== undefined ? { diff: r.diff } : {}),
-        binary: r.binary,
-        tooLarge: r.tooLarge,
-      })),
-    );
-    lines.push('', 'Walkthrough (rule-based suggestion; may be wrong)');
-    if (data.walkthrough.length) for (const w of data.walkthrough) lines.push(`  ${w}`);
-    else lines.push('  (no words for this change)');
-    lines.push('', 'Possible issues (rule-based hint; may be wrong)');
-    if (issues.length) for (const issue of issues) lines.push(`  ${issue}`);
-    else lines.push('  none found by the simple rule check');
-    lines.push('', 'Suggested checkpoint message', `  ${data.draftMessage}`);
-    return {
-      ok: true,
-      text: lines.join('\n') + '\n',
-      draft: data.draftMessage,
-      hasChanges: true,
-      hasSnapshot: data.hasSnapshot,
-      filesChanged: data.rows.length,
-      added: data.added,
-      removed: data.removed,
-      walkthrough: data.walkthrough,
-      issues,
-      snapshots: snaps,
-      at: Date.now(),
-    };
-  } catch (e) {
-    return { ...empty, text: `The summariser could not read your files: ${(e as Error)?.message ?? String(e)}\n` };
   }
 }
 

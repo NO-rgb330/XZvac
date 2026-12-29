@@ -282,6 +282,14 @@ class NotepadTab implements ToolController {
     this.textEl.focus();
   }
 
+  /** Current buffer for the Context Prompt Builder; null when nothing is open. */
+  promptState(): { path: string; text: string; cursorLine: number } | null {
+    const text = this.textEl.value;
+    if (this.doc === null && !text) return null;
+    const cursorLine = text.slice(0, this.textEl.selectionStart).split('\n').length;
+    return { path: this.doc?.path ?? '', text, cursorLine };
+  }
+
   shutdown(): void {
     /* nothing global to release */
   }
@@ -301,14 +309,21 @@ class SummariserTab implements ToolController {
   private readonly saveBtn = byId<HTMLButtonElement>('sm-save');
   private readonly refreshBtn = byId<HTMLButtonElement>('sm-refresh');
   private readonly refresh2Btn = byId<HTMLButtonElement>('sm-refresh2');
+  private readonly baseSel = byId<HTMLSelectElement>('sm-base');
+  private readonly promptBtn = byId<HTMLButtonElement>('sm-prompt');
   private readonly msgEl = byId('sm-msg');
 
   private busy = false;
 
-  constructor(private readonly core: CoreApi) {
+  constructor(
+    private readonly core: CoreApi,
+    private readonly notepadState: () => { path: string; text: string; cursorLine: number } | null,
+  ) {
     this.refreshBtn.addEventListener('click', () => void this.load(false));
     this.refresh2Btn.addEventListener('click', () => void this.load(false));
     this.saveBtn.addEventListener('click', () => void this.commit());
+    this.promptBtn.addEventListener('click', () => void this.openPrompt());
+    this.baseSel.addEventListener('change', () => void this.load(false));
     this.messageEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -316,6 +331,38 @@ class SummariserTab implements ToolController {
       }
     });
     this.textEl.textContent = 'Loading...';
+  }
+
+  private renderBases(sel: string, snaps: TabSummaryResult['snapshots']): void {
+    const keep = this.baseSel.value || sel;
+    this.baseSel.innerHTML = '';
+    const last = document.createElement('option');
+    last.value = '';
+    last.textContent = 'Last checkpoint';
+    this.baseSel.append(last);
+    for (const s of snaps) {
+      const o = document.createElement('option');
+      o.value = s.id;
+      o.textContent = `${s.id.slice(0, 7)} ${s.message.slice(0, 34)} (${s.files} file${s.files === 1 ? '' : 's'})`;
+      this.baseSel.append(o);
+    }
+    this.baseSel.value = [...this.baseSel.options].some((o) => o.value === keep) ? keep : '';
+  }
+
+  private async openPrompt(): Promise<void> {
+    const note = this.notepadState();
+    const baseId = this.baseSel.value;
+    const input = {
+      path: note?.path ?? '',
+      ...(note ? { buffer: note.text, cursorLine: note.cursorLine } : {}),
+      ...(baseId ? { baseSnapshotId: baseId } : {}),
+    };
+    try {
+      const { openPromptDrawer } = await import('./prompt-drawer');
+      await openPromptDrawer(this.core, { input });
+    } catch (e) {
+      this.msg(`Could not open the Prompt Builder: ${(e as Error)?.message ?? String(e)}`, true);
+    }
   }
 
   private msg(text: string, err = false): void {
@@ -356,7 +403,9 @@ class SummariserTab implements ToolController {
     if (this.busy) return;
     this.setBusy(true);
     try {
-      const res = await this.core.tabSummary();
+      const baseId = this.baseSel.value;
+      const res = await this.core.tabSummary(baseId || undefined);
+      this.renderBases(baseId, res.snapshots);
       this.textEl.textContent = res.text;
       const files = `${res.filesChanged} file${res.filesChanged === 1 ? '' : 's'} changed, +${res.added} -${res.removed}`;
       this.metaEl.textContent = res.ok ? (res.hasChanges ? files : 'No changes') : 'Error';
@@ -445,9 +494,10 @@ class WorkspaceImpl implements Workspace {
 
   constructor(private readonly opts: WorkspaceOptions) {
     document.body.dataset.tab = 'cmd';
+    const notepad = new NotepadTab(opts.core, opts.onDirtyChange);
     this.tools = {
-      notepad: new NotepadTab(opts.core, opts.onDirtyChange),
-      summariser: new SummariserTab(opts.core),
+      notepad,
+      summariser: new SummariserTab(opts.core, () => notepad.promptState()),
     };
     this.cmdTab.addEventListener('click', () => this.activate('cmd'));
     for (const btn of Array.from(this.menu.querySelectorAll<HTMLButtonElement>('button[data-tab]'))) {

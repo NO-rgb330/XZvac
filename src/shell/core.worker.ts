@@ -224,11 +224,18 @@ async function boot(mainApi: MainApi): Promise<BootReport> {
       }
       textCache.clear();
       clearLog();
-      for (const store of sessionStorageKeys()) sessionStorage.removeItem(store);
-      for (const key of localKeys()) localStorage.removeItem(key);
+      // Workers have no localStorage/sessionStorage: ask the page to clear its own keys.
+      try {
+        await main?.clearLocalData();
+      } catch {
+        /* best effort */
+      }
+      void sessionStorageKeys;
+      void localKeys;
     },
     async releaseIdle() {
       if (shuttingDown || !vfs || !ioPool || currentCtl) return;
+      await offerOldModelCleanup();
       await vfs.commitNow().catch(() => undefined);
       await scanOrphans(true, false).catch((e) => logError(e, 'idle orphan scan'));
       ioPool.releaseIdle();
@@ -265,6 +272,7 @@ async function boot(mainApi: MainApi): Promise<BootReport> {
     recovered: vfs.recovered,
     warnings,
     splash: (await vfs.getSetting<string>('splash', 'on')) !== 'off',
+    verifyAuto: (await vfs.getSetting<string>('verify.auto', 'on')) !== 'off',
   };
 }
 
@@ -344,6 +352,36 @@ async function exec(line: string): Promise<{ code: number; cwd: string }> {
   maybeOptimizeNotice(trimmed);
   scheduleOrphanScan(45_000);
   return { code, cwd };
+}
+
+/**
+ * Summariser v2 removed the local model. Offer once (on idle, when the prompt is free)
+ * to delete any old model weights still sitting in Cache Storage.
+ */
+async function offerOldModelCleanup(): Promise<void> {
+  if (!vfs || vfs.getSetting<boolean>('model.cleanupAsked', false) === true) return;
+  if (typeof caches === 'undefined') return;
+  let keys: string[] = [];
+  try {
+    keys = (await caches.keys()).filter((k) => /webllm|mlc|transformers|huggingface/i.test(k));
+  } catch {
+    return;
+  }
+  if (!keys.length) return;
+  await vfs.setSetting('model.cleanupAsked', true).catch(() => undefined);
+  const yes = await main?.confirm(
+    'An old summary model is still stored in this browser\'s cache. XZvac no longer uses a model. Delete the cached model files? (y/N)',
+  );
+  if (!yes) return;
+  let removed = 0;
+  for (const k of keys) {
+    try {
+      if (await caches.delete(k)) removed++;
+    } catch {
+      /* cache deletion refused */
+    }
+  }
+  main?.write(`Deleted ${removed} old model cache${removed === 1 ? '' : 's'}.\n`);
 }
 
 /** Section 15.4: above 60% of the effective cap with optimize.auto = ask, say so once per session. */
@@ -440,17 +478,32 @@ const api: CoreApi = {
   async tabOpenMedia(path: string) {
     return (await import('./tabs-core')).tabOpenMedia(vfs, path);
   },
-  async tabSummary() {
-    return (await import('./tabs-core')).tabSummary(vfs, () => ({
-      ...baseForExec,
-      name: 'summariser',
-      args: { flags: {}, rest: [] },
-      rawTokens: [],
-      rawLine: '',
-    }));
+  async tabSummary(baseSnapshotId?: string) {
+    return (await import('./prompt-core')).tabSummary(vfs, baseSnapshotId);
   },
   async tabCommit(message: string) {
     return (await import('./tabs-core')).tabCommit(vfs, message);
+  },
+
+  // Deterministic diff / prompt engine (Summariser v2). Every entry point lazy-loads prompt-core.
+  async promptData(input) {
+    return (await import('./prompt-core')).promptData(vfs, input);
+  },
+  async promptBuild(input, options) {
+    return (await import('./prompt-core')).promptBuild(vfs, input, options);
+  },
+  async replyPreview(text) {
+    return (await import('./prompt-core')).replyPreview(vfs, text);
+  },
+  async replyApply(text) {
+    return (await import('./prompt-core')).replyApply(vfs, text);
+  },
+  async getSetting(key: string): Promise<unknown> {
+    return vfs ? vfs.getSetting<unknown>(key, undefined) : undefined;
+  },
+  async wipeAll(): Promise<void> {
+    if (!runtime.hooks) throw new Error('XZvac is still starting. Try again in a moment.');
+    await runtime.hooks.resetAll();
   },
 };
 

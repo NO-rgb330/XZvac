@@ -45,17 +45,7 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     rollupOptions: {
       output: {
-        chunkFileNames: (chunk) => {
-          const ids = chunk.moduleIds ?? [];
-          if (ids.some((id) => id.includes('@mlc-ai') || id.includes('web-llm'))) {
-            return 'assets/llm-[name]-[hash].js';
-          }
-          return 'assets/cmd-[name]-[hash].js';
-        },
-        manualChunks: (id) => {
-          if (id.includes('@mlc-ai') || id.includes('web-llm')) return 'llm';
-          return undefined;
-        },
+        chunkFileNames: 'assets/cmd-[name]-[hash].js',
       },
     },
   },

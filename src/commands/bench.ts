@@ -1,4 +1,4 @@
-import type { Ctx } from '../shell/context';
+﻿import type { Ctx } from '../shell/context';
 import { CliError } from '../shell/errors';
 import { formatBytes, sanitize } from '../shell/format';
 import { perf } from '../shell/perf';
@@ -9,7 +9,6 @@ import { Tree } from '../vfs/tree';
 import { ROOT_ID, SYS_IDS, type Inode, type Op } from '../vfs/types';
 import { readFirstLines } from './textutil';
 import { buildTreeLines } from './tree';
-import { COMMIT_SYSTEM, generateWithModel, modelDownloaded, selectedModel } from './llm-client';
 
 interface Opts {
   cmd: string;
@@ -25,7 +24,7 @@ interface Opts {
 
 const MAX_CHUNK = 4 * 1024 * 1024;
 const MIN_CHUNK = 16 * 1024;
-const USAGE = 'bench write|read|image|cat|tree|memory|boot|summary [--files N] [--size 5MB] [--workers N]';
+const USAGE = 'bench write|read|image|cat|tree|memory|boot|diff [--files N] [--size 5MB] [--workers N] [--count N]';
 
 function parseSize(text: string): number | undefined {
   const m = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)?$/i.exec(text.trim());
@@ -294,7 +293,7 @@ async function runWrite(ctx: Ctx, o: Opts): Promise<number> {
   }
   const footer =
     `  ${o.sweep ? `Sweep: ${files} files x ${sizeLabel(size)} per row.` : `Write: ${files} files x ${sizeLabel(size)}.`} Random data, warm-up discarded, temporary files removed.\n` +
-    `  Chrome ${chrome} · ${when}`;
+    `  Chrome ${chrome} Â· ${when}`;
   perf.bench = { name: 'write', at: Date.now(), lines: [header, ...rows, ...footer.split('\n')] };
   ctx.out(`\n${footer}\n`);
   return 0;
@@ -375,7 +374,7 @@ async function runRead(ctx: Ctx, o: Opts): Promise<number> {
     ctx.out(header + '\n' + row + '\n');
     ctx.out(
       `  Files were created first (not timed); one warm-up read was discarded; all output removed afterwards.\n` +
-        `  Chrome ${chrome} · ${when}\n`,
+        `  Chrome ${chrome} Â· ${when}\n`,
     );
     perf.bench = { name: 'read', at: Date.now(), lines: [`read ${files} x ${sizeLabel(size)} chunk ${sizeLabel(chunk)} workers ${workers} Chrome ${chrome} ${when}`, header, row] };
     return 0;
@@ -503,9 +502,9 @@ async function runImage(ctx: Ctx, o: Opts): Promise<number> {
     );
     ctx.out(header + '\n' + line + '\n');
     ctx.out(
-      `  ${(done / sec).toFixed(1)} images/s · ${(outBytes / 1024 ** 2 / sec).toFixed(2)} MB/s written · average output ${formatBytes(outBytes / done)} (${Math.round(outPixels / done / 1000)}k pixels)\n` +
+      `  ${(done / sec).toFixed(1)} images/s Â· ${(outBytes / 1024 ** 2 / sec).toFixed(2)} MB/s written Â· average output ${formatBytes(outBytes / done)} (${Math.round(outPixels / done / 1000)}k pixels)\n` +
         `  Synthetic source images drawn in memory; webp files went to C:\\system\\bench and were removed. Warm-up was not skipped here because the first image includes real decoder setup.\n` +
-        `  Chrome ${chrome} · ${when}\n`,
+        `  Chrome ${chrome} Â· ${when}\n`,
     );
     perf.bench = { name: 'image', at: Date.now(), lines: [`image ${done} x webp q${quality} max ${maxDim} workers ${workers} Chrome ${chrome} ${when}`, header, line] };
     return 0;
@@ -560,7 +559,7 @@ async function runCat(ctx: Ctx): Promise<number> {
   }
   ctx.out('cat path: readFirstLines, the same function cat/type uses (5,000-line print limit, 64 KB -> 4 MB slice growth)\n');
   ctx.out(rows.join('\n') + '\n');
-  ctx.out(`  "Cold" is the first read of a freshly written file; "warm" repeats the same read. Chrome ${chrome} · ${when}\n`);
+  ctx.out(`  "Cold" is the first read of a freshly written file; "warm" repeats the same read. Chrome ${chrome} Â· ${when}\n`);
   perf.bench = { name: 'cat', at: Date.now(), lines: [...rows, `Chrome ${chrome} ${when}`] };
   return 0;
 }
@@ -631,10 +630,10 @@ async function runTree(ctx: Ctx, o: Opts): Promise<number> {
   const when = stampNow();
   ctx.out(`Tree: ${label}\n`);
   ctx.out(`  ${built.lines.length.toLocaleString('en-US')} lines, ${built.files.toLocaleString('en-US')} files, ${built.dirs.toLocaleString('en-US')} folders\n`);
-  ctx.out(`  walk ${ms.toFixed(1)} ms (warm-up discarded) · first screen ${screenMs.toFixed(2)} ms · budget: first screen under 500 ms\n`);
+  ctx.out(`  walk ${ms.toFixed(1)} ms (warm-up discarded) Â· first screen ${screenMs.toFixed(2)} ms Â· budget: first screen under 500 ms\n`);
   ctx.out('  The 5,000-line viewer limit and the terminal writer are not part of this number.\n');
   if (wanted) ctx.out(`  Building the in-memory tree itself took ${buildMs.toFixed(1)} ms (not counted).\n`);
-  ctx.out(`  Chrome ${chrome} · ${when}\n`);
+  ctx.out(`  Chrome ${chrome} Â· ${when}\n`);
   perf.bench = {
     name: 'tree',
     at: Date.now(),
@@ -720,7 +719,7 @@ async function runMemory(ctx: Ctx, o: Opts): Promise<number> {
       );
     }
     ctx.out(`  Idle memory (30 s after the last command) is sampled by the page; type 'memory' then for the official figure.\n`);
-    ctx.out(`  Chrome ${chrome} · ${when}\n`);
+    ctx.out(`  Chrome ${chrome} Â· ${when}\n`);
     perf.bench = {
       name: 'memory',
       at: Date.now(),
@@ -770,7 +769,7 @@ async function runBoot(ctx: Ctx, o: Opts): Promise<number> {
   ctx.out(`  Tree.load (sorted children)      ${treeMs.toFixed(1)} ms\n`);
   ctx.out(`  Total                            ${total.toFixed(1)} ms\n`);
   ctx.out('  This is the index part of boot only: worker start, OPFS journal replay, font load and first paint are not included.\n');
-  ctx.out(`  Chrome ${chrome} · ${when}\n`);
+  ctx.out(`  Chrome ${chrome} Â· ${when}\n`);
   perf.bench = {
     name: 'boot',
     at: Date.now(),
@@ -779,54 +778,72 @@ async function runBoot(ctx: Ctx, o: Opts): Promise<number> {
   return 0;
 }
 
-// ----------------------------------------------------------------------------- summary model
+// ----------------------------------------------------------------------------- diff engine
 
-const SAMPLE_DIFF = [
-  '--- a/notes.txt',
-  '+++ b/notes.txt',
-  '@@ -1,3 +1,4 @@',
-  ' buy milk',
-  '-call the bank',
-  '+call the bank on Monday',
-  '+pick up the parcel',
-  ' walk the dog',
-].join('\n');
-
-async function runSummary(ctx: Ctx, o: Opts): Promise<number> {
-  const chosen = selectedModel(ctx);
-  if (!chosen) throw new CliError('The summary model is off. Turn it on with: model coder-1.5b');
-  const info = await ctx.ui.clientInfo();
-  if (!info.webgpu) throw new CliError('WebGPU is not available, so the summary model cannot run here. The rule-based summary works without it.');
-  if (!(await modelDownloaded(ctx, chosen.setting))) {
-    throw new CliError(
-      `The summary model (${chosen.info.label}, about ${chosen.info.approxMB} MB) is not downloaded yet. Run 'commit' once and answer y to the download prompt, then try bench summary again.`,
-    );
-  }
-  const runs = o.count ?? 3;
-  const times: number[] = [];
-  ctx.out(`Summary model: ${chosen.info.label} on a fixed 7-line diff (${runs} run${runs === 1 ? '' : 's'}; the first run may load the model from cache)\n`);
-  for (let i = 0; i < runs; i++) {
-    if (ctx.signal.aborted) break;
-    const t0 = performance.now();
-    const reply = await generateWithModel(ctx, {
-      system: COMMIT_SYSTEM,
-      user: `<diff>\n${SAMPLE_DIFF}\n</diff>`,
-      maxTokens: 40,
-      temperature: 0.2,
-    });
-    times.push(performance.now() - t0);
-    if (i === 0) ctx.out(`  First reply: ${reply.trim().split('\n')[0] ?? '(empty)'}\n`);
-  }
-  if (!times.length) {
+async function runDiff(ctx: Ctx, o: Opts): Promise<number> {
+  const [{ diffOps }, { annotate }, { coalesce }, { buildSymbolMap }] = await Promise.all([
+    import('../engine/diff'),
+    import('../engine/intraline'),
+    import('../engine/hunks'),
+    import('../engine/symbols'),
+  ]);
+  const runs = Math.max(1, Math.min(50, o.count ?? 20));
+  const suite = (label: string, make: () => () => string): { label: string; times: number[]; note: string } => {
+    make()(); // warm-up
+    const times: number[] = [];
+    let note = '';
+    for (let i = 0; i < runs; i++) {
+      const fn = make();
+      const t0 = performance.now();
+      note = fn();
+      times.push(performance.now() - t0);
+    }
+    return { label, times, note };
+  };
+  const edited = (n: number, count: number): string[] => {
+    const src = Array.from({ length: n }, (_, i) => `const v${i} = compute(${i % 50});`);
+    for (let i = 0; i < count; i++) src[(i * 37) % n] = `const v${(i * 37) % n} = derive(${i});`;
+    return src;
+  };
+  const benchDiff = (a: string[], b: string[]) => (): string => {
+    const d = diffOps(a, b);
+    annotate(d.ops);
+    const hunks = coalesce(d.ops, 3);
+    return `${hunks.length} hunk${hunks.length === 1 ? '' : 's'}${d.approximate ? ' (approximate)' : ''}`;
+  };
+  const cases = [
+    suite('500 lines, 10 edits', () => benchDiff(edited(500, 0), edited(500, 10))),
+    suite('2,000 lines, 50 edits', () => benchDiff(edited(2000, 0), edited(2000, 50))),
+    suite('2,000 lines, rewritten', () => {
+      const a = Array.from({ length: 2000 }, (_, i) => `const old${i} = one(${i});`);
+      const b = Array.from({ length: 2000 }, (_, i) => `let fresh${i} = two(${i});`);
+      return benchDiff(a, b);
+    }),
+    suite('symbol map, 2,000 lines', () => {
+      const src = Array.from({ length: 400 }, (_, i) => `export function fn${i}(a: number, b: string) {\n  const x = a + ${i};\n  return b + x;\n}\n`).join('\n');
+      return (): string => {
+        const map = buildSymbolMap(src, 'typescript');
+        return `${map.symbols.length} symbols`;
+      };
+    }),
+  ];
+  if (ctx.signal.aborted) {
     ctx.out('Cancelled. Nothing was measured.\n');
     return 130;
   }
   const chrome = chromeVersion();
   const when = stampNow();
-  const row = `${times.map((t) => t.toFixed(0)).join(' ms, ')} ms`;
-  ctx.out(`  run times: ${row}\n  mean ${mean(times).toFixed(0)} ms · p50 ${percentile(times, 50).toFixed(0)} ms\n`);
-  ctx.out(`  Chrome ${chrome} · ${when}\n`);
-  perf.bench = { name: 'summary', at: Date.now(), lines: [`summary model ${chosen.setting} runs ${times.map((t) => t.toFixed(0)).join('/')} ms Chrome ${chrome} ${when}`] };
+  ctx.out(`Diff engine in the core worker (${runs} run${runs === 1 ? '' : 's'} each, warm-up discarded)\n`);
+  ctx.out('  case                       median     worst     result\n');
+  for (const c of cases) {
+    const sorted = [...c.times].sort((a, b) => a - b);
+    const med = sorted[Math.floor(sorted.length / 2)]!;
+    ctx.out(`  ${c.label.padEnd(26)} ${med.toFixed(2).padStart(7)} ms ${sorted[sorted.length - 1]!.toFixed(2).padStart(7)} ms   ${c.note}\n`);
+  }
+  const worst = Math.max(...cases.map((c) => Math.max(...c.times)));
+  ctx.out(`\n  Chrome ${chrome} · ${when}\n`);
+  ctx.out('  Budgets (section 4): 500-line diff+intra-line+hunks 10 ms; 2,000 lines with 50 edits 50 ms; symbol map 15 ms.\n');
+  perf.bench = { name: 'diff', at: Date.now(), lines: [`diff engine runs ${runs} worst ${worst.toFixed(2)} ms Chrome ${chrome} ${when}`] };
   return 0;
 }
 
@@ -850,8 +867,8 @@ export default {
         return runMemory(ctx, o);
       case 'boot':
         return runBoot(ctx, o);
-      case 'summary':
-        return runSummary(ctx, o);
+      case 'diff':
+        return runDiff(ctx, o);
       default:
         throw new CliError(`Say what to measure: ${USAGE}`);
     }

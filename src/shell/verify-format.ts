@@ -95,18 +95,48 @@ export interface VerifyRequest {
   deep?: boolean;
 }
 
+/** One run of text in a BIOS frame, coloured by VGA palette index (0-15). */
+export interface BiosRun {
+  t: string;
+  fg: number;
+  bg: number;
+  bold?: boolean;
+}
+
+export interface BiosLine {
+  runs: BiosRun[];
+}
+
+/** Full-screen BIOS frame: 80x25 cells grouped into runs, rendered by the page overlay. */
+export interface BiosFrame {
+  cols: number;
+  rows: number;
+  /** Palette index for the letterbox background outside the grid. */
+  bg: number;
+  lines: BiosLine[];
+}
+
+/** A command the BIOS can enable or disable (name, aliases, group, one-line summary). */
+export interface BiosCommandInfo {
+  name: string;
+  aliases: string[];
+  group: string;
+  summary: string;
+}
+
 /**
- * Page-side host the verify worker calls for terminal I/O and settings while it
- * runs the BIOS screens. Everything is forwarded through Comlink.
+ * Page-side host the verify worker calls for the full-screen BIOS and settings.
+ * Everything is forwarded through Comlink.
  */
 export interface VerifyHost {
-  write(text: string): void | Promise<void>;
+  biosRender(frame: BiosFrame | null): void | Promise<void>;
   enterScreen(kind: ScreenKind): Promise<KeyStream>;
   applySetting(key: string, value: unknown): void | Promise<void>;
   saveSetting(key: string, value: unknown): Promise<void>;
   clientInfo(): Promise<ClientInfo>;
   requestPersistence(): Promise<boolean>;
-  size(): Promise<{ cols: number; rows: number }>;
+  /** Delete all filesystem data and start a new slate; the page reloads afterwards. */
+  wipeAll(): Promise<void>;
 }
 
 export type BiosMode = 'full' | 'quick' | 'setup';
@@ -118,6 +148,7 @@ export interface BiosRequest {
   version: string;
   buildHash: string;
   buildDate: string;
+  commands: BiosCommandInfo[];
 }
 
 export interface BiosResult {
@@ -130,6 +161,8 @@ export interface BiosResult {
   saveLog?: boolean;
   runAfter?: string;
   saved?: boolean;
+  /** True when the user wiped all data from the BIOS (the page reloads). */
+  wiped?: boolean;
 }
 
 /** The API the independent verify worker exposes over Comlink. */

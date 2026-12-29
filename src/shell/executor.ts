@@ -8,10 +8,49 @@ import type { Ctx } from './context';
 
 export type ExecBase = Omit<Ctx, 'name' | 'args' | 'rawTokens' | 'rawLine'>;
 
+/** User aliases from BIOS (`aliases` setting), expanded at the command position only. */
+export function expandAlias(line: string, aliases: Record<string, unknown>): string {
+  let out = line;
+  const seen = new Set<string>();
+  for (let depth = 0; depth < 8; depth++) {
+    const m = /^(\s*)([A-Za-z][A-Za-z0-9_-]*)(?=\s|$)/.exec(out);
+    if (!m) break;
+    const name = m[2]!.toLowerCase();
+    if (lookup.has(name)) break; // aliases never shadow real commands or their aliases
+    const target = aliases[name];
+    if (typeof target !== 'string' || !target.trim()) break;
+    if (seen.has(name)) break; // recursive alias: stop and let the normal lookup report it
+    seen.add(name);
+    out = `${m[1] ?? ''}${target.trim()}${out.slice(m[0].length)}`;
+  }
+  return out;
+}
+
+function readAliasMap(base: ExecBase): Record<string, unknown> {
+  try {
+    const v = base.vfs.getSetting<unknown>('aliases', {});
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function isDisabled(base: ExecBase, canonical: string): boolean {
+  if (canonical === 'bios') return false; // the BIOS can always be reopened
+  try {
+    const list = base.vfs.getSetting<unknown>('commands.disabled', []);
+    return Array.isArray(list) && list.some((x) => typeof x === 'string' && x.toLowerCase() === canonical);
+  } catch {
+    return false;
+  }
+}
+
 /** Execute one command line. Never throws for user errors; returns an exit code. */
 export async function execute(line: string, base: ExecBase): Promise<number> {
   try {
-    const [head, ...tail] = tokenize(line);
+    // Aliases defined in BIOS replace the command word (arguments are kept).
+    const expanded = expandAlias(line, readAliasMap(base));
+    const [head, ...tail] = tokenize(expanded);
     if (!head) return 0;
     const typed = head.value.toLowerCase();
     const name = typed === '?' ? 'help' : typed;
@@ -24,6 +63,10 @@ export async function execute(line: string, base: ExecBase): Promise<number> {
         base.err("Type 'help' for the list.");
       }
       return 127;
+    }
+    if (isDisabled(base, meta.name)) {
+      base.err(`'${meta.name}' is disabled in BIOS. Open bios and enable it on the Commands tab.`);
+      return 1;
     }
     if (tail.some((t) => !t.quoted && (t.value === '--help' || t.value === '/?'))) {
       base.out(helpFor(meta));
@@ -42,7 +85,7 @@ export async function execute(line: string, base: ExecBase): Promise<number> {
       const translated = translateSwitches(meta.name, tail, (p) => !!base.vfs.tree.lookup(resolve(base.cwd, p)));
       args = parseArgs(translated, meta.flags ?? {});
     }
-    const ctx: Ctx = { ...base, name, args, rawTokens: tail.map((t) => t.value), rawLine: rawTail(line) };
+    const ctx: Ctx = { ...base, name, args, rawTokens: tail.map((t) => t.value), rawLine: rawTail(expanded) };
     return await mod.default.run(ctx);
   } catch (e) {
     if ((e instanceof DOMException && e.name === 'AbortError') || (e as Error)?.name === 'AbortError') {

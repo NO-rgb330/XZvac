@@ -7,14 +7,8 @@ const walk = (dir) =>
 
 const files = walk('dist')
   .map((f) => './' + relative('dist', f).replaceAll('\\', '/'))
-  .filter(
-    (f) =>
-      // sw.js caches itself too, so the verify worker can read the precache list offline.
-      !f.endsWith('.map') &&
-      !f.includes('ffmpeg') &&
-      !/\/llm-[^/]*\.js$/.test(f) &&
-      !/\/llm-[^/]*\.wasm$/.test(f),
-  )
+  // sw.js caches itself too, so the verify worker can read the precache list offline.
+  .filter((f) => !f.endsWith('.map'))
   .sort();
 
 const swPath = 'dist/sw.js';

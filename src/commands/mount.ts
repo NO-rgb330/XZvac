@@ -22,7 +22,7 @@ export default {
       ['Persistent', persisted ? 'yes - Chrome will keep data except if you clear site data' : 'no - Chrome may evict data under storage pressure'],
       ['Service worker', sw],
       ['Workers', pools ? `${pools.ioWorkers} I/O; image workers: ${pools.imageWorkers}` : 'not reported'],
-      ['Summary model', String(await ctx.vfs.getSetting<string>('summary.model', 'coder-1.5b'))],
+      ['Prompt engine', 'rule-based, offline (no model, no network)'],
     ];
     let out = '';
     for (const [k, v] of rows) out += `  ${k.padEnd(16)} ${v}\n`;

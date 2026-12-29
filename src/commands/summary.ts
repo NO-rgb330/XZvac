@@ -2,9 +2,9 @@ import type { Ctx } from '../shell/context';
 import { CliError, XzError } from '../shell/errors';
 import { colText, sanitize } from '../shell/format';
 import { resolve } from '../shell/paths';
-import { formatCounts, possibleIssues } from '../lib/diff';
-import { computeSummary, diffPrompt, type ChangeRow, type SummaryData } from './summary-lib';
-import { SUMMARY_SYSTEM, generateWithModel, modelDownloaded, selectedModel } from './llm-client';
+import { formatCounts } from '../lib/diff';
+import type { FileFacts, FileReport } from '../engine/types';
+import type { TabSummaryResult } from '../shell/protocol';
 
 function relDisplay(path: string): string {
   return path.replace(/^\/home\/user\/?/, '').replaceAll('/', '\\') || '(home)';
@@ -19,140 +19,144 @@ function colorDiffLine(line: string): string {
   return clean;
 }
 
-function linesCell(row: ChangeRow): string {
-  const st = row.stat;
-  if (!st) return '(not counted)';
-  if (row.binary || row.tooLarge) return `(${row.binary ? 'binary' : 'large file'})`;
-  const counts = formatCounts(st);
-  if (row.change.kind === 'added') return `1-${Math.max(1, st.added)} (${counts})`;
-  if (row.change.kind === 'deleted') return `1-${Math.max(1, st.removed)} (${counts})`;
-  return `${st.ranges || '-'} (${counts})`;
+function pad(s: string, n: number): string {
+  return s.length >= n ? s.slice(0, n - 1) + '~' : s.padEnd(n);
 }
 
-function table(data: SummaryData): string {
+function tableText(reports: FileReport[]): string {
   const lines: string[] = [];
-  lines.push(`  ${colText('FILE', 24)} ${colText('CHANGE', 10)} ${colText('LINES', 24)} WHAT`);
-  for (const r of data.rows.slice(0, 200)) {
-    const kind = r.change.kind === 'renamed' ? 'renamed' : r.change.kind;
-    lines.push(`  ${colText(sanitize(relDisplay(r.change.path)), 24)} ${colText(kind, 10)} ${colText(linesCell(r), 24)} ${sanitize(r.what)}`);
+  lines.push(`  ${pad('FILE', 26)} ${pad('CHANGE', 10)} ${pad('LINES', 21)} WHAT`);
+  for (const r of reports.slice(0, 200)) {
+    const linesCell = r.binary
+      ? '(binary)'
+      : r.tooLarge
+        ? '(large file)'
+        : r.hunks.length
+          ? `${r.hunks.map((h) => `${h.newStart}${h.newCount > 1 ? `-${h.newStart + h.newCount - 1}` : ''}`).join(', ')} (${formatCounts(r)})`
+          : r.invisible.length
+            ? `(${r.invisible[0]})`
+            : '(no change)';
+    const what = r.symbolChanges.length
+      ? r.symbolChanges.slice(0, 2).map((c) => (c.kind === 'added' ? `+${c.name}` : c.kind === 'removed' ? `-${c.name}` : c.kind === 'renamed' ? `${c.from ?? '?'}->${c.name}` : c.kind === 'signature' ? `${c.name} signature` : c.name)).join(', ') + (r.symbolChanges.length > 2 ? ` +${r.symbolChanges.length - 2}` : '')
+      : r.binary
+        ? 'binary'
+        : r.tooLarge
+          ? 'too large'
+          : r.invisible.length && !r.hunks.length
+            ? r.invisible[0]!
+            : r.kind === 'added'
+              ? 'new file'
+              : r.kind === 'deleted'
+                ? 'removed'
+                : r.kind === 'renamed'
+                  ? 'renamed'
+                  : 'changed';
+    lines.push(`  ${pad(sanitize(relDisplay(r.path)), 26)} ${pad(r.kind, 10)} ${pad(linesCell, 24)} ${sanitize(what)}`);
   }
-  if (data.rows.length > 200) lines.push(`  ...and ${data.rows.length - 200} more files.`);
+  if (reports.length > 200) lines.push(`  ...and ${reports.length - 200} more files.`);
   return lines.join('\n') + '\n';
 }
 
-function header(data: SummaryData): string {
-  const n = data.rows.length;
-  return `\n${n} file${n === 1 ? '' : 's'} changed, ${formatCounts({ added: data.added, removed: data.removed })}\n`;
-}
-
-async function singleFile(ctx: Ctx, input: string, data: SummaryData): Promise<number> {
-  const path = resolve(ctx.cwd, input);
-  const node = ctx.vfs.tree.lookup(path);
-  let row = data.rows.find((r) => r.change.path === path);
-  if (!row && node && node.type === 'file') {
-    // Unchanged file.
-    ctx.out(`No changes to ${relDisplay(path)} since the last checkpoint.\n`);
-    return 0;
-  }
-  if (!row) {
-    // Might be a deleted file named from history: try matching by suffix.
-    const matches = data.rows.filter((r) => r.display.endsWith('/' + input.replaceAll('\\', '/')));
-    if (matches.length === 1) row = matches[0];
-  }
-  if (!row) {
-    if (!node) throw new XzError('notFound', input);
-    throw new CliError(`No changes to '${input}' since the last checkpoint.`);
-  }
-  const n = 1;
-  ctx.out(`\n${n} file changed, ${formatCounts(row.stat ?? { added: 0, removed: 0 })}\n\n`);
-  ctx.out(`  ${colText('FILE', 24)} ${colText('CHANGE', 10)} ${colText('LINES', 24)} WHAT\n`);
-  ctx.out(`  ${colText(sanitize(relDisplay(row.change.path)), 24)} ${colText(row.change.kind, 10)} ${colText(linesCell(row), 24)} ${sanitize(row.what)}\n\n`);
-  if (row.diff) {
-    for (const line of row.diff.replace(/\n$/, '').split('\n')) ctx.out(colorDiffLine(line) + '\n');
-  } else if (row.binary) {
-    ctx.out('  (binary or unreadable contents; no line diff)\n');
-  } else if (row.tooLarge) {
-    ctx.out('  (file is too large for a line diff; counts are not available)\n');
+function issuesText(reports: FileReport[], issues?: string[]): string {
+  const lines: string[] = [];
+  const all = reports.flatMap((r) => r.issues);
+  if (all.length) {
+    for (const i of all.slice(0, 20)) lines.push(`  ${sanitize(relDisplay(i.path) || '(workspace)')}${i.line ? `:${i.line}` : ''}  ${i.rule}  ${sanitize(i.message)}`);
+    if (all.length > 20) lines.push(`  ...and ${all.length - 20} more.`);
+  } else if (issues?.length) {
+    for (const i of issues.slice(0, 20)) lines.push(`  ${sanitize(i)}`);
   } else {
-    ctx.out('  (contents unavailable; no line diff)\n');
+    lines.push('  none found by the rule checks (TODO/FIXME markers, debug leftovers, secrets, bracket balance, duplicates, no tests)');
   }
-  return 0;
-}
-
-async function modelNotes(ctx: Ctx, data: SummaryData): Promise<{ line: string; body: string } | undefined> {
-  const chosen = selectedModel(ctx);
-  if (!chosen) return undefined;
-  if (!(await modelDownloaded(ctx, chosen.setting))) return undefined;
-  const info = await ctx.ui.clientInfo();
-  if (!info.webgpu) return undefined;
-  try {
-    const reply = await generateWithModel(ctx, {
-      system: SUMMARY_SYSTEM,
-      user: `<diff>\n${diffPrompt(data.rows)}\n</diff>\nChanged files: ${data.rows.length}; added lines: ${data.added}; removed lines: ${data.removed}.`,
-      maxTokens: 120,
-      temperature: 0.2,
-    });
-    const text = reply
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .slice(0, 6)
-      .join('\n  ');
-    if (!text) return undefined;
-    return { line: `Walkthrough (written by the local model ${chosen.info.label}; may be wrong; counts above are exact)`, body: `  ${text}\n` };
-  } catch (e) {
-    if ((e as Error)?.name === 'AbortError') throw e;
-    return { line: 'Walkthrough (the local model failed, so this is the rule-based version; may be wrong)', body: data.walkthrough.map((w) => `  ${sanitize(w)}`).join('\n') + '\n' };
-  }
+  return lines.join('\n') + '\n';
 }
 
 export default {
   async run(ctx: Ctx): Promise<number> {
-    const data = await computeSummary(ctx);
-    const target = ctx.rawTokens.join(' ').trim();
-    if (target) return singleFile(ctx, target, data);
+    const core = await import('../shell/prompt-core');
+    const words = ctx.rawTokens.filter((t) => t.length > 0);
+    const target = words.join(' ').trim();
 
-    ctx.out(header(data));
-    if (!data.hasSnapshot) {
-      ctx.out('No checkpoint yet, so every file counts as new. Run commit to save the first one.\n\n');
+    // summary <a> <b>: compare two checkpoints.
+    if (words.length === 2 && /^[0-9a-f]{4,}$/i.test(words[0]!) && /^[0-9a-f]{4,}$/i.test(words[1]!)) {
+      const cmp = await core.compareSnapshots(ctx.vfs, words[0]!, words[1]!);
+      if (!cmp.ok || !cmp.from || !cmp.to) throw new CliError(cmp.errors.join(' ') || 'Could not compare those checkpoints.');
+      ctx.out(`Checkpoint ${cmp.from.id.slice(0, 7)} "${sanitize(cmp.from.message)}" -> ${cmp.to.id.slice(0, 7)} "${sanitize(cmp.to.message)}"\n`);
+      if (!cmp.reports.length) {
+        ctx.out('Both checkpoints have the same files and contents.\n');
+        return 0;
+      }
+      ctx.out(`\n${cmp.reports.length} file${cmp.reports.length === 1 ? '' : 's'} changed, +${cmp.added} -${cmp.removed}\n\n`);
+      ctx.out(tableText(cmp.reports));
+      ctx.out('\nPossible issues\n');
+      ctx.out(issuesText(cmp.reports));
+      const facts = cmp.reports.map((r) => r.facts).filter((f): f is FileFacts => !!f);
+      if (facts.length) {
+        const { classifyFiles } = await import('../engine/classify');
+        const cls = classifyFiles(facts);
+        ctx.out(`\nSuggested commit (rules, ${cls.info.confidence} confidence)\n  ${sanitize(cls.subject)}\n`);
+      }
+      return 0;
     }
-    if (!data.rows.length) {
+
+    // summary <file>: one file against the last checkpoint, with its diff.
+    if (target) {
+      const abs = resolve(ctx.cwd, target);
+      const node = ctx.vfs.tree.lookup(abs);
+      if (!node) throw new XzError('notFound', target);
+      if (node.type !== 'file') throw new CliError(`'${target}' is a folder. Use 'summary' for the whole workspace.`);
+      if (!abs.startsWith('/home/user/')) throw new CliError('Only files under C:\\home\\user can be summarised.');
+      const data = await core.promptData(ctx.vfs, { path: abs, target: 'saved', contextLines: 3 });
+      const r = data.files[0];
+      if (!r) throw new CliError(`No changes to '${target}' since the last checkpoint.`);
+      ctx.out(`\n${r.path} (${r.language}), ${formatCounts(r)} in ${r.hunks.length} hunk${r.hunks.length === 1 ? '' : 's'}, ${r.newLines} line${r.newLines === 1 ? '' : 's'}\n`);
+      if (!data.hasCheckpoint) ctx.out('No checkpoint yet, so the whole file counts as new.\n');
+      if (r.binary) ctx.out('  (binary file; no line diff)\n');
+      else if (r.tooLarge) ctx.out('  (file is too large for a line diff)\n');
+      if (r.invisible.length) ctx.out(`  Invisible change: ${r.invisible.join('; ')}\n`);
+      if (r.hunks.length) {
+        ctx.out('\n');
+        const { toUnified } = await import('../engine/hunks');
+        const unified = toUnified(r.path, r.hunks, r.ends, r.kind === 'renamed' ? 'modified' : r.kind);
+        for (const line of unified.replace(/\n$/, '').split('\n')) ctx.out(colorDiffLine(line) + '\n');
+      } else if (!r.invisible.length && !r.binary && !r.tooLarge) {
+        ctx.out('  No changes to this file since the last checkpoint.\n');
+      }
+      if (r.symbolChanges.length) {
+        ctx.out('\nSymbols\n');
+        for (const c of r.symbolChanges.slice(0, 10)) ctx.out(`  ${sanitize(c.detail)}\n`);
+      }
+      if (r.issues.length) {
+        ctx.out('\nPossible issues\n');
+        for (const i of r.issues.slice(0, 10)) ctx.out(`  ${sanitize(i.path)}:${i.line}  ${i.rule}  ${sanitize(i.message)}\n`);
+      }
+      return 0;
+    }
+
+    // summary: whole workspace against the last checkpoint.
+    const summary: TabSummaryResult = await core.tabSummary(ctx.vfs);
+    const data = await core.promptData(ctx.vfs, { path: '' });
+    const reports = data.files;
+    if (!reports.length) {
+      if (!data.hasCheckpoint) ctx.out('No checkpoint yet, so every file counts as new. Run commit to save the first one.\n');
       ctx.out('Nothing changed since the last checkpoint. Working tree matches it.\n');
       return 0;
     }
-    ctx.out(table(data));
-
-    const model = await modelNotes(ctx, data);
-    if (model) {
-      ctx.out(`\n${model.line}\n${model.body}`);
-    } else {
-      const chosen = selectedModel(ctx);
-      const reason = !chosen
-        ? 'the summary model is off'
-        : !(await modelDownloaded(ctx, chosen.setting))
-          ? 'the summary model is not downloaded (commit offers to download it)'
-          : 'WebGPU is not available';
-      ctx.out(`\nWalkthrough (rule-based suggestion; ${reason}; may be wrong)\n`);
-      ctx.out(data.walkthrough.map((w) => `  ${sanitize(w)}`).join('\n') + '\n');
-    }
-    const issues = possibleIssues(
-      data.rows.map((r) => ({
-        path: r.change.path,
-        kind: r.change.kind,
-        ...(r.change.from !== undefined ? { from: r.change.from } : {}),
-        ...(r.diff !== undefined ? { diff: r.diff } : {}),
-        binary: r.binary,
-        tooLarge: r.tooLarge,
-      })),
-    );
+    const added = reports.reduce((n, r) => n + r.added, 0);
+    const removed = reports.reduce((n, r) => n + r.removed, 0);
+    ctx.out(`\n${reports.length} file${reports.length === 1 ? '' : 's'} changed, +${added} -${removed}\n\n`);
+    if (!data.hasCheckpoint) ctx.out('No checkpoint yet, so every file counts as new.\n\n');
+    ctx.out(tableText(reports));
     ctx.out('\nPossible issues\n');
-    if (issues.length) {
-      ctx.out('  (rule-based suggestions; may be wrong)\n');
-      for (const issue of issues) ctx.out(`  ${sanitize(issue)}\n`);
-    } else {
-      ctx.out('  none found by the simple rule check (TODO/FIXME markers, debug statements, deletions, binary or oversized files)\n');
+    ctx.out(issuesText(reports, summary.issues));
+    const facts = reports.map((r) => r.facts).filter((f): f is FileFacts => !!f);
+    if (facts.length) {
+      const { classifyFiles } = await import('../engine/classify');
+      const cls = classifyFiles(facts);
+      ctx.out(`\nSuggested commit (rules, ${cls.info.confidence} confidence)\n  ${sanitize(cls.subject)}\n`);
+      if (cls.info.reasons.length) ctx.out(`  reasons: ${sanitize(cls.info.reasons.join('; '))}\n`);
+      if (cls.breaking) ctx.out('  note: an exported symbol was removed; consider a breaking-change note.\n');
     }
-    ctx.out(`\nSuggested commit\n  ${sanitize(data.draftMessage)}\n`);
     return 0;
   },
 };

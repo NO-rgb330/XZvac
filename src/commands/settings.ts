@@ -16,7 +16,11 @@ const SPECS: Spec[] = [
   { key: 'prompt', values: ['cmd', 'unix'], fallback: 'cmd', apply: true },
   { key: 'splash', values: ['on', 'off'], fallback: 'on' },
   { key: 'sound', values: ['on', 'off'], fallback: 'off' },
-  { key: 'summary.model', values: ['coder-1.5b', 'small', 'off'], fallback: 'coder-1.5b' },
+  { key: 'verify.auto', values: ['on', 'off'], fallback: 'on' },
+  { key: 'prompt.preset', values: ['review', 'commit', 'pr', 'refactor', 'tests', 'dataflow', 'explain', 'security', 'perf', 'changelog', 'custom'], fallback: 'review' },
+  { key: 'prompt.tokens', values: ['4k', '8k', '32k', '128k', 'unlimited'], fallback: '8k' },
+  { key: 'prompt.context', values: ['1', '3', '5', '10', 'full'], fallback: '3' },
+  { key: 'prompt.view', values: ['split', 'diff', 'prompt'], fallback: 'split' },
   { key: 'optimize.auto', values: ['off', 'ask', 'on'], fallback: 'ask' },
 ];
 

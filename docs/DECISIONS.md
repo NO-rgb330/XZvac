@@ -1,31 +1,32 @@
-# XZvac decisions and spec notes
+﻿# XZvac decisions and spec notes
 
 This file records where the implementation had to choose, where it differs from the
 build prompt, and what is not covered. Section numbers refer to
-`XZvac_Build_Prompt (1).md` (v3); sections 26–27 win over earlier sections.
+`XZvac_Build_Prompt (1).md` (v3); sections 26â€“27 win over earlier sections.
 
 ## Build, dependencies and budgets
 
-- **Runtime dependencies** are exactly those the spec names: `@xterm/xterm` 6.0.0,
-  `@xterm/addon-webgl` 0.19.0, `@xterm/addon-fit` 0.11.0, `comlink` 4.4.2 and
-  `@mlc-ai/web-llm` 0.2.89. Web LLM is only reached through a dynamic `import()` in a
-  dedicated worker (`src/workers/llm.worker.ts`), so it is a separate lazy chunk and is not in
-  the precache list.
+- **Runtime dependencies** are now `@xterm/xterm` 6.0.0, `@xterm/addon-webgl` 0.19.0,
+  `@xterm/addon-fit` 0.11.0 and `comlink` 4.4.2. `@mlc-ai/web-llm` and the local summary model
+  worker were removed with the Summariser v2 upgrade (see that section); the CSP is
+  `connect-src 'self'` and no request leaves the page for summaries or prompts.
 - **Dev dependencies:** TypeScript 5.9.3, Vite 8.4.6, Vitest 5.1.2, `@playwright/test` 1.66.1
   and `@types/node` 26.6.12. `@types/node` is only for Node-side test/config typing (Playwright
   config, e2e helpers using `Buffer`/`node:fs`); `src/` does not use Node APIs.
-- **Size budget (§4.5):** `scripts/size-budget.mjs` enforces 130 KB gzip for the main entry,
+- **Size budget (Â§4.5):** `scripts/size-budget.mjs` enforces 130 KB gzip for the main entry,
   40 KB for `core.worker`, 15 KB per lazy `cmd-*` chunk, 8 KB for `index.html` and 30 KB for the
-  font file. Current build: main 126.0 KB, core worker 38.2 KB, largest lazy command chunk
-  10.2 KB (`cmd-media-tab`), `index.html` 5.5 KB, font 22.1 KB — all pass, and `npm run size`
+  font file. Current build: main 126.5 KB, core worker 39.1 KB, largest lazy command chunk
+  10.2 KB (`cmd-media-tab`), `index.html` 5.5 KB, font 22.1 KB â€” all pass, and `npm run size`
   exits 1 if any fails. An extra guard added with the verify worker caps `verify.worker-*.js` at
-  20 KB gzip (currently 16.1 KB); it is not one of the §4.5 limits. To fit the core worker under
-  40 KB, commands other than the beginner built-ins are loaded with dynamic `import()`
-  (`load: () => import(...)` in `src/shell/registry.ts`), which also satisfies the "beginner
-  commands in the core worker" rule. The tab UI (`cmd-workspace`, 4.0 KB gzip), the verify client
-  (`cmd-verify-client`, 1.6 KB), the recovery box (`cmd-recovery`, 1.9 KB) and the tab helpers
-  (`cmd-tabs-core`, 3.1 KB) are lazy chunks as well, each within the 15 KB per-chunk limit. The
-  CI workflow runs `npm run size` after the build.
+  20 KB gzip (currently 18.4 KB with the full-screen BIOS); it is not one of the Â§4.5 limits. To
+  fit the core worker under 40 KB, commands other than the beginner built-ins are loaded with
+  dynamic `import()` (`load: () => import(...)` in `src/shell/registry.ts`), which also satisfies
+  the "beginner commands in the core worker" rule. Lazy chunks: `cmd-workspace` 4.5 KB gzip,
+  `cmd-prompt-drawer` 9.8 KB (+1.9 KB CSS), `cmd-prompt-core` 10.0 KB plus shared engine chunks
+  (`cmd-report` 5.2, `cmd-symbols` 5.5, `cmd-classify` 2.2, `cmd-hunks`, `cmd-diff`, ... each
+  under 15 KB), `cmd-media-tab` 10.2 KB, `cmd-tabs-core` 2.0 KB, `cmd-verify-client` 1.6 KB,
+  `cmd-recovery` 1.9 KB and `cmd-bios-screen` 1.0 KB; every one is within the 15 KB per-chunk
+  limit. The CI workflow runs `npm run size` after the build.
 - **Font:** the supplied IBM VGA face is shipped as WOFF (`public/fonts/IBM_VGA_8x16.woff`), not
   TTF/OTF; the 30 KB budget line is applied to that file. CSS uses `font-family: 'XZ VGA'` with
   `format("woff")`, and `loadVgaFont()` fetches `./fonts/IBM_VGA_8x16.woff` before the terminal
@@ -66,14 +67,14 @@ build prompt, and what is not covered. Section numbers refer to
   `openTab(kind)` (see the UI section below), `applySetting`, `runEval`, `notify`,
   `measureMemory`, `getDraft`/`saveDraft`/`clearDraft` (localStorage keys `xzvac:nano:<name>`),
   `setUnsaved`, `shareLink`, `applyUpdate`, `reload`.
-- **`which` command:** listed in §14.3. It reports `built in (core worker)` or
+- **`which` command:** listed in Â§14.3. It reports `built in (core worker)` or
   `lazy chunk (cmd-*.js)` using a `builtin` marker on loaders created by `statik()`; aliases
   come from the registry. `ver` is an alias of `version`; `log --commits` was added to the
   `log` flag spec so it is not rejected by flag parsing.
 - **Raw command text:** `rawTokens` deliberately holds unquoted words (so `echo "hi there"`
   prints `hi there`). For commands that need the exact typed source, `Ctx.rawLine` carries the
   original text after the command word (quotes and spacing kept). `eval`, `trace <command>` and
-  `download` use raw text appropriately; `eval` needed this so `fetch("https://…")` keeps its
+  `download` use raw text appropriately; `eval` needed this so `fetch("https://â€¦")` keeps its
   quotes.
 - **`eval` worker path:** shipped as `public/eval-worker.js` (not `eval.worker.js` in a `src/`
   worker bundle) because it must be a plain script that the service worker can serve with its
@@ -187,9 +188,9 @@ Consolas option and the non-tabbed layout are gone.
   `VGA_FAMILY` is no longer a fallback stack, and a `body .xterm, body .xterm *` rule overrides
   xterm's own `font-family: monospace` so even its hidden helper nodes use IBM VGA. A glyph
   check against the WOFF confirmed every non-ASCII character the app uses has a real glyph there:
-  box drawing `─ │ ┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼`, arrows `► ◄ ← → ↑ ↓`, `· — … × •`, the CP437 Latin-1
-  glyphs `° º ª`, full block `█`, shades `░ ▒ ▓`, and double-line box characters
-  `╔ ╗ ╚ ╝ ═ ║`. `bench image` no longer draws text on its synthetic sources. The `font.family`
+  box drawing `â”€ â”‚ â”Œ â” â”” â”˜ â”œ â”¤ â”¬ â”´ â”¼`, arrows `â–º â—„ â† â†’ â†‘ â†“`, `Â· â€” â€¦ Ã— â€¢`, the CP437 Latin-1
+  glyphs `Â° Âº Âª`, full block `â–ˆ`, shades `â–‘ â–’ â–“`, and double-line box characters
+  `â•” â•— â•š â• â• â•‘`. `bench image` no longer draws text on its synthetic sources. The `font.family`
   setting, `font consolas`, the BIOS "Font Family" item and the overlay's Consolas toggle are
   removed; `font <size|+n|-n>` only changes text size. `font vga` reports that the font is fixed;
   `font consolas` explains there is no other font.
@@ -197,7 +198,7 @@ Consolas option and the non-tabbed layout are gone.
   reference screenshot (`skull11.txt`), transcribed glyph by glyph and checked against the
   project's IBM VGA WOFF by template matching. The screenshot's block cursor hid one cell in
   row 6; it is rendered as `$` so the shading run stays intact. The art includes the CP437
-  glyphs `ª º ° •`. `vite.config.ts` now inlines the art as plain monochrome text (the old
+  glyphs `Âª Âº Â° â€¢`. `vite.config.ts` now inlines the art as plain monochrome text (the old
   coloured spans and compact fallback are gone); `src/boot/splash.ts` paints the art and two
   glitch copies.
 - **Splash animation (finite, capped at 5 s):** CSS keyframes driven by a `.go` class added in
@@ -209,7 +210,7 @@ Consolas option and the non-tabbed layout are gone.
   and a scanline overlay. Nothing uses `infinite`; the `.leaving` state also sets
   `animation: none` on every splash layer so no animation can outlive the intro.
 - **Logo - ANSI Shadow wordmark:** `#splash-word` holds "XZvac" as block art in FIGlet's ANSI
-  Shadow style (41 columns x 6 rows, built from `█` plus `╔ ═ ╗ ║ ╚ ╝`, embedded statically in
+  Shadow style (41 columns x 6 rows, built from `â–ˆ` plus `â•” â• â•— â•‘ â•š â•`, embedded statically in
   `index.html`). It sits completely underneath the skull (stage top 16.55em, height 3.36em,
   centred with `translateX(-50%)`), so it is never blocked or covered. It uses the same
   `#c9c9c9` colour as the skull and two hard same-colour text-shadows (0.07em right and down)
@@ -304,8 +305,8 @@ Consolas option and the non-tabbed layout are gone.
 - **Recovery box (`src/ui/recovery.ts`, lazy `cmd-recovery`, 1.9 KB gzip + inline CSS):** a
   centred, VGA-only, flat 1px-bordered dialog over a dim overlay (z-index 95, injected styles so
   `index.html` stays at 5.5 KB). It accepts exactly one command, `launch help` (trimmed,
-  whitespace-collapsed, case-insensitive). Anything else — including `help`, `launch newtab ...`
-  or any normal command — is refused with "not accepted here" and never reaches the terminal;
+  whitespace-collapsed, case-insensitive). Anything else â€” including `help`, `launch newtab ...`
+  or any normal command â€” is refused with "not accepted here" and never reaches the terminal;
   every keystroke is trapped in the box (capture-phase window guard plus focusin redirection and
   a keydown stop on the box) so xterm, the splash buffer and window shortcuts never see it.
   `launch help` calls the verify worker for a fresh self-check and shows a summary (failures and
@@ -324,6 +325,174 @@ Consolas option and the non-tabbed layout are gone.
   "'launch help' is not a command prompt command. It is only accepted in the recovery box when
   XZvac reports an error." Other unknown tabs keep the old messages. It opens no tab, prints no
   help and is unit-tested as well as e2e-tested.
+
+## Summariser v2 (deterministic diff engine, no model)
+
+Implements `XZvac_Summariser_Upgrade.md`. Everything is TypeScript under the Vite build, 100% AI-free:
+no local model, no inference, no network, no new dependencies.
+
+- **Model removed:** deleted `src/workers/llm.worker.ts`, `src/commands/llm-client.ts` and
+  `src/commands/advanced/model.ts`; removed the `model` command, the `summary.model` setting, the
+  `@mlc-ai/web-llm` dependency (package.json + lockfile), the model branches of `summary`/`commit`
+  and the `bench summary` benchmark, and the Vite `llm-*` chunk rules / precache filters. The CSP
+  is now `connect-src 'self'` with `script-src 'self'` (no `wasm-unsafe-eval`, no Hugging Face
+  hosts). `mount` reports the prompt engine instead of a model setting. Once, on idle, the core
+  worker looks for Cache Storage keys matching `webllm|mlc|transformers|huggingface`, sets
+  `model.cleanupAsked` and asks `An old summary model is still stored in this browser's cache...
+  Delete? (y/N)`; deleting removes those caches. `grep` of `dist/` finds no `huggingface`,
+  `webllm` or `@mlc-ai`.
+- **Engine (`src/engine/`, pure, no DOM):**
+  - `normalize.ts` (`readText` keeps EOL/BOM/final-newline facts; `invisibleChanges`),
+    `myers.ts` (linear-space middle-snake Myers marking changed lines only, `approximate` flag
+    when it gives up), `patience.ts` (unique-line anchors, longest increasing order), `diff.ts`
+    (`diffOps` on interned line IDs), `hunks.ts` (`coalesce` merges touching ranges; `toUnified`
+    emits git-compatible `@@` headers, `\ No newline at end of file` and same-text terminator
+    changes as `-`/`+`; `markTerminator` marks a final-newline-only change; `unifiedFromHunks`),
+    `intraline.ts` (best pairing within 8 forward lines, pairs never cross, multiset Dice
+    similarity, token spans), `moved.ts` (moved blocks of 3+ lines), `secrets.ts`
+    (private keys, GitHub tokens, AWS keys, sk- keys, JWTs, password/secret assignments;
+    `redact` keeps line counts), `highlight.ts` (lexes the raw line, then escapes piece by piece;
+    the only function that produces HTML from user text), `mask.ts` (state machine that blanks
+    strings, single/double/triple quotes, template literals with `${}` nesting, regex literals
+    after operator/keyword positions, `//`, `#` (Python/shell/YAML/TOML/Ruby), `/* */` and
+    `<!-- -->` while keeping length and newlines; reports unterminated strings/comments),
+    `symbols.ts` (language detection; heuristic symbol tables for JS/TS, Python, Rust, Go, C/C++,
+    CSS, HTML, Markdown heading paths, JSON key paths; chain, signature, exported, refs =
+    whole-file text matches; `compareSymbols` for added/removed/renamed (> 0.8 body similarity)/
+    signature/body changes; `dependencyChange` for package.json; `formattingOnly`, `commentsOnly`,
+    `importsOnly`; `findImpacted` with a 20-per-symbol cap), `classify.ts` (weighted evidence
+    for docs/test/style/chore/feat/fix/refactor, never guesses `perf`; confidence from the gap to
+    second place; Conventional Commit subject â‰¤ 72 chars, fact bullets and a breaking-change
+    note when an exported symbol was removed), `issues.ts` (15 rules: marker, debug, empty-catch,
+    loose-eq, any, ts-ignore, inner-html, eval, merge, brackets, long-fn, deep-nest, secret,
+    no-test, dup; `prompt.rules.off` comma list disables rules), `assemble.ts` (11 presets with
+    patch-asking objectives for refactor/tests, token budgets 4k/8k/32k/128k/unlimited, the
+    eleven ordered sections, fence longer than any backtick run, priority packing that names what
+    was left out, diff trimming: context â†’ 1 line, then most-changed hunks first with named
+    omissions, per-section secret redaction), `patch.ts` (fence/plain diff extraction, per-file
+    parsing, workspace-relative path validation rejecting absolute paths, `..`, control chars,
+    forbidden name characters and trailing dot/space; `applyPatch` accepts a moved hunk only when
+    its context matches in exactly one place; renames refused; `planReplyPatches` all-or-nothing)
+    and `report.ts` (`computeFileReport` with hunks/scopes, symbols, symbol changes, impact,
+    issues, facts, risk 0-100, timings; `refreshWorkspaceIssues`).
+  - **Earlier bugs fixed (section 2.1):** touching hunks are merged by `coalesce` (verified with
+    `git apply` on random patches), the 2,000 Ã— 2,000 LCS fallback is gone so two edits in a
+    3,000-line file report `+2 -2`, and EOL/BOM/final-newline-only changes are reported as
+    invisible changes instead of "renamed".
+  - **Workers/commands:** `src/shell/prompt-core.ts` (lazy chunk inside the core worker) exposes
+    `promptData`, `promptBuild`, `replyPreview`, `replyApply`, `tabSummary` and `compareSnapshots`.
+    New CoreApi methods: `promptData`, `promptBuild`, `replyPreview`, `replyApply`, `getSetting`,
+    `wipeAll`; `tabSummary(baseId?)` compares any checkpoint with the working tree. `summary`
+    (workspace table with symbol facts/issues/suggested commit, `summary <file>` coloured
+    unified diff, `summary <a> <b>` compare checkpoints), `commit` (rule suggestion, accept or
+    type a message, `-y` accepts), `prompt [file] [--copy] [--preset â€¦] [--tokens â€¦] [--base â€¦]
+    [--context 1|3|5|10|full] [--out file] [--no-redact]` (opens the drawer, or writes/copies
+    the Markdown), `apply <reply.txt>` (plan, confirm, checkpoint first, all or nothing) and
+    `bench diff`. `diff` (two files) now uses the engine too.
+  - **Summariser tab:** footer adds `#sm-base` (Last checkpoint or any of the last 20 checkpoints)
+    and `#sm-prompt` (Prompt Builder). The Notepad tab's current buffer (path, text, cursor line)
+    is captured when the drawer opens; with no Notepad document the drawer compares all saved
+    files, and an untitled buffer with text is treated as `untitled.txt`.
+- **Context Prompt Builder drawer (`src/ui/prompt-drawer.ts` + `prompt-drawer.css`,
+  `prompt-diff-view.ts`; lazy chunk):** a native `<dialog>` (`showModal`, focus trapped, focus
+  returned to the opener). Layout: header (file, commit type/confidence, close), toolbar (preset
+  select incl. saved custom presets, custom objective input + Save preset, context lines,
+  Symbols / Tokens / Full file checkboxes, compare base select, target buffer/saved select, view
+  buttons Split / Diff / Prompt, narrow-screen Diff/Prompt tabs under 900 px, token budget, wrap),
+  stats bar (+added -removed, hunks, churn, changed symbols, about N tokens Â· M chars), banner,
+  secret bar, three columns (file rail with include checkboxes and risk, diff, editable prompt),
+  collapsible Apply patch panel, and footer (status `aria-live`, Reset edits, Apply patch,
+  Download .md, Copy prompt). The diff pane renders hunk headers and rows with line gutters, text
+  signs/labels for added/removed (not colour alone), lexed highlighting and token marks; equal
+  runs over 24 lines collapse behind a button; diffs over 2,500 rows are virtualised (fixed 19 px
+  rows, window redrawn on scroll). Hunk navigation with F7/Shift+F7, file navigation Alt+J/K,
+  views Alt+1/2/3, wrap Alt+W, `?` shortcut list, Ctrl+Enter copy, Ctrl+S download. Views, preset,
+  context, toggles and custom objective/presets are remembered via `prompt.*` settings. Edits to
+  the prompt are never overwritten silently: changing an option while edited shows
+  `Options changed. [Regenerate and lose edits] [Keep my text]`; Reset edits restores the
+  generated text. Secrets found by the engine are redacted by default with what/where listed;
+  `Show without redaction` is an explicit click and in that state Copy/Download need a second
+  click each time. Apply patch: paste a reply, Preview shows per-file results and swaps the diff
+  pane for a patch preview with Back; Apply needs a second confirming click, calls `replyApply`
+  (checkpoint first), reports the checkpoint and refreshes the change set. Esc with unsaved
+  prompt edits asks first; a second Esc closes. Prefs: `prompt.preset`, `prompt.tokens`,
+  `prompt.context`, `prompt.view`, `prompt.symbols`, `prompt.includeTokens`, `prompt.full`,
+  `prompt.wrap`, `prompt.customObjective`, `prompt.customPresets`. Per the workspace VGA-only
+  rule, the drawer uses IBM VGA, flat colours and square 1 px edges instead of the spec's sample
+  monospace palette's rounded marks; no font is downloaded. Copy uses
+  `navigator.clipboard.writeText`; on refusal it selects the text and says to press Ctrl+C.
+  Download name: `prompt-<file>-<yyyymmdd-hhmm>.md`.
+- **Measured budgets (section 4):** `bench diff --count 25` in the core worker, Chrome 159
+  headless on the build machine (16 logical cores), 2026-12-29 12:26 UTC: 500 lines/10 edits
+  median 4.63 ms (worst 6.60); 2,000 lines/50 edits median 25.87 ms (worst 28.03); 2,000 lines
+  fully rewritten median 49.76 ms (worst 63.11, approximate fallback); symbol map 2,000 lines
+  median 3.14 ms (worst 4.51). These are within the section 4 targets, but they were **not**
+  measured on the N250 target laptop; the drawer's 100 ms first paint / 50 ms toggle / 16 ms
+  typing / 25 MB memory budgets were not instrumented and are not claimed. Startup: the engine is
+  not in the main entry or the core worker's initial chunk (engine + prompt-core are loaded on
+  demand); the main entry grew only by the small `openPrompt` / `copyText` / BIOS hooks plus
+  alias-aware execution and reset helpers (126.5 KB vs 126.0 KB before this upgrade, still
+  under 130 KB; the core worker went 38.2 -> 39.1 KB with the new API methods and alias/disable
+  checks).
+- **Acceptance checks:** exported patches are checked with `git apply` in unit tests (random
+  pairs subset) and round-trip through `applyPatch` for 400 random pairs; drawer/table/prompt
+  line numbers come from the same ops; CRLF/BOM/final-newline changes show one invisible note;
+  the 3,000-line two-edit case reports `+2 -2` in unit and e2e tests; the drawer test records
+  every request and expects no non-local URL; hostile HTML/backtick files stay text inside a
+  longer fence; manual prompt edits survive toggles unless Regenerate is chosen; secrets are
+  redacted by default; failed patches leave files and checkpoints untouched.
+
+## Full-screen BIOS v2 (aliases, commands, wipe)
+
+- **Full-screen takeover in the page:** `src/ui/bios-screen.ts` (+ `bios-screen.css`, lazy chunk
+  1.0 KB gzip) is a `position:fixed; inset:0; z-index:85` overlay that covers the tab strip and
+  terminal. The verify worker builds frames with `src/bios/canvas.ts` (80Ã—25 cells, 16-colour VGA
+  palette indices, merged into coloured runs per row, 1 px/box-drawing characters included in
+  IBM VGA) and sends `BiosFrame` objects through `VerifyHost.biosRender`. The overlay sizes the
+  font to `min(innerWidth/40, innerHeight/25)` so the grid fills the viewport; the teletext-style
+  frame background fills any letterbox. Every keydown is captured at window level, mapped to the
+  key strings the worker expects (arrows, Enter, Esc, Tab, Backspace, Delete, F1/F2/F5/F9/F10,
+  Ctrl+letter) and pushed into the same `ScreenBridge` the pager/nano use, so the worker reads
+  them through the existing proxied `KeyStream`; the overlay takes the switch from xterm entirely.
+  `biosRender(null)` hides it; main also hides it in `runBios`'s `finally` and on lock loss, and
+  dismisses the screen on error. The old ANSI POST/setup renderer and `src/bios/screen.ts` are
+  deleted.
+- **Instant open:** `bios` goes straight to the setup screen (no POST gate). `bios --quick` still
+  prints the POST text and writes `bios.log`; `bios --setup` is accepted as the same as plain
+  `bios`; `--theme gray|blue` picks the palette. Tabs: **Main** (overview), **Adv** (isolation,
+  renderer, pools, chunk size), **Boot** (Splash, Prompt Style, Colour Theme, Sound, Font Size and
+  the new **Background self-check** `verify.auto` on/off; pending until F10/save), **Alias**,
+  **Cmds**, **Data**, **Diag** (checks run in the background and show per check; F5 reruns; the
+  collected results are returned to the core command and saved to `C:\system\logs\bios.log` after
+  the screen closes), **Exit**. F1 opens general help; F9 loads Boot defaults or enables every
+  command; F10 saves and leaves; Esc/q leaves (asking Y/N/Esc when Boot settings are dirty).
+  Footer shows `*unsaved` when Boot settings changed.
+- **Aliases:** stored in the VFS setting `aliases` (object name â†’ command text). The Alias tab
+  lists them (`New alias...` plus `name = text`), `N` opens the name prompt, Enter edits the
+  command, `D`/Delete removes it. Names must match `[a-z][a-z0-9_-]{0,23}` and must not be an
+  existing command or alias (the command list comes from the registry manifest in the request);
+  command text is trimmed, 1-160 chars, control characters removed. Saving is immediate through
+  `CoreApi.setSetting` â†’ VFS. `src/shell/executor.ts` expands an alias at the command position
+  only (arguments after it are kept), up to 8 levels, never shadowing a real command or alias and
+  stopping on cycles (`expandAlias`). `summary`/`help`/history keep the typed line.
+- **Disabling commands:** stored in `commands.disabled` (canonical names). The Cmds tab lists
+  every registry command alphabetically with `[ON ]`/`[OFF]`, aliases and summary; Enter/Space
+  toggles, F9 enables all, saved immediately. The executor refuses a disabled command with
+  `'<name>' is disabled in BIOS. Open bios and enable it on the Commands tab.` (exit 1).
+  `bios` itself is refused a toggle and is always exempt, so it can never lock the user out.
+- **Wipe all filesystem data (new slate):** the Data tab lists quota/cap/limit/used/free, files,
+  journal, persistence and orphan-scan info, then actions: Request Persistence, Back Up Now, Run
+  File System Check (returns `runAfter`), and `Wipe ALL filesystem data (start a new slate)`.
+  Wipe opens a prompt that only accepts `WIPE` (case-insensitive); on success the worker calls
+  `VerifyHost.wipeAll` â†’ `CoreApi.wipeAll` â†’ the core's `resetAll()` (close DB/journal, delete the
+  IndexedDB `xzvac` database, remove the OPFS `xzvac` folder, clear caches in memory, log, drafts
+  and local/session keys), then the page reloads after 700 ms into a fresh vault. Bug fixed on
+  the way: `resetAll` used `localStorage`/`sessionStorage` inside the core worker, where they do
+  not exist (so the old `reset` confirm path would throw); it now calls the new page method
+  `MainApi.clearLocalData()` (removes `xzvac:*` / `xzvac-*` keys) and guards everything. The
+  app-shell Cache Storage is kept so the offline reload still works. Aliases, disabled commands,
+  Boot settings, files and checkpoints are all gone after the wipe (e2e-tested). The terminal
+  `reset` command benefits from the same fix.
 
 ## Storage, journal and crashes
 
@@ -345,31 +514,25 @@ Consolas option and the non-tabbed layout are gone.
 
 ## Commands and behaviour choices
 
-- **`ping` wording (§14.3):** the sample says "Timing HTTPS requests to xzvac host (not an ICMP
+- **`ping` wording (Â§14.3):** the sample says "Timing HTTPS requests to xzvac host (not an ICMP
   ping):". The command prints the actual origin, e.g. `Timing HTTPS requests to
   http://localhost:4173 (not an ICMP ping):`, because the origin is known and more specific. It
   never prints a TTL, uses `cache: 'no-store'` and a unique `?xz-ping=` query that the service
   worker bypasses, and reports `Failed:` lines for timeouts/non-2xx. The rest of the format
-  (`Reply: status=200 time=…ms`, `Sent = …, Received = …, Lost = …`, min/max/average) follows
+  (`Reply: status=200 time=â€¦ms`, `Sent = â€¦, Received = â€¦, Lost = â€¦`, min/max/average) follows
   the sample.
-- **`summary` / `commit`:** rule-based walkthroughs and draft commit messages always work.
-  Counts, file names and line ranges come from the diff engine (`src/lib/diff.ts`), never from
-  the model. `unifiedDiff` emits leading and trailing context and a correct `@@` header.
-  "Possible issues" is a mechanical rule check (added TODO/FIXME/HACK/XXX markers, `debugger`,
-  `console.log(`, deletions, renames, binary or oversized files) with file:line references; it
-  says so when nothing matched instead of claiming a deeper review. When the model is selected,
-  downloaded and WebGPU is available, the walkthrough can come from the local model and is
-  labelled "may be wrong".
-- **Model choice:** default `coder-1.5b` = `Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC` (~870 MB);
-  `small` = `Qwen2.5-0.5B-Instruct-q4f16_1-MLC` (~280 MB); `off` disables. Download consent is
-  asked in `commit`; `model remove` clears the setting and deletes cached weights. The model
-  path is implemented but was not exercised at runtime in this workspace (no ~870 MB download
-  was made), so it is not claimed as verified.
-- **`optimize` (§15.4):** candidates are JPEG, PNG and WebP over the size floors (JPEG ≥ 300 KB,
-  PNG/WebP ≥ 500 KB), skipping files already marked compressed, animated PNG/WebP, GIF and SVG.
+- **`summary` / `commit`:** rewritten for Summariser v2 (see that section below). `summary`
+  shows the change table with symbol facts, rule-based issues and a suggested Conventional Commit
+  from the deterministic `src/engine`; `summary <file>` prints the unified diff; `summary <a> <b>`
+  compares two checkpoints. `commit` without `-m` prints the rule-built suggestion, asks to
+  accept it or lets you type a different message. There is no model and no network request. The
+  old `src/lib/diff.ts` line diff was replaced; that file now keeps only path-level change
+  detection (`changedFiles`, `blobMap`) and tiny message helpers.
+- **`optimize` (Â§15.4):** candidates are JPEG, PNG and WebP over the size floors (JPEG â‰¥ 300 KB,
+  PNG/WebP â‰¥ 500 KB), skipping files already marked compressed, animated PNG/WebP, GIF and SVG.
   Output is WebP quality 0.75 and is never resized. `--dry-run` encodes a random sample of up to
-  six candidates and prints the estimate with the exact wording (`Now … -> about … (saves about
-  …)`, the photo-details note, `Nothing was changed.`). A real run prints the loss note, asks
+  six candidates and prints the estimate with the exact wording (`Now â€¦ -> about â€¦ (saves about
+  â€¦)`, the photo-details note, `Nothing was changed.`). A real run prints the loss note, asks
   unless `-y`, keeps only results that are at least 10% smaller and decode to the expected
   dimensions, writes one new blob, and commits one journal record per image (trashed original +
   new inode) before removing the orphan if the commit did not happen. Originals move to the
@@ -384,9 +547,9 @@ Consolas option and the non-tabbed layout are gone.
   image worker pool. JPEG output flattens transparency on white. `probe` reads header bytes only.
   Video/audio conversion is not implemented: WebCodecs handles encoded frames only, and
   containers would require adding a demuxer/muxer or FFmpeg, which the dependency rule avoids.
-- **`bench` (§19.6, §27.4):** `write` prints the table header first, then rows, and labels chunk
-  size, worker count, Chrome version and UTC date; sweep = chunks 64 KB/256 KB/1 MB × workers
-  1/2/4, default 10 files × 1 MB per row (overridable with flags), with one discarded warm-up
+- **`bench` (Â§19.6, Â§27.4):** `write` prints the table header first, then rows, and labels chunk
+  size, worker count, Chrome version and UTC date; sweep = chunks 64 KB/256 KB/1 MB Ã— workers
+  1/2/4, default 10 files Ã— 1 MB per row (overridable with flags), with one discarded warm-up
   file per combination and cleanup in `finally`. `read` creates files untimed, discards one
   warm-up read and verifies the byte count. `image` reports decode, draw, encode, write and
   total times separately, draws synthetic sources in memory, states that warm-up was not skipped.
@@ -397,9 +560,10 @@ Consolas option and the non-tabbed layout are gone.
   says so. `memory --files N` measures whole-origin memory from the page with
   `measureUserAgentSpecificMemory` after adding 10,000 folder entries and waiting 1.5 s; the core
   JS heap is shown when the browser exposes `performance.memory` in that worker (it did not in
-  the tested Chrome, so the line says unavailable). `summary --count N` requires the downloaded
-  model and WebGPU and is not part of the automated e2e run. `perf` lists the last stored
-  benchmark name/time/first line.
+  the tested Chrome, so the line says unavailable). `diff --count N` benchmarks the deterministic
+  engine in the core worker (500 lines/10 edits, 2,000 lines/50 edits, a fully rewritten 2,000-line
+  file and a 2,000-line symbol map; warm-up discarded) and prints real median/worst times; the old
+  `summary` model benchmark is gone. `perf` lists the last stored benchmark name/time/first line.
 - **`tree`, `cat`/`type`, `more`, `nano`, `notepad` limits:** tree caches sorted children and
   walks iteratively (`bench tree` above); `type`/`cat` reads with slice growth and prints at most
   5,000 lines directly, otherwise hands off to the pager; `more` pages on the alternate screen;
@@ -413,15 +577,15 @@ Consolas option and the non-tabbed layout are gone.
   `-y` does not bypass the typed word. `space` always shows Chrome's quota and XZvac's own cap as
   separate rows. `help` ends with "Type 'help <command>' for details, or 'help --all' for more."
   and groups commands under FILES / IN AND OUT / SYSTEM / TERMINAL.
-- **`backup` / `download backup full` (§12.4):** a normal backup contains every file under
+- **`backup` / `download backup full` (Â§12.4):** a normal backup contains every file under
   `C:\home\user` plus `xzvac-manifest.json`; text-like types are deflated, already-compressed
   media are stored. `download backup full` adds all non-temp system files (logs, settings, saved
   BIOS/check reports), every blob referenced by a checkpoint under `blobs/<id>`, `manifest.json`,
-  `meta/settings.json` and `meta/snapshots.json`. Temp output and the Web LLM weights in Cache
-  Storage are excluded. Archives are streamed to an OPFS temp file in `xzvac/tmp`, then handed to
+  `meta/settings.json` and `meta/snapshots.json`. Temp output is excluded. Archives are streamed
+  to an OPFS temp file in `xzvac/tmp`, then handed to
   the browser as a disk-backed `File`; ZIP64 is used when sizes reach 4 GB or the entry count
   reaches 65,535 (both writer and reader paths are unit-tested, the 65,540-entry case included).
-- **`restore` (§12.5):** reads the central directory first, validates every entry name with
+- **`restore` (Â§12.5):** reads the central directory first, validates every entry name with
   `safeEntry`, strips the `home/user` prefix, skips the manifest and folder entries, shows the
   summary and file count, checks the total declared uncompressed size against free space, then
   asks (unless `-y`). Default target is `C:\home\user\restored-YYYY-MM-DD`; `--in-place` writes
@@ -429,10 +593,10 @@ Consolas option and the non-tabbed layout are gone.
   and reporting them. Each entry is read with a strict limit: inflated data larger than the
   declared size aborts that entry and stops the restore; CRC failures are reported per file.
   Requires uploads to be on for the tab (`fileupload true`).
-- **`download <file> at <folder>` (§26.8):** the folder is where the file lives, not where it is
+- **`download <file> at <folder>` (Â§26.8):** the folder is where the file lives, not where it is
   copied to; `user/...` and `user\...` mean `C:\home\user\...` from any working folder. Without
   `at`, the current folder is searched. A missing file reports the searched folder and, when the
-  name exists elsewhere under home, suggests the right `download … at …` line. A folder path
+  name exists elsewhere under home, suggests the right `download â€¦ at â€¦` line. A folder path
   downloads as `<folder>.zip`.
 - **`replay`, `trace`, `tour`:** `replay` stops at the first failing line and destructive
   commands still ask; `trace <command>` runs the command through the normal dispatcher and
@@ -445,16 +609,32 @@ Consolas option and the non-tabbed layout are gone.
 
 ## Tests and what they cover
 
-- **Unit (`npm test`, Vitest, 117 tests):** parser/tokenizer/rawTail/flags/switches,
-  calculator, diff/stats/unified output/rename detection/possible issues, ZIP store+deflate
-  round-trip, CRC/limit/corruption/unsupported-method errors, ZIP64 end records with 65,540
-  entries, SHA-256 and CRC32 against platform implementations and boundary lengths, journal
-  encoding/corruption/torn tails, replay planning and idempotence, name validation/freeName/
-  cleanName/NFC, nano buffer editing/cut/paste/undo/redo/graphemes/wide chars/tabs/search,
-  histograms, mutex/mapLimit/Batcher, Levenshtein suggestions, format helpers, path helpers,
-  verify report formatting (`summarize`, `postLine`, `formatCheckLines`, `formatVerifyReport`)
-  and `launch` argument parsing including the refused `launch help`.
-- **End-to-end (`npm run e2e`, Playwright, 40 tests in real Chrome):** splash timing and layout
+- **Unit (`npm test`, Vitest, 132 tests):** parser/tokenizer/rawTail/flags/switches,
+  calculator, path-level change detection (`changedFiles`, `blobMap`, `formatCounts`,
+  `tidyMessage`), ZIP store+deflate round-trip, CRC/limit/corruption/unsupported-method errors,
+  ZIP64 end records with 65,540 entries, SHA-256 and CRC32 against platform implementations and
+  boundary lengths, journal encoding/corruption/torn tails, replay planning and idempotence, name
+  validation/freeName/cleanName/NFC, nano buffer editing/cut/paste/undo/redo/graphemes/wide
+  chars/tabs/search, histograms, mutex/mapLimit/Batcher, Levenshtein suggestions, format helpers,
+  path helpers, verify report formatting (`summarize`, `postLine`, `formatCheckLines`,
+  `formatVerifyReport`) and `launch` argument parsing including the refused `launch help`.
+  The Summariser v2 engine tests (`tests/unit/engine.test.ts`, 28 cases) cover: 1,500 random
+  line-pair diffs (both sides rebuilt, minimal edit count without patience), 400 random patches
+  round-tripped through `applyPatch` with 40 also applied by real `git apply`; touching hunk
+  merging; the 3,000-line `+2 -2` case; CRLF and final-newline invisible changes; intra-line
+  pairing/highlighting (including hostile HTML escaping) and token-count Dice; moved blocks;
+  secret redaction keeping line counts; masking (strings, comments, templates, regex, Python
+  triple quotes, unterminated strings); symbol detection for JS/TS, Python, Rust, Go, C, CSS,
+  HTML, Markdown and JSON plus symbol comparison (added/removed/renamed/signature/body);
+  formatting-only/comments-only/imports-only detection, dependency edits, guard detection and
+  impacted caller caps; classification of every commit type with confidence/reasons/messages and
+  breaking note; every issue rule with turned-off rules, no-test and brackets/dup cases; report
+  generation; preset list/objectives; full prompt section order/table/diff/compact budget drop
+  behaviour/diff trimming when required/none-checkpoint snapshot/long fences/secret redaction
+  on and off/hunk and file exclusions; section packing; reply extraction, path validation
+  (rejection of `..`, absolute, drive, forbidden characters) and atomic multi-file plans
+  (modify/new/delete/ambiguous/bad context/duplicate new file).
+- **End-to-end (`npm run e2e`, Playwright, 46 tests in real Chrome):** splash timing and layout
   (6-row ANSI Shadow logo lines, not covered by the skull, centred below it, 2 s delay, 1.5 s
   fade, opacity and colour checks, finite two-cycle glitch/scan animations, and the splash
   closing at about 5 s rather than looping), the isolation reload pass skipping the intro,
@@ -462,7 +642,7 @@ Consolas option and the non-tabbed layout are gone.
   imports, `findstr`/`hash`/`wc`/`head`/`tail`/`copy`/`ren`/`which`, `space`, `reset` prompt,
   `more` pager, `ping`, `nano` layout/edit/save/dirty prompt/search/undo, `notepad` overlay
   save/discard, preview dialog, image import/probe/thumbnail/convert/ascii/rotate, `optimize`
-  dry-run/real run/trash empty/no-op, every benchmark except `summary`, `perf`,
+  dry-run/real run/trash empty/no-op, every benchmark including `bench diff`, `perf`,
   `commit -m`/`log --commits`/`summary`, backup ZIP contents verified by reading the downloaded
   archive in Node, restore into dated folder and `--in-place` collision rename, single-file,
   folder and `at <folder>` downloads, `eval` gating/confirm/quotes/worker context/CSP/errors,
@@ -472,8 +652,23 @@ Consolas option and the non-tabbed layout are gone.
   CSS is 18 px), adding/switching/closing tabs, `launch newtab` for all three tools plus its
   error messages, the Notepad tab (list, open, edit, Ctrl+S, new file, duplicate-name refusal,
   unsaved-change dialogs for close/cancel), the custom Media player tab and the Summariser tab
-  (rule-based table, TODO/FIXME issue hint, custom message checkpoint, checkpoint list,
-  command-line `log --commits` sees it, new change refreshes the summary).
+  (rule-based table, TODO marker issue hint, base checkpoint select, custom message checkpoint,
+  checkpoint list, command-line `log --commits` sees it, new change refreshes the summary).
+  The Summariser v2 tests cover: `commit -y` printing the rule suggestion/bullets and saving a
+  checkpoint; `summary` (file table with symbol facts, possible issues, suggested commit, no
+  "Walkthrough"/model), `summary <file>` (coloured unified diff), `summary <a> <b>` (two
+  checkpoints by id); `commit` interactive (accept or type a different message); `prompt --out`
+  (Markdown with the ordered sections, diff and changed functions), `--preset refactor` (asks for
+  a unified diff), `--copy` (clipboard read back), `--no-redact` vs default redaction of
+  password/AWS fixtures; the 3,000-line two-edit `+2 -2` case and hostile HTML/backticks staying
+  literal inside a longer fence; the Prompt Builder drawer from the Summariser tab with an
+  unsaved Notepad buffer (buffer target, diff rows and hunk headers, redacted secret + notice,
+  edits kept with the "Options changed" banner, Keep my text vs Regenerate, showing secrets and
+  the double-click Copy rule, views Alt+1/2/3, wrap Alt+W, F7 hunk status, Apply patch preview in
+  the diff pane, two-click confirm, checkpoint + applied file verified in the vault, second-Esc
+  close rule, and zero non-local network requests); and the `apply` command (bad context and
+  path-escaping replies change nothing and add no checkpoint; a good reply asks, saves a
+  checkpoint first, applies and the file text changes).
   The Media player tests cover: media-only library with All/Audio/Video/Images filters, Play
   list, queue add (`+`), reorder, remove and count, WAV playback from a blob URL (audio card, real
   `paused` state), Play/Pause, auto-advance and stop at the end with loop off, loop off/all/one
@@ -489,12 +684,18 @@ Consolas option and the non-tabbed layout are gone.
   inodes, blobs, checkpoints, journal, orphans, hashes) with zero failures on a clean vault, the
   report saved to `/system/logs/verify.json`, `check` and `check --json` through the verify
   worker, deleting one OPFS blob behind XZvac's back and seeing `verify` fail with "1 missing"
-  and exit through the failure total; `bios` full flow (POST on the alternate screen, F2 into
-  setup, tabs to Boot, cycling Prompt Style to Unix, F10 saving through `CoreApi.setSetting`,
-  the prompt changing to `~ $`, the BIOS log containing the worker's results, and the setting
-  surviving a reload), `bios --quick` (POST text, log), quitting at POST with `q` returning to
-  the normal screen, and `bios --setup` opening setup directly with background checks on the
-  Diag tab and Esc leaving; the recovery box: `launch help` refused in the normal prompt for
+  and exit through the failure total; the full-screen BIOS: typing `bios` opens `#bios-full`
+  immediately (no POST gate), its box covers the viewport and the tab strip (checked with
+  `elementFromPoint`), tabs Main/Adv/Boot/Alias/Cmds/Data/Diag/Exit are present, checks run in
+  the background on Diag, Boot's Prompt Style cycles to Unix with `*unsaved`, F10 saves through
+  `CoreApi.setSetting` and the prompt/setting survive a reload; alias creation (an existing
+  command name is refused; `mylist = dir` is saved and runs in the prompt, surviving a reload);
+  Commands tab disables `apply` (running it prints "'apply' is disabled in BIOS... Commands
+  tab"), re-enables it and it runs again; Data tab wipe (a wrong confirmation is refused with
+  "Type WIPE exactly", `WIPE` deletes everything and reloads: files, checkpoint, `prompt=unix`
+  setting and the alias are all gone and the prompt is the default cmd style); `bios --quick`
+  prints the checks and writes the log; the recovery box: `launch help` refused in the normal
+  prompt for
   `launch help` and `launch newtab help` (no tab, no box, prompt still works), the background
   self-check staying silent after boot, an injected error event opening the box with focus in
   the input, `help` / a normal command / `launch newtab notepad` refused without reaching the
@@ -502,17 +703,19 @@ Consolas option and the non-tabbed layout are gone.
   showing recovery help plus Reload/Close, Esc closing a non-fatal box and the prompt working
   again, and a fatal missing-API start showing the box with no Close button where Esc does not
   dismiss it.
-- **Not automated here:** summary model download and generated text; `bench summary`; `share`
-  clipboard; `update`; a real second-tab lock takeover UI (the Web Lock itself is in
-  `src/boot/lock.ts`); fullscreen and picture-in-picture (browser UI not shown in headless
-  Playwright); real video decoding in the Media player - tests play real WAV audio and real PNG
-  images, while the `.mp4` used for the video-set test is deliberately a tiny placeholder used
-  only for classification, so the video decode path is shared with the tested `<video>` element
-  but not exercised with a real encoded movie; and a genuinely crashing core worker or verify
-  worker in the browser (the recovery and BIOS tests trigger the error-event path, a fatal start
-  and a missing blob, but do not kill a worker process mid-command). GitHub Pages deployment is
-  done by the workflow on push and was smoke-checked live, but is not part of the Playwright
-  suite.
+- **Not automated here:** the one-time old-model cache cleanup offer (a fresh profile has no old
+  model cache); `share` clipboard; `update`; a real second-tab lock takeover UI (the Web Lock
+  itself is in `src/boot/lock.ts`); fullscreen and picture-in-picture (browser UI not shown in
+  headless Playwright); real video decoding in the Media player - tests play real WAV audio and
+  real PNG images, while the `.mp4` used for the video-set test is deliberately a tiny
+  placeholder used only for classification, so the video decode path is shared with the tested
+  `<video>` element but not exercised with a real encoded movie; the drawer's virtualised diff
+  branch (over 2,500 rows) and the < 900 px narrow-screen tabs are not clicked through; the
+  section 4 budgets were measured with `bench diff` on the build machine, not an N250, and the
+  drawer UI budgets are not instrumented; and a genuinely crashing core worker or verify worker
+  in the browser (the recovery tests trigger the error-event path, a fatal start and a missing
+  blob, but do not kill a worker process mid-command). GitHub Pages deployment is done by the
+  workflow on push and was smoke-checked live, but is not part of the Playwright suite.
 
 ## Environment notes
 
@@ -527,34 +730,24 @@ Consolas option and the non-tabbed layout are gone.
 
 ## Ideas for later (not implemented)
 
-Brainstormed while adding the verify worker; nothing here is built yet.
+Still on the table after Summariser v2 and the full-screen BIOS:
 
-- **Summariser - richer rule-based notes:** per-hunk "what changed" summaries (renamed functions,
-  added/removed exports, TODO/FIXME/introduction, debug statements, new dependencies in
-  `package.json`, encoding/EOL switches); media-aware notes that use `probe` (e.g. "image resized
-  1920x1080 -> 1280x720", "duration changed") instead of "binary changed"; and a warning when a
-  newly added text file looks like it contains a secret (long random token, private-key header).
-- **Summariser - stage and compare:** choose which changed files a checkpoint includes
-  (checkbox per row) instead of always snapshotting everything; compare the working tree against
-  any earlier checkpoint (not just the latest), with a small timeline of checkpoints and their
-  diffstats; show a side-by-side view and word-level diff highlighting, plus a toggle for context
-  lines.
-- **Summariser - message workflow:** conventional-commit style suggestions (feat/fix/docs/chore)
-  derived from paths and change shapes, an editable subject + body with a live character count,
-  "insert changed file list", copy-to-clipboard, and `summary --markdown` / `--json` exports for
-  pasting into a PR or issue.
-- **Summariser - checkpoint tools:** search/filter checkpoints, pin or label important ones,
-  restore one file or folder from an older checkpoint, and show a diffstat sparkline per
-  checkpoint.
-- **Summariser - optional local model:** summarise file-by-file and cache each model note by
-  blob hash so repeated refreshes are free; show an estimate (tokens/time) before running and
-  keep the rule-based text beside the model text, never letting the model change counts.
-- **Summariser - pre-commit checklist:** large deletions, binary additions, files outside
-  `C:\home\user`, runtime errors seen this session, and the result of the independent verify
-  worker's filesystem group as a last "is my vault healthy?" line.
-- **Verify worker - future checks:** optional byte-for-byte hash of every blob (`verify --deep`),
-  a check that every snapshot is internally consistent, and a `verify --repair` that only
-  suggests the matching `fsck --repair` actions instead of doing them silently.
-- **Media player / Notepad:** import/export playlist files; multiple open Notepad documents;
-  reusing the verify worker's cache reader for a proper offline "which assets are up to date"
-  badge.
+- **Summariser - stage and partial checkpoints:** tick which changed files a checkpoint
+  includes (currently every file under `C:\home\user` is captured); restore one file or folder
+  from an older checkpoint; revert a single hunk into the file/buffer with undo.
+- **Summariser - richer context:** media-aware notes via `probe` (e.g. "image resized
+  1920x1080 -> 1280x720"), dependency-diff notes from package.json, follow imports to add the
+  signatures a changed file depends on, per-line review notes written into the prompt, and a
+  small template language for custom sections.
+- **Summariser - more views and exports:** side-by-side view with synced scrolling, overview
+  strip, word-diff mode for prose, `.patch` export, a standalone script-free HTML review report,
+  multi-part prompts ("part 1 of 3") when one prompt is too large, `summary --json`/`--markdown`.
+- **Summariser - history tools:** compare a function across several checkpoints, search
+  checkpoint contents, changelog grouped by commit type, a simple "when did this line appear?".
+- **Verify worker follow-ons:** `verify --deep` byte-for-byte hashing of every blob, snapshot
+  internal-consistency checks, and repair suggestions that only point at `fsck --repair`.
+- **BIOS follow-ons:** alias descriptions, importing/exporting the alias and disabled-command
+  lists, a searchable command filter, and a "keep app-shell cache too" option on wipe for fully
+  offline fresh starts.
+- **Media player / Notepad:** import/export playlist files, multiple open Notepad documents,
+  reusing the verify worker's cache reader for an offline asset freshness badge.

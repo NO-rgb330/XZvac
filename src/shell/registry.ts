@@ -255,15 +255,25 @@ export const manifest: Meta[] = [
   },
   {
     name: 'summary', tier: 'beginner', group: 'System', listed: true, label: 'What changed',
-    summary: 'Shows what changed since the last checkpoint', usage: 'summary [file]', note: 'Explanations are suggestions and may be wrong; counts come from the diff.',
+    summary: 'Shows what changed since the last checkpoint', usage: 'summary [file | <a> <b>]',
+    note: 'Deterministic rules only: no model, no network. Counts and line numbers come from the diff engine; words are suggestions.',
     raw: true,
     load: () => import('../commands/summary'),
   },
   {
     name: 'commit', tier: 'beginner', group: 'System', listed: true, label: 'Save a checkpoint',
-    summary: 'Saves a checkpoint with a message', usage: 'commit [-m "message"]', note: 'Without -m, a local model writes the message if it is downloaded.',
+    summary: 'Saves a checkpoint with a message', usage: 'commit [-m "message"]',
+    note: 'Without -m, a rule-built Conventional Commit message is suggested from the diff for you to accept or edit.',
     flags: { m: 'string', y: 'bool' },
     load: () => import('../commands/commit'),
+  },
+  {
+    name: 'prompt', tier: 'beginner', group: 'System', listed: true, label: 'Build a context prompt',
+    summary: 'Opens the Context Prompt Builder for any AI chat',
+    usage: 'prompt [file] [--copy] [--preset review] [--tokens 8k] [--out file]',
+    note: 'Builds a Markdown prompt from the diff and works offline; nothing is sent anywhere. Code-changing presets ask for a unified diff that Apply patch can use.',
+    raw: true,
+    load: () => import('../commands/prompt'),
   },
   {
     name: 'check', alias: ['syscheck'], tier: 'beginner', group: 'System', listed: true, label: 'Test that everything works',
@@ -281,7 +291,8 @@ export const manifest: Meta[] = [
   },
   {
     name: 'bios', tier: 'beginner', group: 'System', listed: true, label: 'Open the setup screen',
-    summary: 'Opens the BIOS-style setup utility', usage: 'bios', note: 'Esc leaves. --quick prints only the checks; --setup skips them.',
+    summary: 'Opens the full-screen BIOS setup utility immediately', usage: 'bios [--quick] [--theme gray|blue]',
+    note: 'Full screen: Boot settings, your own aliases, enabling/disabling commands, storage tools and wiping everything for a new slate. --quick prints only the checks.',
     flags: { quick: 'bool', setup: 'bool', theme: 'string' },
     load: () => import('../commands/bios'),
   },
@@ -387,11 +398,12 @@ export const manifest: Meta[] = [
   { name: 'diff', tier: 'advanced', group: 'Files', summary: 'Compares two text files', usage: 'diff <a> <b>', note: 'Limit: 5 MB per file.', flags: { u: 'bool' }, load: () => import('../commands/advanced/diff') },
   { name: 'link', tier: 'advanced', group: 'Files', summary: 'Gives a file a second name sharing the same bytes', usage: 'link <file> <new name>', note: 'Two inodes share one blob, copy-on-write. Not a real OPFS hard link.', load: () => import('../commands/advanced/link') },
   { name: 'fsck', alias: ['chkdsk'], tier: 'advanced', group: 'Files', summary: 'Checks blob and index integrity', usage: 'fsck [--repair]', flags: { repair: 'bool', json: 'bool' }, load: () => import('../commands/advanced/fsck') },
+  { name: 'apply', tier: 'advanced', group: 'Files', summary: 'Applies a unified-diff reply (from a file) after a checkpoint', usage: 'apply <reply.txt>', note: 'Extracts ```diff blocks, checks every hunk first, saves a checkpoint, then applies. If any hunk fails nothing is changed.', raw: true, load: () => import('../commands/apply') },
   { name: 'hash', tier: 'advanced', group: 'Files', summary: 'Computes SHA-256 of a file on demand', usage: 'hash <file>', load: () => import('../commands/advanced/hash') },
   { name: 'dupes', tier: 'advanced', group: 'Files', summary: 'Finds duplicate files by size, head and full hash', usage: 'dupes [folder]', load: () => import('../commands/advanced/dupes') },
 
   // ----------------------------------------------------------- Advanced: system
-  { name: 'bench', tier: 'advanced', group: 'System', summary: 'Measures real disk, image, cat, tree and memory speed', usage: 'bench write --files 50 --size 5MB', raw: true, load: () => import('../commands/bench') },
+  { name: 'bench', tier: 'advanced', group: 'System', summary: 'Measures real disk, image, cat, tree, memory, boot and diff-engine speed', usage: 'bench write --files 50 --size 5MB', raw: true, load: () => import('../commands/bench') },
   { name: 'net', tier: 'advanced', group: 'System', summary: 'Shows the online state and connection hints', usage: 'net', load: () => import('../commands/net') },
   { name: 'ping', tier: 'advanced', group: 'System', summary: 'Times HTTPS requests to the XZvac host (not ICMP)', usage: 'ping [-c 4]', flags: { c: 'number', w: 'number' }, load: () => import('../commands/advanced/ping') },
   { name: 'mount', tier: 'advanced', group: 'System', summary: 'Shows the storage backends in use', usage: 'mount', load: () => import('../commands/mount') },
@@ -403,7 +415,6 @@ export const manifest: Meta[] = [
   { name: 'replay', tier: 'developer', group: 'Developer', summary: 'Runs a script file, one command per line', usage: 'replay script.xzc', load: () => import('../commands/advanced/replay') },
   { name: 'eval', tier: 'developer', group: 'Developer', summary: 'Runs JavaScript in a disposable worker (needs debug on)', usage: 'eval <js>', note: 'Asks once per session. Network blocked by the worker CSP. Never runs from replay.', raw: true, load: () => import('../commands/advanced/eval') },
   { name: 'debug', tier: 'developer', group: 'Developer', summary: 'Turns developer mode on or off', usage: 'debug on|off', raw: true, load: () => import('../commands/debug') },
-  { name: 'model', tier: 'advanced', group: 'System', summary: 'Shows or removes the downloaded summary model', usage: 'model status|remove', raw: true, load: () => import('../commands/advanced/model') },
 
   // ----------------------------------------------------------------- Media
   { name: 'probe', tier: 'advanced', group: 'Media', summary: 'Reads image and media headers without decoding', usage: 'probe <file>', flags: { json: 'bool' }, load: () => import('../commands/advanced/probe') },

@@ -29,9 +29,18 @@ is uploaded, and the app keeps working offline after the first visit.
     image sets and video sets. Preferences and sets persist in `localStorage`; the queue is kept
     while switching tabs, playback pauses when you leave the tab, and closing revokes object URLs
     and clears the queue.
-  - **Summariser** - shows the rule-based change summary (files, counts, walkthrough, possible
-    issues, suggested message) and checkpoints; you can type a message and save a checkpoint
-    without returning to the command line.
+  - **Summariser (v2)** - 100% deterministic and AI-free (no model, no network). It compares any
+    checkpoint with the saved files or the unsaved Notepad buffer, shows symbol-aware change
+    tables, possible issues (markers, debug statements, loose equality, secrets, bracket balance,
+    duplicate blocks, missing tests, ...) and a rule-built Conventional Commit suggestion, and
+    saves checkpoints. **Prompt Builder** opens the Context Prompt Builder drawer: a split view
+    of changed files, a highlighted diff (word-level spans, collapsed unchanged runs, hunk and
+    file navigation, optional exclusions) and an editable Markdown prompt that can be copied or
+    downloaded as `.md`. Presets (review, commit, PR, refactor, tests, data flow, explain,
+    security, performance, changelog, custom saved presets) and token budgets (4k / 8k / 32k /
+    128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
+    explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
+    it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
   - The same tools can be opened from the command line with
     `launch newtab notepad`, `launch newtab media player` or `launch newtab summariser`.
 - **Independent verify worker, BIOS and recovery box:** `verify` runs in a small separate worker
@@ -39,8 +48,16 @@ is uploaded, and the app keeps working offline after the first visit.
   worker's precache list is fetched (cache or network, including a check of the resources the page
   loaded), and that all filesystem data is intact (IndexedDB index, OPFS blobs and sizes,
   checkpoints, journal checksums, recorded SHA-256 hashes). `check` runs the classic browser
-  checks in that worker, and the BIOS POST / setup utility (`bios`) runs there too. A single
-  background self-check runs 4.5 s after the prompt and stays silent unless something is broken.
+  checks in that worker, and the BIOS runs there too. Typing `bios` opens a **full-screen BIOS**
+  (it covers the whole viewport, tab strip included) straight away - no POST gate. Tabs: Main,
+  Adv, Boot (splash, prompt style, theme, sound, font size, background self-check), **Alias**
+  (create, edit and delete your own command aliases, which the prompt expands at the command
+  position; existing commands are reserved), **Cmds** (turn commands on or off; disabled
+  commands refuse to run, `bios` itself cannot be disabled), **Data** (storage summary, request
+  persistence, backup, fsck, and a **Wipe ALL filesystem data** action that deletes every file,
+  checkpoint, setting, alias and disabled-command entry after typing WIPE, then reloads with a
+  fresh slate), Diag (the POST checks) and Exit. A single background self-check runs 4.5 s after
+  the prompt (setting `verify.auto`) and stays silent unless something is broken.
   When XZvac reports an error (fatal start, core-worker failure, an unexpected error, a failed
   self-check) a centred recovery box appears that accepts exactly one command, `launch help`,
   which runs the self-check and shows recovery steps. The normal command prompt refuses
@@ -54,12 +71,14 @@ is uploaded, and the app keeps working offline after the first visit.
   `notepad` (the classic overlay editor), `start` previews.
 - **Media commands:** `probe`, `thumbnail`, `convert` (WebP/JPEG/PNG), `rotate`, `ascii`,
   `optimize` (`--dry-run`, `-y`, and optional idle reclaim with `optimize.auto on`).
-- **Checkpoints and words:** `summary`, `commit`, `log --commits`, `diff`, `check`, `bios`,
-  `fsck`, `backup`, `restore`, `download`.
+- **Checkpoints and words:** `summary` (workspace, one file, or two checkpoints), `commit`
+  (rule-built message), `log --commits`, `prompt` (`--out`, `--copy`, `--preset`, `--tokens`,
+  `--base`, `--context`), `apply <reply.txt>`, `diff`, `check`, `bios`, `verify`, `fsck`,
+  `backup`, `restore`, `download`.
 - **Network and safety:** `ping` times same-origin HTTPS requests and says it is not ICMP;
   uploads are off in every tab until `fileupload true`; `share` refuses HTML/SVG; `eval` only
   after `debug on`, in a disposable worker with its own CSP.
-- **Speed tools:** `bench` (write sweep, read, image, cat, tree, memory, boot, summary model) and
+- **Speed tools:** `bench` (write sweep, read, image, cat, tree, memory, boot, diff engine) and
   `perf`/`memory`/`trace`, with real measurements only.
 
 The full command list is in [docs/COMMANDS.md](docs/COMMANDS.md). Design decisions, spec
@@ -84,8 +103,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 117 Vitest unit tests (parser, calc, diff, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
-npm run e2e        # 40 Playwright tests in real Chrome against a fresh build + preview (about 5 minutes)
+npm test           # 132 Vitest unit tests (parser, calc, diff engine, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
+npm run e2e        # 46 Playwright tests in real Chrome against a fresh build + preview (about 6 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -114,14 +133,16 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 
 | File | Gzip | Limit |
 |---|---|---|
-| `assets/index-*.js` (main entry) | 126.0 KB | 130 KB |
-| `assets/core.worker-*.js` | 38.2 KB | 40 KB |
+| `assets/index-*.js` (main entry) | 126.5 KB | 130 KB |
+| `assets/core.worker-*.js` | 39.1 KB | 40 KB |
 | lazy `assets/cmd-*.js` chunks | largest 10.2 KB (`cmd-media-tab`) | 15 KB each |
-| `assets/cmd-workspace-*.js` (tab strip + Notepad / Summariser UI) | 4.0 KB | 15 KB |
+| `assets/cmd-workspace-*.js` (tab strip + Notepad / Summariser UI) | 4.5 KB | 15 KB |
 | `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.2 KB (+ 1.6 KB CSS) | 15 KB |
-| `assets/cmd-verify-client-*.js` / `cmd-recovery-*.js` (lazy helpers) | 1.6 KB / 1.9 KB | 15 KB |
-| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 3.1 KB | 15 KB |
-| `assets/verify.worker-*.js` (independent verify worker + BIOS) | 16.1 KB | 20 KB (guard added here) |
+| `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 9.8 KB (+ 1.9 KB CSS) | 15 KB |
+| `assets/cmd-prompt-core-*.js` + engine chunks (`cmd-report` 5.2, `cmd-symbols` 5.5, `cmd-classify` 2.2, ...) | 10.0 KB + each ≤ 5.5 KB | 15 KB each |
+| `assets/cmd-verify-client-*.js` / `cmd-recovery-*.js` / `cmd-bios-screen-*.js` | 1.6 / 1.9 / 1.0 KB | 15 KB each |
+| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.0 KB | 15 KB |
+| `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 18.4 KB | 20 KB (guard added here) |
 | `index.html` (inline CSS, splash markup) | 5.5 KB | 8 KB |
 | `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
 
@@ -182,12 +203,15 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
 
 ## Honest limits
 
-- **Summary model:** the optional `Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC` model (about 870 MB, from
-  Hugging Face, only after you agree and only with WebGPU) is implemented and loaded lazily in a
-  dedicated worker. It was **not downloaded or run** while building this workspace, so the
-  model-generated walkthrough/commit message path and `bench summary` have not been exercised at
-  runtime here. Everything rule-based (`summary`, `commit` draft messages, the Summariser tab)
-  works without it and is covered by tests.
+- **Summariser v2 scope (no model):** the local summary model, its worker, the `model` command,
+  the `summary.model` setting and the Hugging Face CSP entries are removed; the engine makes no
+  network request and the CSP is `connect-src 'self'`. Structure and symbol detection is
+  heuristic (masked source, brace/indent ranges, line-based rules), not a parser. Patch replies
+  must be unified diffs touching text files under `C:\home\user`; file renames and binary
+  patches are refused, and a patch applies only when every hunk matches exactly. Token counts are
+  estimates (`length / 4`). Old cached model weights are offered for deletion once on idle
+  (`model.cleanupAsked`). The section 4 budgets were measured with `bench diff` on the build
+  machine (see DECISIONS.md); the target N250 laptop was not available here.
 - **Media scope:** image conversion (`convert`) handles JPEG, PNG and WebP (AVIF is not offered
   because Chrome cannot encode it through canvas); there is no video or audio transcoding. The
   Media player tab plays whatever Chrome itself can decode (MP4/WebM/OGG audio and video, WAV,
@@ -203,18 +227,24 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
 - **Not every UI path has an automated test:** covered by Playwright are boot/splash timing and the
   ANSI Shadow logo placement, the plain missing-API message, shell commands and uploads, `nano`,
   the overlay `notepad`, previews, the pager, image/media commands, `optimize`, the benchmarks
-  (except `summary`), backup/restore/download, `eval` and its worker CSP, `check`, `bios --quick`,
-  `ping`, offline boot through the service worker, the tab strip spacing and `launch newtab`, the
-  Notepad tab, the custom Media player (queue, transport, speed, loop, shuffle, A-B loop,
-  volume/mute, image zoom/rotate/fit and slideshow) with its playlist / image-set / video-set
-  maker and persistence, the Summariser tab, `verify` (works, fetched files, filesystem data,
-  plus detecting a deleted blob and reporting it as a failure), `check`, the BIOS POST and setup
-  screens including saving a setting with F10 through the core, `--quick`, `--setup`, quitting at
-  POST, the recovery box (only `launch help` accepted, run against a simulated error and a fatal
-  missing-API start, `launch help` refused in the normal prompt) and the silent background
-  self-check. `share` clipboard links, `update` (waiting service worker), checkpoint drafts with
-  a downloaded model, and fullscreen / picture-in-picture in the player (browser UI that headless
-  Playwright does not show) were not run end to end. (The GitHub Pages deployment itself runs
+  (including `bench diff`), backup/restore/download, `eval` and its worker CSP, `check`,
+  `bios --quick`, `ping`, offline boot through the service worker, the tab strip spacing and
+  `launch newtab`, the Notepad tab, the custom Media player (queue, transport, speed, loop,
+  shuffle, A-B loop, volume/mute, image zoom/rotate/fit and slideshow) with its playlist /
+  image-set / video-set maker and persistence, the Summariser tab and drawer (buffer diff,
+  redaction and explicit unredacting, edits kept across option changes, regenerate, views,
+  wrap, hunk navigation, copy, apply patch preview and confirm), `summary` (workspace, file,
+  two checkpoints), `commit` (rule message, edit), `prompt --out` / `--copy`, `apply`
+  (good, bad and path-escaping replies), the 3,000-line +2 -2 case and hostile file content,
+  `verify` (works, fetched files, filesystem data, plus detecting a deleted blob and reporting
+  it as a failure), the full-screen BIOS (coverage of the tab strip, Boot settings saved with
+  F10 and surviving a reload, creating and using an alias, disabling/enabling a command, wiping
+  everything into a fresh slate, `bios --quick`), the recovery box (only `launch help` accepted,
+  run against a simulated error and a fatal missing-API start, `launch help` refused in the
+  normal prompt) and the silent background self-check. `share` clipboard links, `update`
+  (waiting service worker), old-model cache cleanup (no old cache exists in a fresh profile),
+  fullscreen / picture-in-picture in the player, and the drawer's virtualised diff path (diffs
+  over 2,500 rows) were not run end to end. (The GitHub Pages deployment itself runs
   through the workflow and is smoke-checked at the live URL.)
 
 ## Layout
@@ -227,17 +257,22 @@ src/ui/workspace.ts   tab strip + Notepad and Summariser tab controllers; lazy-l
 src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
 src/ui/tool.ts        ToolController interface shared by the tab controllers
 src/ui/recovery.ts    recovery box (only `launch help`), lazy-loaded with its own styles
+src/ui/prompt-drawer.ts + .css, prompt-diff-view.ts  Context Prompt Builder drawer (lazy chunk)
+src/ui/bios-screen.ts + .css  full-screen BIOS overlay (80x25 coloured frames, key forwarding)
 src/workers/verify.worker.ts  independent verify worker: checks, fetched files, storage scan, BIOS
 src/boot/verify-client.ts      lazy main-thread client for the verify worker (timeouts + restart)
 src/shell/verify-format.ts     verify/BIOS result shapes and plain-text formatting
-src/bios/             POST, setup, checks and run flow (run inside the verify worker)
-src/shell/            parser, registry, executor, core worker, protocol, perf, importer, io pool, tabs-core
+src/shell/prompt-core.ts       worker-side prompt data, prompt build, reply preview/apply, tab summary
+src/bios/             canvas, full-screen setup (aliases, commands, wipe), checks, quick POST, flow
+src/engine/           deterministic engine: normalize, myers, patience, diff, hunks, intraline,
+                      moved, mask, symbols, classify, issues, secrets, highlight, assemble, patch, report
+src/shell/            parser, registry, executor (aliases + disabled commands), core worker, protocol, perf, importer, io pool, tabs-core
 src/vfs/              journal, recovery, OPFS/IndexedDB storage, quota, tree, text cache, names
-src/commands/         beginner, media and Phase 6 commands (+ launch); advanced/ has the rest
-src/workers/          io, image, regex, llm workers
+src/commands/         beginner, media, summariser v2 (summary, commit, prompt, apply, bench diff) and the rest; advanced/ has advanced commands
+src/workers/          io, image, regex workers
 src/media/            sniffing, probing, image pool
-src/lib/              zip/ZIP64, SHA-256, CRC32, diff, calc, pool, histogram, levenshtein
-src/boot/, src/bios/  splash, capability checks, service worker, lock, idle governor, POST/setup/checks
+src/lib/              zip/ZIP64, SHA-256, CRC32, change detection helpers, calc, pool, histogram, levenshtein
+src/boot/, src/bios/  splash, capability checks, service worker, lock, idle governor, checks/setup/canvas
 src/terminal/, src/ui/ xterm setup, writer, line editor, nano buffer, preview, notepad overlay, upload gate
 scripts/              precache injection, size budget, icon generator
 tests/unit/, tests/e2e/ Vitest and Playwright suites

@@ -55,6 +55,16 @@ test('bench write sweep, read, cat, tree, memory, boot and image report real mea
   expect(image).toContain('write ms/img');
   expect(image).toContain('Warm-up was not skipped');
 
+  // The deterministic diff engine benchmark reports real timings for its cases.
+  const diff = await runOut(page, 'bench diff --count 2', 90_000);
+  expect(diff).toContain('Diff engine in the core worker');
+  expect(diff).toContain('500 lines, 10 edits');
+  expect(diff).toContain('2,000 lines, 50 edits');
+  expect(diff).toContain('2,000 lines, rewritten');
+  expect(diff).toContain('symbol map, 2,000 lines');
+  expect(diff).toMatch(/median/);
+  expect(diff).toContain('Chrome');
+
   // Benchmarks wrote only to C:\system\bench and cleaned up after themselves.
   const dir = await runOut(page, 'dir');
   expect(dir).not.toContain('bench');

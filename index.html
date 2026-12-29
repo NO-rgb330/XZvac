@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; worker-src 'self' blob:; connect-src 'self' https://huggingface.co https://*.huggingface.co https://*.hf.co; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>XZvac Command Prompt</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/xz.svg">
@@ -258,7 +258,7 @@
             <div id="sm-empty" class="tool-empty">No checkpoints yet.</div>
           </aside>
           <div class="tool-main">
-            <div class="tool-head"><span class="sm-title">Summariser</span><span id="sm-meta" class="sm-meta"></span><span class="spacer"></span><button id="sm-refresh2" class="tb-btn" type="button">Refresh</button></div>
+            <div class="tool-head"><span class="sm-title">Summariser</span><span id="sm-meta" class="sm-meta"></span><span class="spacer"></span><select id="sm-base" class="tb-btn" aria-label="Compare with" title="Compare with checkpoint"><option value="">Last checkpoint</option></select><button id="sm-prompt" class="tb-btn primary" type="button" title="Open the Context Prompt Builder">Prompt Builder</button><button id="sm-refresh2" class="tb-btn" type="button">Refresh</button></div>
             <pre id="sm-text" class="sm-text" tabindex="0" aria-label="Summary"></pre>
             <div class="sm-commit">
               <label class="sm-label" for="sm-message">Checkpoint message</label>

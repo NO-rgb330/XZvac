@@ -826,9 +826,10 @@ async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> 
     buildHash: req.buildHash,
     buildDate: req.buildDate,
     orphanAt: req.orphanAt,
-    write(text: string) {
+    commands: Array.isArray(req.commands) ? req.commands : [],
+    render(frame) {
       try {
-        const p = host.write(text) as Promise<void> | void;
+        const p = host.biosRender(frame) as Promise<void> | void;
         if (p && typeof (p as Promise<void>).then === 'function') void (p as Promise<void>).catch(() => undefined);
       } catch {
         /* the page went away */
@@ -836,6 +837,9 @@ async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> 
     },
     async enterScreen(kind) {
       return host.enterScreen(kind);
+    },
+    async wipeAll() {
+      await host.wipeAll();
     },
     async applySetting(key, value) {
       await host.applySetting(key, value);
@@ -853,9 +857,6 @@ async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> 
     },
     async requestPersistence() {
       return host.requestPersistence();
-    },
-    async size() {
-      return host.size();
     },
     async storage(): Promise<StorageView> {
       let used = 0;
@@ -892,9 +893,6 @@ async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> 
         const a = await analyze(await readDb(), await readOpfs(), false);
         for await (const r of runChecks(createChecks(a.checkEnv))) yield r;
       })();
-    },
-    aborted() {
-      return false;
     },
   };
   return runBiosFlow(env, req);

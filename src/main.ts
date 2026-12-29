@@ -15,11 +15,12 @@ import type {
   KeyStream,
   MainApi,
   PreviewRequest,
+  PromptOpenRequest,
   ScreenKind,
   TabOpenResult,
   ToolTabKind,
 } from './shell/protocol';
-import type { BiosRequest, BiosResult, CheckResult, VerifyHost, VerifyReport } from './shell/verify-format';
+import type { BiosFrame, BiosRequest, BiosResult, CheckResult, VerifyHost, VerifyReport } from './shell/verify-format';
 import type { Workspace } from './ui/workspace';
 import { toDisplay } from './shell/paths';
 import { themeFor } from './terminal/theme';
@@ -219,6 +220,20 @@ async function main(): Promise<void> {
   onRecoveryClosed = () => {
     if (!shuttingDown && !screens.active) term.focus();
   };
+  // Full-screen BIOS overlay: frames from the verify worker are rendered in order.
+  let biosRenderChain: Promise<void> = Promise.resolve();
+  const renderBiosFrame = (frame: BiosFrame | null): Promise<void> => {
+    biosRenderChain = biosRenderChain
+      .then(async () => {
+        if (shuttingDown) return;
+        const mod = await import('./ui/bios-screen');
+        mod.renderBios(frame, (key) => {
+          screens.push(key);
+        });
+      })
+      .catch(() => undefined);
+    return biosRenderChain;
+  };
 
   let unsavedJobs = false;
   let notepadDirty = false;
@@ -378,6 +393,7 @@ async function main(): Promise<void> {
   }
 
   let verifyRunning = false;
+  let autoVerifyOn = true;
   /**
    * Background self-check in the independent verify worker shortly after the prompt
    * appears. Only hard failures (missing blobs, index damage, missing files) open the
@@ -436,9 +452,9 @@ async function main(): Promise<void> {
     setTimeout(() => {
       if (!shuttingDown) void ensureWorkspace().catch(() => undefined);
     }, 60);
-    // Independent self-check once the prompt is up and boot traffic has settled.
+    // Independent self-check once the prompt is up and boot traffic has settled (verify.auto).
     setTimeout(() => {
-      if (!shuttingDown) void autoVerify();
+      if (!shuttingDown && autoVerifyOn) void autoVerify();
     }, 4500);
     // Idle work after boot: memory sample, update check, orphan scan happens in core.releaseIdle.
     setTimeout(() => {
@@ -707,6 +723,41 @@ async function main(): Promise<void> {
     setTitle(title: string) {
       document.title = title || 'XZvac Command Prompt';
     },
+    async copyText(text: string): Promise<boolean> {
+      return copyText(text);
+    },
+    clearLocalData() {
+      try {
+        const remove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && (k.startsWith('xzvac:') || k.startsWith('xzvac-'))) remove.push(k);
+        }
+        for (const k of remove) localStorage.removeItem(k);
+      } catch {
+        /* storage blocked */
+      }
+      try {
+        const remove: string[] = [];
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
+          if (k && k.startsWith('xzvac')) remove.push(k);
+        }
+        for (const k of remove) sessionStorage.removeItem(k);
+      } catch {
+        /* storage blocked */
+      }
+    },
+    async openPrompt(req: PromptOpenRequest): Promise<void> {
+      idlePoke();
+      try {
+        const { openPromptDrawer } = await import('./ui/prompt-drawer');
+        await openPromptDrawer(core.api as unknown as CoreApi, req);
+      } catch (e) {
+        editor.notice(`The Prompt Builder could not open: ${(e as Error)?.message ?? String(e)}`);
+        throw e;
+      }
+    },
     setUploads(on: boolean) {
       setUploads(on);
     },
@@ -735,11 +786,14 @@ async function main(): Promise<void> {
         return { ok: false, error: `The verify worker could not load: ${(e as Error)?.message ?? String(e)}` };
       }
       const host: VerifyHost = {
-        write(text: string) {
-          writer.write(text);
+        biosRender(frame) {
+          return renderBiosFrame(frame);
         },
         enterScreen(kind) {
-          return mainApi.enterScreen(kind);
+          // The full-screen BIOS overlay pushes keys into the same ScreenBridge the
+          // pager and nano use, so the worker reads them through a proxied KeyStream.
+          idlePoke();
+          return Promise.resolve(Comlink.proxy(screens.enter(kind)));
         },
         applySetting(key, value) {
           mainApi.applySetting(key, value);
@@ -749,14 +803,19 @@ async function main(): Promise<void> {
         },
         clientInfo: () => mainApi.clientInfo(),
         requestPersistence: () => mainApi.requestPersistence(),
-        size: async () => ({ cols: term.cols, rows: term.rows }),
+        async wipeAll() {
+          // Delete every file, checkpoint, setting and alias, then reload with a fresh vault.
+          await core.api.wipeAll();
+          setTimeout(() => location.reload(), 700);
+        },
       };
-      const res = await client.runBios(req, host);
-      if (!res.ok) {
-        // Never leave the terminal stuck on the BIOS alternate screen after a worker error.
+      try {
+        return await client.runBios(req, host);
+      } finally {
+        // Always take the overlay down, even when the worker failed mid-screen.
+        void renderBiosFrame(null);
         screens.dismiss();
       }
-      return res;
     },
     applySetting(key: string, value: unknown) {
       switch (key) {
@@ -919,6 +978,7 @@ async function main(): Promise<void> {
     } catch {
       /* ignore */
     }
+    void renderBiosFrame(null);
     const moved = document.getElementById('moved-screen') as HTMLElement;
     moved.textContent = 'XZvac moved to another tab.\n\nThis tab stopped so your files are never changed in two places. You can close it.';
     moved.hidden = false;
@@ -950,6 +1010,7 @@ async function main(): Promise<void> {
   }
 
   splashSettingOn = report.splash;
+  autoVerifyOn = report.verifyAuto !== false;
   if (!splashSettingOn) document.body.classList.add('splash-off');
   if (!isolated) {
     report.warnings.push('Running without cross-origin isolation. Threads and the memory meter are unavailable; check reports details.');

@@ -33,18 +33,19 @@ Type `help <command>` in XZvac for details.
 | `import` | upload | In and out | Adds files from your computer | `import [folder]` | core worker |
 | `restore` |  | In and out | Loads files from an XZvac backup zip | `restore` | lazy chunk |
 | `share` |  | In and out | Copies a temporary local link to a file | `share <file>` | core worker |
-| `bios` |  | System | Opens the BIOS-style setup utility | `bios` | lazy chunk |
+| `bios` |  | System | Opens the full-screen BIOS setup utility immediately | `bios [--quick] [--theme gray\|blue]` | lazy chunk |
 | `check` | syscheck | System | Tests that everything works | `check` | lazy chunk |
 | `commit` |  | System | Saves a checkpoint with a message | `commit [-m "message"]` | lazy chunk |
 | `jobs` | tasklist | System | Lists running jobs | `jobs` | core worker |
 | `kill` | taskkill | System | Stops a running job | `kill <id>` | core worker |
 | `memory` |  | System | Shows memory use | `memory` | lazy chunk |
 | `perf` |  | System | Shows measured performance numbers | `perf` | core worker |
+| `prompt` |  | System | Opens the Context Prompt Builder for any AI chat | `prompt [file] [--copy] [--preset review] [--tokens 8k] [--out file]` | lazy chunk |
 | `reset` |  | System | Permanently deletes everything XZvac stores | `reset` | core worker |
 | `search` | find | System | Finds files by name | `search <text>` | core worker |
 | `size` | du | System | Shows how big a folder is | `size [folder]` | core worker |
 | `space` | df | System | Shows how much room is left | `space` | core worker |
-| `summary` |  | System | Shows what changed since the last checkpoint | `summary [file]` | lazy chunk |
+| `summary` |  | System | Shows what changed since the last checkpoint | `summary [file \| <a> <b>]` | lazy chunk |
 | `tree` |  | System | Draws your folders as a tree | `tree [folder]` | core worker |
 | `update` |  | System | Restarts with a waiting app version | `update` | core worker |
 | `verify` |  | System | Verifies the app, every fetched file and all filesystem data | `verify [--json] [--out file]` | lazy chunk |
@@ -65,6 +66,7 @@ Type `help <command>` in XZvac for details.
 | Command | Aliases | Group | What it does | Usage | Load |
 |---|---|---|---|---|---|
 | `trace` |  | Developer | Prints per-phase timings for one command | `trace <command...>` | lazy chunk |
+| `apply` |  | Files | Applies a unified-diff reply (from a file) after a checkpoint | `apply <reply.txt>` | lazy chunk |
 | `diff` |  | Files | Compares two text files | `diff <a> <b>` | lazy chunk |
 | `dupes` |  | Files | Finds duplicate files by size, head and full hash | `dupes [folder]` | lazy chunk |
 | `fsck` | chkdsk | Files | Checks blob and index integrity | `fsck [--repair]` | lazy chunk |
@@ -82,10 +84,9 @@ Type `help <command>` in XZvac for details.
 | `probe` |  | Media | Reads image and media headers without decoding | `probe <file>` | lazy chunk |
 | `rotate` |  | Media | Rotates an image by 90, 180 or 270 degrees | `rotate <image> <degrees>` | lazy chunk |
 | `thumbnail` |  | Media | Creates a thumbnail JPEG using the image worker pool | `thumbnail <image> [--size 256]` | lazy chunk |
-| `bench` |  | System | Measures real disk, image, cat, tree and memory speed | `bench write --files 50 --size 5MB` | lazy chunk |
+| `bench` |  | System | Measures real disk, image, cat, tree, memory, boot and diff-engine speed | `bench write --files 50 --size 5MB` | lazy chunk |
 | `env` |  | System | Shows HOME, USER, PWD and version | `env` | lazy chunk |
 | `log` |  | System | Shows the on-device system log | `log [--tail 50] [--level warn] [--commits]` | lazy chunk |
-| `model` |  | System | Shows or removes the downloaded summary model | `model status\|remove` | lazy chunk |
 | `mount` |  | System | Shows the storage backends in use | `mount` | lazy chunk |
 | `net` |  | System | Shows the online state and connection hints | `net` | lazy chunk |
 | `ping` |  | System | Times HTTPS requests to the XZvac host (not ICMP) | `ping [-c 4]` | lazy chunk |

@@ -518,7 +518,7 @@ test('Summariser tab shows rule-based changes and issues, saves checkpoints and 
   await expect(page.locator('#sm-text')).toContainText('notes.txt');
   await expect(page.locator('#sm-text')).toContainText('todo.txt');
   await expect(page.locator('#sm-text')).toContainText('Possible issues');
-  await expect(page.locator('#sm-text')).toContainText('TODO/FIXME');
+  await expect(page.locator('#sm-text')).toContainText('TODO marker');
   await expect(page.locator('#sm-text')).toContainText('Suggested checkpoint message');
   await expect(page.locator('#sm-meta')).toHaveText('2 files changed, +2 -0');
   const draft = await page.locator('#sm-message').inputValue();

@@ -24,7 +24,7 @@ async function chooseZip(page: import('@playwright/test').Page, command: string,
   await page.waitForTimeout(250);
 }
 
-test('commit, summary and log --commits work without the summary model', async ({ page }) => {
+test('commit, summary and log --commits work with the rule-based engine', async ({ page }) => {
   test.setTimeout(120_000);
   await boot(page);
   await importFiles(page, [textFile('notes.txt', NOTES)]);
@@ -53,7 +53,7 @@ test('commit, summary and log --commits work without the summary model', async (
   expect(summary).toContain('FILE');
   expect(summary).toContain('notes.txt');
   expect(summary).toContain('new.txt');
-  expect(summary).toContain('Walkthrough');
+  expect(summary).toContain('Suggested commit');
   expect(summary).toContain('Possible issues');
 
   const one = await runOut(page, 'summary notes.txt', 60_000);

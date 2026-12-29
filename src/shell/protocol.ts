@@ -1,4 +1,5 @@
 import type { BiosRequest, BiosResult, CheckResult, VerifyReport } from './verify-format';
+import type { FileReport } from '../engine/types';
 
 export interface ClientInfo {
   chrome: string;
@@ -36,6 +37,12 @@ export interface MainApi {
   /** Add (or switch to) a tool tab: notepad, media player or summariser. */
   openTab(kind: ToolTabKind): Promise<TabOpenResult>;
   applySetting(key: string, value: unknown): void;
+  /** Open the Context Prompt Builder drawer for a Notepad buffer / file / workspace. */
+  openPrompt(req: PromptOpenRequest): Promise<void>;
+  /** Copy text to the clipboard (returns false when the browser refuses). */
+  copyText(text: string): Promise<boolean>;
+  /** Remove XZvac's own localStorage/sessionStorage keys (media prefs, drafts, prompts). */
+  clearLocalData(): void;
   /** Run the full self-check (works, fetched files, filesystem data) in the independent verify worker. */
   runVerify(): Promise<VerifyReport>;
   /** Run only the standard "does everything work" checks in the verify worker. */
@@ -170,6 +177,8 @@ export interface BootReport {
   warnings: string[];
   /** Whether the decorative splash minimum should be shown (settings splash on). */
   splash: boolean;
+  /** Whether the one-shot background self-check runs after the prompt (setting verify.auto). */
+  verifyAuto: boolean;
 }
 
 export interface ImportReport {
@@ -204,6 +213,111 @@ export interface CoreApi {
   tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean): Promise<TabWriteText>;
   tabListMedia(): Promise<TabMediaFile[]>;
   tabOpenMedia(path: string): Promise<TabOpenMedia>;
-  tabSummary(): Promise<TabSummaryResult>;
+  tabSummary(baseSnapshotId?: string): Promise<TabSummaryResult>;
   tabCommit(message: string): Promise<TabCommitResult>;
+  // Deterministic diff / prompt engine (Summariser v2). Runs in the core worker, lazily.
+  promptData(input: PromptInput): Promise<PromptData>;
+  promptBuild(input: PromptInput, options: PromptBuildOptions): Promise<PromptBuildOutput>;
+  replyPreview(text: string): Promise<ReplyPreviewResult>;
+  replyApply(text: string): Promise<ReplyApplyResult>;
+  /** Read one setting (defaults live in the core worker). */
+  getSetting(key: string): Promise<unknown>;
+  /** Delete all filesystem data and start a fresh slate (used by BIOS). */
+  wipeAll(): Promise<void>;
+}
+
+export type PromptTarget = 'buffer' | 'saved';
+
+export interface PromptInput {
+  /** '' for an untitled buffer or (without a buffer) the whole workspace. */
+  path: string;
+  /** Unsaved Notepad text; when present the comparison target is the buffer. */
+  buffer?: string;
+  cursorLine?: number;
+  /** Default: latest checkpoint. */
+  baseSnapshotId?: string;
+  /** 'buffer' or 'saved'. Default: buffer when one is supplied, otherwise saved. */
+  target?: PromptTarget;
+  /** 0 means the full file. Default 3. */
+  contextLines?: number;
+}
+
+export interface PromptData {
+  files: FileReport[];
+  oldText: string;
+  newText: string;
+  history: Array<{ id: string; message: string; at: number }>;
+  texts: Record<string, { oldText: string; newText: string }>;
+  baseId: string | null;
+  baseMessage: string | null;
+  baseAt: number | null;
+  hasCheckpoint: boolean;
+  target: PromptTarget | 'workspace';
+  path: string;
+  cursorLine?: number;
+  rulesOff: string;
+  contextLines: number;
+  testChanged: boolean;
+  truncated?: string;
+}
+
+export interface PromptBuildOptions {
+  preset: string;
+  customObjective?: string;
+  tokens: string;
+  includeSymbols: boolean;
+  includeTokens: boolean;
+  includeFullFile: boolean;
+  /** Path → include (default true). */
+  files?: Record<string, boolean>;
+  /** Path → hunk indexes left out. */
+  excludedHunks?: Record<string, number[]>;
+  redactSecrets?: boolean;
+}
+
+export interface PromptBuildOutput {
+  markdown: string;
+  tokens: number;
+  chars: number;
+  dropped: string[];
+  sections: Array<{ id: string; title: string; kept: boolean }>;
+  secrets: Array<{ kind: string; section: string; line: number }>;
+  redacted: boolean;
+  trimmed: boolean;
+  excludedHunks: string[];
+}
+
+export interface PromptOpenRequest {
+  input: PromptInput;
+  preset?: string;
+  tokens?: string;
+  view?: 'split' | 'diff' | 'prompt';
+}
+
+export interface ReplyPreviewFile {
+  path: string;
+  ok: boolean;
+  errors: string[];
+  added: number;
+  removed: number;
+  isNew: boolean;
+  isDelete: boolean;
+  preview?: FileReport;
+}
+
+export interface ReplyPreviewResult {
+  ok: boolean;
+  errors: string[];
+  files: ReplyPreviewFile[];
+  added: number;
+  removed: number;
+}
+
+export interface ReplyApplyResult {
+  ok: boolean;
+  errors: string[];
+  applied: string[];
+  checkpoint?: { id: string; message: string };
+  added: number;
+  removed: number;
 }

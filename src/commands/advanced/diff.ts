@@ -1,10 +1,10 @@
 import type { Ctx } from '../../shell/context';
 import { CliError, XzError } from '../../shell/errors';
 import { sanitize } from '../../shell/format';
-import { unifiedDiff } from '../../lib/diff';
+import { computeFileReport } from '../../engine/report';
+import { toUnified } from '../../engine/hunks';
 import { findNode } from '../helpers';
-import { loadText, splitLines } from '../textutil';
-import type { Inode } from '../../vfs/types';
+import { loadText } from '../textutil';
 
 const LIMIT = 5 * 1024 * 1024;
 
@@ -17,15 +17,13 @@ function colorLine(line: string): string {
   return clean;
 }
 
-async function linesOf(ctx: Ctx, input: string): Promise<{ name: string; lines: string[]; node: Inode }> {
+async function textOf(ctx: Ctx, input: string): Promise<{ name: string; text: string }> {
   const { node } = findNode(ctx, input);
   if (!node) throw new XzError('notFound', input);
   if (node.type !== 'file') throw new XzError('isDir', input);
-  if (node.size > LIMIT) {
-    throw new CliError(`'${node.name}' is over the 5 MB limit for diff.`);
-  }
+  if (node.size > LIMIT) throw new CliError(`'${node.name}' is over the 5 MB limit for diff.`);
   const tf = await loadText(ctx.vfs, node, { maxBytes: LIMIT, maxBytesMessage: `'${node.name}' is over the 5 MB limit for diff.` });
-  return { name: node.name, lines: splitLines(tf.text), node };
+  return { name: node.name, text: tf.text };
 }
 
 export default {
@@ -34,15 +32,28 @@ export default {
     if (!aInput || !bInput || ctx.args.rest.length > 2) {
       throw new CliError("That's not quite right. Try: diff old.txt new.txt");
     }
-    const a = await linesOf(ctx, aInput);
-    const b = await linesOf(ctx, bInput);
-    const raw = unifiedDiff(a.name, b.name, a.lines, b.lines, 3);
-    if (!raw) {
+    const a = await textOf(ctx, aInput);
+    const b = await textOf(ctx, bInput);
+    const report = computeFileReport({
+      path: b.name,
+      ...(a.name !== b.name ? { oldPath: a.name } : {}),
+      kind: 'modified',
+      oldText: a.text,
+      newText: b.text,
+      testChanged: true,
+    });
+    const unified = toUnified(b.name, report.hunks, report.ends, 'modified');
+    if (!unified) {
+      if (report.invisible.length) {
+        ctx.out(`Invisible change only: ${report.invisible.join('; ')}.\n`);
+        return 1;
+      }
       ctx.out('No differences.\n');
       return 0;
     }
     let out = '';
-    for (const line of raw.replace(/\n$/, '').split('\n')) out += colorLine(line) + '\n';
+    if (report.invisible.length) out += `Invisible change: ${report.invisible.join('; ')}.\n`;
+    for (const line of unified.replace(/\n$/, '').split('\n')) out += colorLine(line) + '\n';
     ctx.out(out);
     return 1;
   },

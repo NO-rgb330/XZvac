@@ -1,0 +1,5 @@
+/* Full-screen BIOS takeover: covers the tab strip and terminal, IBM VGA only. */
+#bios-full { position:fixed; inset:0; z-index:85; display:flex; align-items:center; justify-content:center; background:#000000; overflow:hidden; user-select:none; cursor:default; }
+#bios-grid { flex:none; font-family:var(--vga); white-space:pre; }
+.bios-row { height:1em; line-height:1em; overflow:hidden; white-space:pre; }
+.bios-run { white-space:pre; }
