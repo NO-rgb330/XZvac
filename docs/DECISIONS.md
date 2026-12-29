@@ -147,11 +147,14 @@ Consolas option and the non-tabbed layout are gone.
   glyphs `ª º ° •`. `vite.config.ts` now inlines the art as plain monochrome text (the old
   coloured spans and compact fallback are gone); `src/boot/splash.ts` paints the art and two
   glitch copies.
-- **Splash animation:** CSS keyframes driven by a `.go` class added in `createSplash()` so every
-  timing shares one start point: `skull-in` (0.8 s clip-path wipe from the top, brightness
-  flicker and tiny horizontal jitter, no blur), two glitch copies (`#splash-g1` / `#splash-g2`,
-  red/cyan, 3.2 s step-timed clipped slices at 2-6% and around 63-66%), a hard-edged scan band
-  (`steps(24)` sweep every 2.6 s) and a scanline overlay.
+- **Splash animation (finite, capped at 5 s):** CSS keyframes driven by a `.go` class added in
+  `createSplash()` so every timing shares one start point: `skull-in` (one 0.8 s clip-path wipe
+  from the top, brightness flicker and tiny horizontal jitter, no blur, `both`), two glitch
+  copies (`#splash-g1` / `#splash-g2`, red/cyan `steps(1,end)` 2.2 s, delay 0.55 s, **2
+  iterations**, clipped slices at 2-6% and 63-66% of each cycle -> last burst ends at 4.95 s),
+  a hard-edged scan band (`steps(24)` 2.2 s, delay 0.45 s, **2 iterations** -> ends at 4.85 s)
+  and a scanline overlay. Nothing uses `infinite`; the `.leaving` state also sets
+  `animation: none` on every splash layer so no animation can outlive the intro.
 - **Logo - ANSI Shadow wordmark:** `#splash-word` holds "XZvac" as block art in FIGlet's ANSI
   Shadow style (41 columns x 6 rows, built from `█` plus `╔ ═ ╗ ║ ╚ ╝`, embedded statically in
   `index.html`). It sits completely underneath the skull (stage top 16.55em, height 3.36em,
@@ -159,13 +162,21 @@ Consolas option and the non-tabbed layout are gone.
   `#c9c9c9` colour as the skull and two hard same-colour text-shadows (0.07em right and down)
   that close hairline seams between adjacent block cells; there is no blur or soft glow. The
   `word-in` animation fades opacity 0 -> 1 over 1.5 s after a 2 s delay
-  (`WORD_DELAY_MS = 2000`, `WORD_FADE_MS = 1500`, `SPLASH_REVEAL_MS = 3600`; the CSS values are
-  identical). The splash is held for the full reveal measured from creation; keys typed during
-  it are still buffered for the prompt. With `prefers-reduced-motion: reduce` animations are
-  disabled, the final state is shown immediately and the hold is 800 ms. The stage reserves the
-  logo height (`margin-bottom: 3.91em`) and scales with `clamp(11px, 4.4vmin, 54px)` so the
-  whole composition (19.91em: 16em skull + 0.55em gap + 3.36em logo) fits common viewport
-  heights. Boot step text still appears after 5 s and fatal messages replace the stage.
+  (`WORD_DELAY_MS = 2000`, `WORD_FADE_MS = 1500`; the CSS values are identical).
+- **5 second hard cap:** `SPLASH_TOTAL_MS = 5000`. `main.ts` arms one timer at startup, before
+  waiting for the service worker or the core worker; when it fires, `onSplashClosed()` hides the
+  splash, marks `splashDone` and stops the step timer. If boot has already printed the banner it
+  starts the prompt immediately; if boot is still running, the splash still closes at 5 s and
+  `enterPrompt()` runs the moment boot finishes, so a slow boot can never keep the looping
+  visuals on screen. The stage step line ("Starting XZvac and loading your files...") is shown
+  after `SPLASH_STEP_MS = 4200`, just before the cap. Keys typed during the splash are buffered
+  and replayed into the prompt. While the "already open in another tab" message is waiting for
+  `Y` the timer is paused; it is replaced by an immediate splash close after takeover. Error
+  messages (missing API, failed boot, failed takeover) cancel the timer so they stay on screen.
+  With `prefers-reduced-motion: reduce` animations are disabled, the final state is shown
+  immediately and the cap is 800 ms. The stage reserves the logo height
+  (`margin-bottom: 3.91em`) and scales with `clamp(11px, 4.4vmin, 54px)` so the whole
+  composition (19.91em: 16em skull + 0.55em gap + 3.36em logo) fits common viewport heights.
 
 ## Storage, journal and crashes
 
@@ -297,7 +308,8 @@ Consolas option and the non-tabbed layout are gone.
   `launch` argument parsing.
 - **End-to-end (`npm run e2e`, Playwright, 29 tests in real Chrome):** splash timing and layout
   (6-row ANSI Shadow logo lines, not covered by the skull, centred below it, 2 s delay, 1.5 s
-  fade, opacity and colour checks) + banner + prompt + absence of window chrome, plain
+  fade, opacity and colour checks, finite two-cycle glitch/scan animations, and the splash
+  closing at about 5 s rather than looping) + banner + prompt + absence of window chrome, plain
   missing-API message, clean boot check, shell commands/help, upload gate and real file chooser
   imports, `findstr`/`hash`/`wc`/`head`/`tail`/`copy`/`ren`/`which`, `space`, `reset` prompt,
   `more` pager, `ping`, `nano` layout/edit/save/dirty prompt/search/undo, `notepad` overlay

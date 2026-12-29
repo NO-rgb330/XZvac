@@ -8,6 +8,8 @@ is uploaded, and the app keeps working offline after the first visit.
   with a short CRT reveal, RGB glitch copies and a hard scan sweep. The block-art wordmark
   `XZvac` (ANSI Shadow style, built from `█` and double-line box characters) sits underneath the
   skull, never covered by it, and fades in over 1.5 s starting 2 s after the skull appears.
+  The glitch and scan bursts are finite (two cycles each) and the whole intro ends at the
+  5-second mark, when the prompt appears.
 - **Workspace:** the command line fills the whole tab; there is no window title bar, minimise,
   maximise or close button. A thin tab strip holds the **Command Prompt** tab (it cannot be
   closed), a `+` button with a small dropdown for **Notepad**, **Media player** and
@@ -152,7 +154,7 @@ Image benchmark: 10 images (source 1920x1080, max 1920, WebP quality 0.75, 4 wor
 
 No other performance claims are made. The splash is decorative and is not part of the startup
 measurement shown by `perf`/`version`; `perf` measures readiness (which now includes playing the
-~3.6 s intro before the prompt is shown).
+5 s intro before the prompt is shown).
 
 ## Honest limits
 

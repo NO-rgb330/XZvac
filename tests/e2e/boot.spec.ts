@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { boot, bufferText, run, runOut } from './helpers';
 
-test('shows the new skull splash, fades in XZvac behind it after 2 s, then the prompt', async ({ page }) => {
+test('shows the skull splash, fades in the ANSI Shadow XZvac logo after 2 s, and ends at 5 s', async ({ page }) => {
   await page.goto('/');
   // The splash is plain HTML in index.html, so the skull is there before any module runs.
   await expect(page.locator('#splash')).toBeVisible();
@@ -88,9 +88,18 @@ test('shows the new skull splash, fades in XZvac behind it after 2 s, then the p
   });
   expect(wordFinal === '1' || wordFinal === '0.92').toBe(true);
 
-  // The splash is not removed before the reveal has played out (2 s delay + fade).
+  // The glitch and scan bursts are finite (two cycles each), never an endless loop.
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById('splash-g1')!).animationIterationCount)).toBe('2');
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById('splash-g2')!).animationIterationCount)).toBe('2');
+  expect(
+    await page.evaluate(() => getComputedStyle(document.getElementById('splash-scan')!, '::before').animationIterationCount),
+  ).toBe('2');
+
+  // The whole intro is capped at 5 s: not before the reveal and not looping past it.
   await page.waitForFunction(() => window.__xzvac?.ready?.() === true, undefined, { timeout: 45_000 });
-  expect(Date.now() - goAt).toBeGreaterThan(3100);
+  const elapsed = Date.now() - goAt;
+  expect(elapsed).toBeGreaterThan(4200);
+  expect(elapsed).toBeLessThan(7000);
   await expect(page.locator('#splash')).toBeHidden();
 
   // There is no window title bar any more: the tab strip starts the full-tab workspace.

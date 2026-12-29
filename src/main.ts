@@ -2,7 +2,7 @@ import * as Comlink from 'comlink';
 import { fatalMessage, missingFeatures } from './boot/assert';
 import { formatMB, idleGovernor, memoryMB } from './boot/idle';
 import { acquireWriterLock } from './boot/lock';
-import { createSplash, holdSplash, SPLASH_REVEAL_MS } from './boot/splash';
+import { createSplash, SPLASH_STEP_MS, SPLASH_TOTAL_MS } from './boot/splash';
 import { applyUpdate as applySwUpdate, checkForUpdate, ensureIsolated, onUpdateReady } from './boot/sw';
 import type {
   BootReport,
@@ -38,6 +38,8 @@ import {
 } from './ui/upload-gate';
 
 const version = __VERSION__;
+/** Set when a fatal startup message replaces the splash, so the intro timer never hides it. */
+let fatalSplash = false;
 const LOCKED_MESSAGE =
   'XZvac is already open in another tab.\nPress Y to move it here (the other tab will stop), or close this tab.';
 
@@ -61,6 +63,24 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Splash lifecycle: the intro ends exactly once, no later than the 5 second cap,
+  // whether or not boot has finished. Keys pressed meanwhile are buffered for the prompt.
+  let splashClosed = false;
+  let splashDone = false;
+  let splashTimer: ReturnType<typeof setTimeout> | undefined;
+  let stepTimer: ReturnType<typeof setTimeout> | undefined;
+  let bootFinished = false;
+  let promptStarted = false;
+  const typedDuringSplash: string[] = [];
+
+  // Start the 5 second clock now, before waiting for the service worker or the core.
+  armSplashTimer(reduceMotion ? 800 : SPLASH_TOTAL_MS);
+  if (!reduceMotion) {
+    stepTimer = setTimeout(() => {
+      if (!splashClosed) splash.setStep('Starting XZvac and loading your files...');
+    }, SPLASH_STEP_MS);
+  }
+
   const perf0 = performance.now();
   const longTasks: number[] = [];
   try {
@@ -81,6 +101,8 @@ async function main(): Promise<void> {
   // ------------------------------------------------------------ single writer
   let haveLock = await acquireWriterLock(false);
   if (!haveLock) {
+    // The "already open" message must stay until the user answers, so pause the intro timer.
+    stopSplashTimers();
     showLocked(splash);
     await waitForY();
     haveLock = await acquireWriterLock(true);
@@ -88,16 +110,16 @@ async function main(): Promise<void> {
       splash.showMessage('Could not take over from the other tab. Close this tab and try again.');
       return;
     }
+    // Takeover accepted: close the message splash now; the prompt appears when boot finishes.
+    onSplashClosed();
   } else {
-    // First boot: the splash art is already inline. Keep the compact art on phones.
+    // First boot: the splash art is already inline.
     splash.refreshArt();
   }
 
   document.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ------------------------------------------------------------------ splash keys
-  const typedDuringSplash: string[] = [];
-  let splashDone = false;
   window.addEventListener(
     'keydown',
     (e) => {
@@ -109,10 +131,6 @@ async function main(): Promise<void> {
     },
     true,
   );
-
-  const stepTimer = setTimeout(() => {
-    if (!splashDone) splash.setStep('Starting XZvac and loading your files...');
-  }, 5000);
 
   // -------------------------------------------------------------- terminal + UI
   let fontSize = 16;
@@ -245,6 +263,77 @@ async function main(): Promise<void> {
 
   const history = new History();
   const editor = new LineEditor(host, history.all());
+
+  // ------------------------------------------------------------ splash lifecycle
+  function stopSplashTimers(): void {
+    if (splashTimer !== undefined) {
+      clearTimeout(splashTimer);
+      splashTimer = undefined;
+    }
+    if (stepTimer !== undefined) {
+      clearTimeout(stepTimer);
+      stepTimer = undefined;
+    }
+  }
+
+  /** Close the splash once. If boot has already printed the banner, start the prompt now. */
+  function onSplashClosed(): void {
+    if (splashClosed || fatalSplash) return;
+    splashClosed = true;
+    splashDone = true;
+    stopSplashTimers();
+    splash.hide();
+    if (bootFinished) void enterPrompt();
+  }
+
+  /** Arrange for the splash to close when `ms` have passed since it first appeared. */
+  function armSplashTimer(ms: number): void {
+    if (splashTimer !== undefined) clearTimeout(splashTimer);
+    const remaining = Math.max(0, ms - (performance.now() - splashShownAt));
+    splashTimer = setTimeout(() => {
+      splashTimer = undefined;
+      onSplashClosed();
+    }, remaining);
+  }
+
+  /** Runs once, after both the splash has closed and the boot banner has been painted. */
+  async function enterPrompt(): Promise<void> {
+    if (promptStarted || !bootFinished || !splashClosed) return;
+    promptStarted = true;
+    term.focus();
+    editor.start();
+    try {
+      history.set(await core.api.getHistory());
+      editor.setHistory(history.all());
+    } catch {
+      /* history is a convenience */
+    }
+    // Replay anything typed during the splash into the prompt.
+    for (const k of typedDuringSplash) {
+      if (k === '\r') break;
+      await editor.key(k);
+    }
+    typedDuringSplash.length = 0;
+    try {
+      sessionStorage.setItem('xzvac-booted', '1');
+    } catch {
+      /* ignore */
+    }
+    // Load the tab tools in the background so the + button and launch react at once.
+    setTimeout(() => {
+      if (!shuttingDown) void ensureWorkspace().catch(() => undefined);
+    }, 60);
+    // Idle work after boot: memory sample, update check, orphan scan happens in core.releaseIdle.
+    setTimeout(() => {
+      if (!shuttingDown) void measureMemory();
+    }, 35_000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !shuttingDown) void checkForUpdate();
+    });
+    setTimeout(() => {
+      if (!shuttingDown) void checkForUpdate();
+    }, 20_000);
+  }
 
   // Read-only hook for the automated tests: the WebGL renderer keeps no text in the DOM.
   Object.defineProperty(window, '__xzvac', {
@@ -696,7 +785,7 @@ async function main(): Promise<void> {
   try {
     report = await core.api.boot(Comlink.proxy(mainApi));
   } catch (e) {
-    clearTimeout(stepTimer);
+    stopSplashTimers();
     splash.showMessage(`XZvac could not start its core worker.\n\n${(e as Error)?.message ?? String(e)}\n\nTry reloading. If it keeps happening, your browser storage may be blocked.`);
     return;
   }
@@ -721,49 +810,21 @@ async function main(): Promise<void> {
   writer.write('\n');
   await writer.whenPainted();
 
-  clearTimeout(stepTimer);
   const readyAt = performance.now();
   if (cold) readyColdMs = Math.round(readyAt);
   else readyWarmMs = Math.round(readyAt);
   performance.mark('xz:ready');
   void perf0;
 
-  // Hold the splash until the skull reveal and the word fade-in (2 s delay + fade) have played.
-  const minMs = splashSettingOn ? (reduceMotion ? 800 : SPLASH_REVEAL_MS) : 0;
-  await holdSplash(Promise.resolve(), minMs, splashShownAt);
-  splash.hide();
-  splashDone = true;
-  term.focus();
-  editor.start();
-  history.set(await core.api.getHistory());
-  editor.setHistory(history.all());
-  // Load the tab tools in the background so the + button and launch react at once.
-  setTimeout(() => {
-    if (!shuttingDown) void ensureWorkspace().catch(() => undefined);
-  }, 60);
-
-  // Replay anything typed during the splash into the prompt.
-  for (const k of typedDuringSplash) {
-    if (k === '\r') break;
-    await editor.key(k);
+  bootFinished = true;
+  if (!splashSettingOn) {
+    // Splash turned off in settings: no intro to wait for.
+    onSplashClosed();
+  } else if (splashClosed) {
+    // The 5 second cap (or reduced-motion cap) already closed the splash while we booted.
+    void enterPrompt();
   }
-
-  try {
-    sessionStorage.setItem('xzvac-booted', '1');
-  } catch {
-    /* ignore */
-  }
-
-  // Idle work after boot: memory sample, update check, orphan scan happens in core.releaseIdle.
-  setTimeout(() => {
-    if (!shuttingDown) void measureMemory();
-  }, 35_000);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && !shuttingDown) void checkForUpdate();
-  });
-  setTimeout(() => {
-    if (!shuttingDown) void checkForUpdate();
-  }, 20_000);
+  // Otherwise the splash timer closes it at the 5 second mark and calls enterPrompt().
 }
 
 function showLocked(splash: ReturnType<typeof createSplash>): void {
@@ -783,11 +844,13 @@ function waitForY(): Promise<void> {
 }
 
 void main().catch((e) => {
+  fatalSplash = true;
   const msg = document.getElementById('splash-msg');
   const splashEl = document.getElementById('splash');
   if (msg && splashEl) {
     splashEl.hidden = false;
-    splashEl.querySelectorAll('#splash-art, #splash-step').forEach((el) => ((el as HTMLElement).hidden = true));
+    splashEl.classList.remove('go', 'leaving');
+    splashEl.querySelectorAll('#splash-stage, #splash-step').forEach((el) => ((el as HTMLElement).hidden = true));
     msg.hidden = false;
     msg.textContent = `XZvac could not start.\n\n${(e as Error)?.message ?? String(e)}`;
   }

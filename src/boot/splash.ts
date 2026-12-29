@@ -4,8 +4,10 @@ import art from 'virtual:skull-art';
 export const WORD_DELAY_MS = 2000;
 /** How long the word takes to fade in fully. */
 export const WORD_FADE_MS = 1500;
-/** Minimum time the splash stays up once it has started, so the whole reveal is seen. */
-export const SPLASH_REVEAL_MS = WORD_DELAY_MS + WORD_FADE_MS + 100;
+/** The whole intro - reveal, logo fade, all glitch/scan bursts and the hold - ends 5 s after it starts. */
+export const SPLASH_TOTAL_MS = 5000;
+/** If boot has not finished by now, the "Starting..." line is shown just before the splash closes. */
+export const SPLASH_STEP_MS = 4200;
 
 const ART = art.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
 
@@ -80,16 +82,4 @@ export function createSplash(): SplashController {
       return hidden || el.hidden;
     },
   };
-}
-
-/**
- * Hold the splash until the reveal animation has played and (if the app is not ready
- * yet) until `ready` resolves. The reveal is never cut short by a key press: keys and
- * clicks during it are buffered / ignored, so the skull and the word are always seen.
- */
-export function holdSplash(ready: Promise<void>, minMs: number, shownAt = performance.now()): Promise<void> {
-  if (minMs <= 0) return ready;
-  const remaining = Math.max(0, minMs - (performance.now() - shownAt));
-  const wait = new Promise<void>((resolve) => setTimeout(resolve, remaining));
-  return Promise.all([ready, wait]).then(() => undefined);
 }

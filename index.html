@@ -62,7 +62,7 @@
        double-line shadow characters (IBM VGA has every glyph). It sits fully underneath
        the skull, never blocked by it, centred below the jaw and as bright as the skull.
        The two hard text-shadows close the hairline seams between block cells at any size.
-       It fades in over 1.5 s, starting 2 s after the skull appears. */
+       It fades in over 1.5 s, starting 2 s after the skull appears; the whole intro ends at 5 s. */
     #splash-word { position:absolute; left:50%; top:calc(var(--s)*16.55); transform:translateX(-50%); z-index:1; margin:0; font:inherit; font-size:calc(var(--s)*0.56); line-height:1; letter-spacing:0; white-space:pre; color:#c9c9c9; opacity:1; pointer-events:none; text-shadow:0.07em 0 0 #c9c9c9, 0 0.07em 0 #c9c9c9; }
     #splash-art, .splash-glitch { position:absolute; left:0; top:0; margin:0; font:inherit; line-height:1; white-space:pre; background:transparent; }
     #splash-art { z-index:3; color:#c9c9c9; }
@@ -76,9 +76,11 @@
     #splash-msg { position:relative; z-index:6; margin:0; padding:0 16px; white-space:pre-wrap; text-align:center; font:16px/1.5 var(--vga); color:#cccccc; }
     #splash.go #splash-art { animation:skull-in .8s cubic-bezier(.2,.7,.2,1) both; }
     #splash.go #splash-word { animation:word-in 1.5s ease-in-out 2s both; }
-    #splash.go #splash-g1 { animation:glitch-r 3.2s steps(1,end) .55s infinite; }
-    #splash.go #splash-g2 { animation:glitch-c 3.2s steps(1,end) .55s infinite; }
-    #splash.go #splash-scan::before { animation:scan-sweep 2.6s steps(24,end) .45s infinite; }
+    /* Every animation is one-shot or finite: the last glitch/scan bursts end at 4.95 s. */
+    #splash.go #splash-g1 { animation:glitch-r 2.2s steps(1,end) .55s 2; }
+    #splash.go #splash-g2 { animation:glitch-c 2.2s steps(1,end) .55s 2; }
+    #splash.go #splash-scan::before { animation:scan-sweep 2.2s steps(24,end) .45s 2; }
+    #splash.leaving #splash-art, #splash.leaving #splash-word, #splash.leaving .splash-glitch, #splash.leaving #splash-scan::before { animation:none !important; }
     @keyframes skull-in {
       0% { opacity:0; clip-path:inset(0 0 100% 0); transform:translateY(-.1em); filter:brightness(2.2); }
       25% { opacity:1; }
