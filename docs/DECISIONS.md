@@ -817,7 +817,7 @@ highlighting and a smart file system). Version bumped to 1.0.2.
   find jumping to the new line; and offline reload after one online Shiki load still highlights
   Python. Unit suite is 144 tests / 14 files.
 
-## v1.0.6: GitHub-style IDE Notepad, saved builds and `change version`
+## v1.0.6: GitHub-style IDE (renamed from Notepad), saved builds, file operations, local-only cleanup and performance
 
 The v1.0.2 release was first saved as a build (git tag `v1.0.2` on commit `75518bd`, also
 recorded in `src/shell/builds.ts`); the next build worked on here is **v1.0.6**.
@@ -834,26 +834,33 @@ recorded in `src/shell/builds.ts`); the next build worked on here is **v1.0.6**.
   worker boot report. The bundled code stays v1.0.6: choosing v1.0.2 switches the reported saved
   build identity only (the IDE shows a `Bundled code v1.0.6 (showing saved build identity only)`
   note in `builds`). Package/lockfile/fallback version bumped to 1.0.6.
-- **GitHub-style multi-repository IDE:** the Notepad tab is now a flat, square, IBM-VGA
-  GitHub-like workspace themed for XZvac. **Repositories:** up to **1000** total including the
+- **GitHub-style multi-repository IDE:** the IDE tab (renamed from Notepad) is a flat, square,
+  IBM-VGA GitHub-like workspace themed for XZvac. **Repositories:** up to **1000** total including the
   default `home` repository (`/home/user`); each new repository is a folder under
   `/home/user/repos/<name>` (folders created there from the command line are auto-adopted on
   sync, and removed folders drop out of the repo list). The sidebar lists repositories with
   file/issue counts and a search box, plus the Saved builds list and active version badge. A
-  `Repositories` header/`New repository` modal creates a repo with name, description, visibility
-  (public/private badge, local only), topics and an optional initialized `README.md` + `Initial
-  commit`; the 1000 cap is enforced with `repoLimitReached` and a clear "Repository limit
-  reached (1000 repositories)" error. All metadata is stored in VFS setting `ide.state.v1`.
+  `New repository` modal creates a repo with name, description and an optional initialized
+  `README.md` + `Initial commit`; the 1000 cap is enforced with `repoLimitReached` and a clear
+  "Repository limit reached (1000 repositories)" error. All metadata is stored in VFS setting
+  `ide.state.v1`. **Local-only cleanup:** there is no Settings tab/view, no visibility
+  (public/private) badge or select, no topics/website form and no remote semantics; Duplicate
+  and Delete repository buttons sit in the repository header (`Delete` is disabled for the
+  default `home` repo).
 - **Repository sections (everything GitHub-like, tailored to the local app):**
-  - **Code:** repository header (owner/name, visibility, description, star toggle, branch
-    selector, New branch, Add file/Add folder/Upload), nav counts, file tree with nested folders
-    (collapsible, `.gh-dir` rows; files keep `.tool-item` + `.nt-file-lang` for existing
-    selectors), folder selection for new-file target, New file/New folder/Rename/Delete/Refresh,
-    file filter, Upload (explicit hidden file input; imports into the selected folder via
-    `core.importFiles(..., true)` so the IDE upload button works without the terminal
-    `fileupload true` gate, while the terminal `import` command still requires it), README
-    preview on the repo home (structured, safe DOM rendering, no raw HTML) and an About panel
-    (description, topics, files/branches/commits/size, language percentages, recent commits).
+  - **Code:** repository header (owner/name, description, star toggle, branch selector, New
+    branch, Add file/Add folder/Upload, Duplicate/Delete repository), a topbar status line
+    (`#gh-status`) that shows notices on every section, nav counts, file tree with nested
+    folders (collapsible, `.gh-dir` rows; files keep `.tool-item` + `.nt-file-lang` for existing
+    selectors), folder selection for the new-file target, New file/New folder/Copy/Paste/Move/
+    Rename/Delete/Refresh, a clickable root breadcrumb (`#gh-tree-path`), file filter (`Ctrl+P`
+    focuses it, `Escape` clears it), tree keyboard shortcuts (`Ctrl+C` copy, `Ctrl+V` paste, `F2`
+    rename, `Delete` delete when the tree pane is focused), Upload (explicit hidden file input;
+    imports into the selected folder via `core.importFiles(..., true)` so the IDE upload button
+    works without the terminal `fileupload true` gate, while the terminal `import` command still
+    requires it), README preview on the repo home (structured, safe DOM rendering, no raw HTML)
+    and an About panel (description, files/branches/commits/size, language percentages, recent
+    commits).
   - **Editor:** unchanged lazy Shiki/Oniguruma highlighting and small/large editors, now framed
     by editor breadcrumb, file name, state, Find, Save, Reload, Close and a commit box
     (branch + message + **Commit changes**; saves a dirty buffer first, then commits the repo).
@@ -881,27 +888,58 @@ recorded in `src/shell/builds.ts`); the next build worked on here is **v1.0.6**.
     pass/warn/fail results and a conclusion.
   - **Releases:** create tagged releases (tag unique, optional title/notes, target commit from
     current branch history or latest), list and inspect them.
-  - **Settings:** rename (moves the folder and updates the active id plus any open file path),
-    description, visibility, topics, website, duplicate repository (copies files and metadata,
-    respecting the cap and confirming unsaved changes) and delete repository (confirm dialog;
-    removes folder + metadata; the default `home` repo cannot be renamed or deleted).
+  - **File operations (copy/paste/move/delete):** backend `copyPath` and `movePath` requests with
+    a per-tab IDE clipboard. Copy uses VFS `cloneFile` (copy-on-write immutable blob sharing) for
+    files and recursively clones folders through `copyNodeInto`; pasting into a folder where the
+    name already exists creates a unique `"name copy"`, `"name copy 2"`, ... name (preserving the
+    file extension) instead of overwriting; copy/paste works across repositories via
+    `fromRepoId`; moving validates the destination folder, prevents moving a folder into itself
+    and rejects name conflicts; deleting uses `deleteOps` including descendants and clears the
+    open editor when it was inside the deleted path. UI buttons and keyboard shortcuts call the
+    same functions; `updateTreeActions` disables unavailable actions.
+  - **Duplicating / deleting repositories:** header buttons instead of Settings. Duplicate
+    copies files and metadata, respects the cap and confirms unsaved changes; Delete confirms,
+    removes folder + metadata and returns to `home`; default `home` cannot be deleted.
+- **Performance and streamlining:** `Tree.version` now increments on every structural VFS
+  change; the IDE `summaryCache` keys repo summaries by tree version + repo `updatedAt` (cleared
+  on metadata writes) so repeated state/tree responses do not re-walk every repository unless
+  something changed. `refreshAll` is one worker round trip (tree response carries state + repo
+  view) with a fallback only when the selected repo disappeared; `applyResult` no longer renders
+  the tree/home twice per response; the repo list and tree build into a `DocumentFragment` to
+  reduce reflows; modal/copy/move/paste updates reuse the same response instead of re-fetching.
+  QoL fixes: persistent topbar status message (`#gh-status`), clickable root breadcrumb, Escape
+  clears repo/file filters, `Ctrl+P` quick file filter, file action shortcuts, shortcut hints
+  on buttons, `Ctrl+Enter`/Enter commit from the message box, unsaved-change guards on repo
+  switches, and a single source of truth for tree/path selection.
 - **Backend and chunks:** all IDE operations go through one `CoreApi.tabIde(req)` union call;
-  `core.worker.ts` lazily imports `src/shell/ide-core.ts` (`cmd-ide-core` chunk, 7.8 KB gzip,
+  `core.worker.ts` lazily imports `src/shell/ide-core.ts` (`cmd-ide-core` chunk, 8.4 KB gzip,
   well inside the 15 KB `cmd-*` budget) so the core worker stays at 37.2 KB / 40 KB. The frontend
-  is still in the lazy `xz-notepad` chunk; its static markup was moved from `index.html` into
-  `src/ui/notepad/notepad-markup.ts` and injected when the lazy Notepad chunk loads, bringing
-  `index.html` down to 5.3 KB gzip (under 8 KB) and keeping boot free of editor/Shiki/grammar
-  chunks. `xz-notepad` is 26.8 KB gzip (+3.4 KB CSS), `xz-shiki` 41.6 KB gzip; grammar chunks
-  remain on-demand and outside the precache.
+  is still in the lazy `xz-notepad` chunk; its static markup lives in
+  `src/ui/notepad/notepad-markup.ts` and is injected when the lazy IDE chunk loads, keeping
+  `index.html` at 5.3 KB gzip (under 8 KB) and boot free of editor/Shiki/grammar chunks.
+  `xz-notepad` is 26.5 KB gzip (+3.4 KB CSS), `xz-shiki` 41.6 KB gzip; grammar chunks remain
+  on-demand and outside the precache.
 - **Tests:** new `tests/unit/builds.test.ts` (saved catalogue, version normalisation, active
   fallback) and `tests/unit/ide-core.test.ts` (repo/branch validation, 1000 cap boundary, line
   diff stats, snapshot diffs, diff clipping) bring the unit suite to **152 tests / 16 files**.
   New `tests/e2e/github-ide.spec.ts` covers repository creation with README, folders, new file
-  save, upload, commit history + detail diff, branch/commit/PR merge, issues + comments +
-  close/filter, Actions checks, releases, settings rename/duplicate/delete, VFS visibility of the
-  renamed repo, command-line folder adoption, and saved builds (`change version v1.0.2` ->
+  save, upload, commit history + detail diff, file copy/paste/move/delete (including unique copy
+  names and recursive folder copy), branch/commit/PR merge, issues + comments + close/filter,
+  Actions checks, releases, header duplicate/delete, absence of Settings/visibility UI, VFS
+  visibility of the repo, command-line folder adoption, and saved builds (`change version v1.0.2` ->
   `version`/`env`/`sysinfo`/`bios --quick`/reload persistence -> back to `v1.0.6`, invalid
   versions and usage). Full e2e suite is **51 tests / 15 specs**.
+
+## More performance ideas (brainstorm, not yet implemented)
+
+- Virtualise the file tree when a repository has thousands of nodes (cap is currently 3,000
+  rendered rows) and diff-update existing rows instead of rebuilding the list.
+- Cache Shiki token arrays per file/version across tab switches and viewport windows.
+- Keep a persistent per-repo file index in `ide.state.v1`/IndexedDB so large repos avoid even the
+  cached VFS walk, invalidated by `Tree.version`.
+- Split Issues/PRs/Releases/Commit detail meta into small lazy sub-chunks and lazily render
+  detail panels only when opened.
+- Batched VFS ops for recursive copy/move and an undo stack for IDE file operations.
 
 ## Environment notes
 

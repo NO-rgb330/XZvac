@@ -15,6 +15,8 @@ function compareInodes(a: Inode, b: Inode): number {
  * Each folder's children list is kept pre-sorted and cached until that folder changes.
  */
 export class Tree {
+  /** Bumped on every structural change; used by read-only caches. */
+  version = 0;
   readonly nodes = new Map<InodeId, Inode>();
   private kids = new Map<InodeId, Map<string, InodeId>>();
   private sorted = new Map<InodeId, Inode[]>();
@@ -22,6 +24,7 @@ export class Tree {
   constructor(readonly rootId: InodeId = ROOT_ID) {}
 
   load(all: Iterable<Inode>): void {
+    this.version++;
     this.nodes.clear();
     this.kids.clear();
     this.sorted.clear();
@@ -58,6 +61,7 @@ export class Tree {
 
   /** Insert or replace an inode. Handles rename and re-parenting. */
   put(node: Inode): void {
+    this.version++;
     const old = this.nodes.get(node.id);
     if (old) this.detach(old);
     this.nodes.set(node.id, node);
@@ -68,6 +72,7 @@ export class Tree {
   delete(id: InodeId): Inode | undefined {
     const n = this.nodes.get(id);
     if (!n) return undefined;
+    this.version++;
     this.detach(n);
     this.nodes.delete(id);
     this.kids.delete(id);

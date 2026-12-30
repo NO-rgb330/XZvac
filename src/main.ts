@@ -720,7 +720,7 @@ async function main(): Promise<void> {
       return Promise.resolve(Comlink.proxy(screens.enter(kind)));
     },
     setTitle(title: string) {
-      document.title = title || 'XZvac Command Prompt';
+      document.title = title || 'XZvac';
     },
     async copyText(text: string): Promise<boolean> {
       return copyText(text);

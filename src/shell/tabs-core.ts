@@ -131,7 +131,7 @@ export async function tabWriteText(
       if (!node) return { ok: false, error: `No file called '${path.replace(/^\/home\/user\//, '')}'.` };
       if (node.type !== 'file') return { ok: false, error: `'${node.name}' is a folder.` };
       if (blob.size > TAB_TEXT_LIMIT) {
-        return { ok: false, error: `'${node.name}' is over 64 MB, so it cannot be saved from the Notepad tab.` };
+        return { ok: false, error: `'${node.name}' is over 64 MB, so it cannot be saved from the IDE tab.` };
       }
       const updated = await vfs.replaceContent(node, blob, { mime: 'text/plain' });
       await vfs.flush().catch(() => undefined);

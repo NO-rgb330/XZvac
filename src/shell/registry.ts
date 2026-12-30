@@ -343,8 +343,8 @@ export const manifest: Meta[] = [
   },
   {
     name: 'launch', tier: 'beginner', group: 'Terminal', listed: true, label: 'Open a tool in a new tab',
-    summary: 'Opens Notepad, Media player or Summariser in a new tab',
-    usage: 'launch newtab <notepad | media player | summariser>',
+    summary: 'Opens IDE, Media player or Summariser in a new tab',
+    usage: 'launch newtab <ide | media player | summariser>',
     note: 'The command line tab stays open. You can also use the + button in the tab bar.',
     load: () => import('../commands/launch'),
   },

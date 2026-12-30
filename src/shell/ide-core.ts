@@ -224,6 +224,7 @@ async function loadStore(vfs: Vfs): Promise<IdeStore> {
 }
 
 async function saveStore(vfs: Vfs, store: IdeStore): Promise<void> {
+  summaryCache.clear();
   await vfs.setSetting(STORE_KEY, store);
 }
 
@@ -499,11 +500,15 @@ function addCommit(
   return commit;
 }
 
+const summaryCache = new Map<string, { version: number; updatedAt: number; summary: IdeRepoSummary }>();
+
 function repoSummary(vfs: Vfs, repo: IdeRepoRecord): IdeRepoSummary {
+  const cached = summaryCache.get(repo.id);
+  if (cached && cached.version === vfs.tree.version && cached.updatedAt === repo.updatedAt) return cached.summary;
   const files = repoFiles(vfs, repo);
   let bytes = 0;
   for (const f of files) bytes += f.node.size;
-  return {
+  const summary: IdeRepoSummary = {
     id: repo.id,
     name: repo.name,
     description: repo.description,
@@ -522,6 +527,8 @@ function repoSummary(vfs: Vfs, repo: IdeRepoRecord): IdeRepoSummary {
     createdAt: repo.createdAt,
     updatedAt: repo.updatedAt,
   };
+  summaryCache.set(repo.id, { version: vfs.tree.version, updatedAt: repo.updatedAt, summary });
+  return summary;
 }
 
 function stateView(vfs: Vfs, store: IdeStore): IdeStateView {
@@ -709,6 +716,103 @@ async function runRepoChecks(vfs: Vfs, repo: IdeRepoRecord): Promise<{ conclusio
   results.push({ name: 'Files scanned', status: 'pass', detail: `${scanned} text file${scanned === 1 ? '' : 's'} checked.` });
   const conclusion: IdeWorkflowRun['conclusion'] = results.some((r) => r.status === 'fail') ? 'failure' : results.some((r) => r.status === 'warn') ? 'warning' : 'success';
   return { conclusion, results };
+}
+
+function uniqueChildName(vfs: Vfs, parentId: string, wanted: string, isDir: boolean): string {
+  if (!vfs.tree.childByName(parentId, wanted)) return wanted;
+  const dot = isDir ? -1 : wanted.lastIndexOf('.');
+  const base = dot > 0 ? wanted.slice(0, dot) : wanted;
+  const ext = dot > 0 ? wanted.slice(dot) : '';
+  for (let n = 1; n < 100000; n++) {
+    const candidate = n === 1 ? `${base} copy${ext}` : `${base} copy ${n}${ext}`;
+    if (!vfs.tree.childByName(parentId, candidate)) return candidate;
+  }
+  fail(`Could not find a free name for '${wanted}'.`);
+}
+
+async function copyNodeInto(vfs: Vfs, source: Inode, targetDir: Inode): Promise<Inode> {
+  const isDir = source.type === 'dir';
+  const name = uniqueChildName(vfs, targetDir.id, source.name, isDir);
+  if (!isDir) {
+    return vfs.cloneFile(source, targetDir.id, name);
+  }
+  const destPath = `${vfs.tree.pathOf(targetDir.id)}/${name}`;
+  const created = await vfs.mkdirs(destPath);
+  for (const child of vfs.tree.children(source.id)) {
+    const live = vfs.tree.get(child.id) ?? child;
+    await copyNodeInto(vfs, live, created);
+  }
+  return vfs.tree.get(created.id) ?? created;
+}
+
+async function handleCopyPath(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'copyPath' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const sourceRepo = req.fromRepoId ? needRepo(store, req.fromRepoId) : repo;
+  const rel = cleanRel(req.path);
+  const toDir = cleanRel(req.toDir);
+  if (!rel) fail('The repository root cannot be copied here.');
+  assertHomeReserved(sourceRepo, rel);
+  assertHomeReserved(repo, toDir);
+  const source = vfs.tree.lookup(fullRepoPath(sourceRepo, rel));
+  if (!source) fail(`No file or folder called '${rel}'.`);
+  const targetParent = vfs.tree.lookup(fullRepoPath(repo, toDir));
+  if (!targetParent) fail(`No folder called '${toDir || '/'}'.`);
+  if (targetParent.type !== 'dir') fail(`'${toDir}' is a file, not a folder.`);
+  if (source.type === 'dir' && sourceRepo.id === repo.id && (toDir === rel || toDir.startsWith(`${rel}/`))) {
+    fail("A folder can't be copied into itself.");
+  }
+  const created = await copyNodeInto(vfs, source, targetParent);
+  repo.updatedAt = now();
+  await saveStore(vfs, store);
+  await vfs.flush().catch(() => undefined);
+  const parentRel = vfs.tree.pathOf(targetParent.id);
+  const root = repoRoot(repo);
+  const fullCreated = vfs.tree.pathOf(created.id);
+  const newRel = fullCreated.startsWith(`${root}/`) ? fullCreated.slice(root.length + 1) : fullCreated;
+  void parentRel;
+  const res = await resultFor(
+    vfs,
+    store,
+    repo.id,
+    sourceRepo.id === repo.id
+      ? `Copied '${rel}' to '${newRel}'.`
+      : `Copied '${sourceRepo.name}/${rel}' to '${repo.name}/${newRel}'.`,
+  );
+  res.path = newRel;
+  return res;
+}
+
+async function handleMovePath(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'movePath' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const rel = cleanRel(req.path);
+  const toDir = cleanRel(req.toDir);
+  if (!rel) fail('The repository root cannot be moved.');
+  assertHomeReserved(repo, rel);
+  assertHomeReserved(repo, toDir);
+  const node = vfs.tree.lookup(fullRepoPath(repo, rel));
+  if (!node) fail(`No file or folder called '${rel}'.`);
+  const targetParent = vfs.tree.lookup(fullRepoPath(repo, toDir));
+  if (!targetParent) fail(`No folder called '${toDir || '/'}'.`);
+  if (targetParent.type !== 'dir') fail(`'${toDir}' is a file, not a folder.`);
+  if (node.type === 'dir' && (toDir === rel || toDir.startsWith(`${rel}/`))) {
+    fail("A folder can't be moved into itself.");
+  }
+  if (node.parentId === targetParent.id) {
+    const same = await resultFor(vfs, store, repo.id, `'${rel}' is already in '${toDir || '/'}'.`);
+    same.path = rel;
+    return same;
+  }
+  if (vfs.tree.childByName(targetParent.id, node.name)) {
+    fail(`A file or folder called '${node.name}' already exists in '${toDir || '/'}'.`);
+  }
+  await vfs.apply([{ op: 'put', node: { ...node, parentId: targetParent.id, modifiedAt: now() } }]);
+  repo.updatedAt = now();
+  await saveStore(vfs, store);
+  await vfs.flush().catch(() => undefined);
+  const newRel = toDir ? `${toDir}/${node.name}` : node.name;
+  const res = await resultFor(vfs, store, repo.id, `Moved '${rel}' to '${newRel}'.`);
+  res.path = newRel;
+  return res;
 }
 
 // ------------------------------------------------------------------ handlers
@@ -1146,6 +1250,10 @@ export async function ideAction(vfs: Vfs | null, req: IdeRequest): Promise<IdeRe
         return await handleRenamePath(vfs, store, req);
       case 'deletePath':
         return await handleDeletePath(vfs, store, req);
+      case 'copyPath':
+        return await handleCopyPath(vfs, store, req);
+      case 'movePath':
+        return await handleMovePath(vfs, store, req);
       case 'commit':
         return await handleCommit(vfs, store, req);
       case 'commitDetail':

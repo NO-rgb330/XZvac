@@ -8,7 +8,7 @@ async function cmdTab(page: Page): Promise<void> {
 }
 
 async function notepadTab(page: Page): Promise<void> {
-  await page.locator('.tab.tool .tab-main', { hasText: 'Notepad' }).click();
+  await page.locator('.tab.tool .tab-main', { hasText: 'IDE' }).click();
   await page.waitForSelector('#tab-notepad:not([hidden])');
   await page.waitForTimeout(150);
 }
@@ -22,7 +22,7 @@ async function openNotepadFile(page: Page, name: string): Promise<void> {
   await page.locator('#nt-files .tool-item', { hasText: name }).click();
 }
 
-test('Notepad detects languages from name and content, lazily loads only needed Shiki grammars, and edits with find/replace', async ({ page }) => {
+test('IDE detects languages from name and content, lazily loads only needed Shiki grammars, and edits with find/replace', async ({ page }) => {
   test.setTimeout(180_000);
   const requests: Array<{ type: string; url: string }> = [];
   page.on('request', (r) => requests.push({ type: r.resourceType(), url: r.url() }));
@@ -44,7 +44,7 @@ test('Notepad detects languages from name and content, lazily loads only needed 
     textFile('lib.rs', 'fn main() {\n    println!("hello");\n}\n'),
     textFile('mystery', '#!/usr/bin/env python3\nprint("from content")\n'),
   ]);
-  await run(page, 'launch newtab notepad');
+  await run(page, 'launch newtab ide');
   await page.waitForSelector('#nt-files .tool-item');
   // The list knows languages from names/extensions straight from the smart file system.
   await expect(page.locator('#nt-files .tool-item', { hasText: 'app.py' }).locator('.nt-file-lang')).toHaveText('Python');

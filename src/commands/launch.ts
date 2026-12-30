@@ -3,6 +3,7 @@ import { CliError } from '../shell/errors';
 import type { ToolTabKind } from '../shell/protocol';
 
 const NAMES: Record<string, ToolTabKind> = {
+  ide: 'notepad',
   notepad: 'notepad',
   note: 'notepad',
   editor: 'notepad',
@@ -15,7 +16,7 @@ const NAMES: Record<string, ToolTabKind> = {
   summary: 'summariser',
 };
 
-/** `launch newtab <tool>`: the only accepted shape is a new tab for notepad, media player or summariser. */
+/** `launch newtab <tool>`: the only accepted shape is a new tab for IDE, media player or summariser. */
 export function parseLaunch(rest: string[]): ToolTabKind {
   const first = (rest[0] ?? '').toLowerCase();
   const whole = rest
@@ -30,7 +31,7 @@ export function parseLaunch(rest: string[]): ToolTabKind {
     throw new CliError("'launch help' is not a command prompt command. It is only accepted in the recovery box when XZvac reports an error.");
   }
   if (first !== 'newtab' && first !== 'new-tab' && first !== 'tab') {
-    throw new CliError('Use: launch newtab <notepad | media player | summariser>');
+    throw new CliError('Use: launch newtab <ide | media player | summariser>');
   }
   const words = rest.slice(1);
   const wanted = words
@@ -40,11 +41,11 @@ export function parseLaunch(rest: string[]): ToolTabKind {
     .replace(/\s+/g, ' ')
     .trim();
   if (!wanted) {
-    throw new CliError('Say what to open: launch newtab notepad, launch newtab media player or launch newtab summariser');
+    throw new CliError('Say what to open: launch newtab ide, launch newtab media player or launch newtab summariser');
   }
   const kind = NAMES[wanted] ?? NAMES[wanted.replace(/ /g, '')];
   if (!kind) {
-    throw new CliError(`I can open notepad, media player or summariser in a new tab, not '${words.join(' ')}'.`);
+    throw new CliError(`I can open IDE, media player or summariser in a new tab, not '${words.join(' ')}'.`);
   }
   return kind;
 }

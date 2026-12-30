@@ -1,30 +1,35 @@
 import { expect, test } from '@playwright/test';
 import { boot, bufferText, run, runOut, textFile } from './helpers';
 
-test('GitHub-style IDE: repositories, folders, commits, branches, PRs, issues, actions, releases and settings', async ({ page }) => {
+test('GitHub-style IDE: repositories, folders, file copy/paste/move/delete, commits, branches, PRs, issues, actions and releases', async ({ page }) => {
   test.setTimeout(240_000);
   page.on('dialog', (d) => void d.accept());
   await boot(page);
-  await run(page, 'launch newtab notepad');
+  await run(page, 'launch newtab ide');
   await expect(page.locator('#tab-notepad')).toBeVisible();
+  await expect(page.locator('.tab[data-tab="notepad"] .tab-main')).toHaveText('IDE');
   await expect(page.locator('#gh-repo-list .gh-repo-item')).toHaveCount(1);
   await expect(page.locator('#gh-repo-count')).toHaveText('1 / 1000');
   await expect(page.locator('#gh-repo-name')).toHaveText('home');
   await expect(page.locator('#gh-view-code')).toBeVisible();
+
+  // Local-only IDE: the Settings section and visibility controls are gone.
+  await expect(page.locator('.gh-nav-btn[data-gh-tab="settings"]')).toHaveCount(0);
+  await expect(page.locator('#gh-view-settings')).toHaveCount(0);
+  await expect(page.locator('#gh-visibility')).toHaveCount(0);
 
   // Create a repository with a README.
   await page.click('#gh-new-repo');
   await expect(page.locator('#gh-modal')).toBeVisible();
   await page.fill('#gh-dlg-name', 'my-app');
   await page.fill('#gh-dlg-description', 'First repo');
-  await page.selectOption('#gh-dlg-visibility', 'public');
+  await expect(page.locator('#gh-dlg-visibility')).toHaveCount(0);
   await page.check('#gh-dlg-readme');
   await page.click('#gh-modal-ok');
   await expect(page.locator('#gh-modal')).toBeHidden();
   await expect(page.locator('#gh-repo-name')).toHaveText('my-app');
   await expect(page.locator('#gh-repo-count')).toHaveText('2 / 1000');
   await expect(page.locator('#gh-repo-list')).toContainText('my-app');
-  await expect(page.locator('#gh-visibility')).toHaveText('Public');
   await expect(page.locator('#nt-files')).toContainText('README.md');
   // The README rendered on the repository home.
   await expect(page.locator('#gh-readme h1')).toHaveText('my-app');
@@ -73,9 +78,43 @@ test('GitHub-style IDE: repositories, folders, commits, branches, PRs, issues, a
   await expect(page.locator('#gh-commit-detail')).toContainText('src/main.py');
   await expect(page.locator('#gh-commit-detail')).toContainText('+ def run():');
   await expect(page.locator('#gh-commit-detail')).toContainText('src/helper.txt');
+  await page.click('.gh-nav-btn[data-gh-tab="code"]');
+
+  // Copy/paste a file in the same folder gets a unique "copy" name.
+  await page.locator('#nt-files .tool-item', { hasText: 'main.py' }).click();
+  await expect(page.locator('#nt-name')).toHaveValue('main.py');
+  await page.click('#gh-copy');
+  await expect(page.locator('#nt-msg')).toContainText("Copied 'src/main.py'");
+  await page.click('#gh-paste');
+  await expect(page.locator('#nt-msg')).toContainText("Copied 'src/main.py' to 'src/main copy.py'");
+  await expect(page.locator('#nt-files .tool-item', { hasText: 'main copy.py' })).toBeVisible();
+
+  // Move the copy to the repository root.
+  await page.click('#gh-move');
+  await page.fill('#gh-dlg-dest', '');
+  await page.click('#gh-modal-ok');
+  await expect(page.locator('#gh-modal')).toBeHidden();
+  await expect(page.locator('#nt-msg')).toContainText("Moved 'src/main copy.py' to 'main copy.py'");
+  await expect(page.locator('#nt-files .tool-item', { hasText: 'main copy.py' })).toBeVisible();
+
+  // Delete it from the root.
+  await page.click('#gh-delete');
+  await expect(page.locator('#nt-msg')).toContainText("Deleted 'main copy.py'");
+  await expect(page.locator('#nt-files .tool-item', { hasText: 'main copy.py' })).toHaveCount(0);
+
+  // Copy an entire folder and delete the copy.
+  await page.locator('#nt-files .gh-dir', { hasText: /^\s*v?\s*src\s*$/ }).click();
+  await page.click('#gh-copy');
+  await page.click('#gh-tree-path');
+  await page.click('#gh-paste');
+  await expect(page.locator('#nt-msg')).toContainText("Copied 'src' to 'src copy'");
+  await expect(page.locator('#nt-files .gh-dir', { hasText: 'src copy' })).toBeVisible();
+  await page.locator('#nt-files .gh-dir', { hasText: 'src copy' }).click();
+  await page.click('#gh-delete');
+  await expect(page.locator('#nt-msg')).toContainText("Deleted 'src copy'");
+  await expect(page.locator('#nt-files .gh-dir', { hasText: 'src copy' })).toHaveCount(0);
 
   // Create a branch, change the file, commit and open a pull request.
-  await page.click('.gh-nav-btn[data-gh-tab="code"]');
   await page.click('#gh-new-branch');
   await page.fill('#gh-dlg-name', 'feature/greet');
   await page.click('#gh-modal-ok');
@@ -145,32 +184,22 @@ test('GitHub-style IDE: repositories, folders, commits, branches, PRs, issues, a
   await expect(page.locator('#gh-release-detail')).toContainText('First release');
   await expect(page.locator('#gh-release-detail')).toContainText('Initial version');
 
-  // Settings: rename, description, duplicate and delete.
-  await page.click('.gh-nav-btn[data-gh-tab="settings"]');
-  await expect(page.locator('#gh-set-name')).toHaveValue('my-app');
-  await page.fill('#gh-set-name', 'renamed-app');
-  await page.fill('#gh-set-desc', 'Updated description');
-  await page.click('#gh-set-save');
-  await expect(page.locator('#gh-settings-msg')).toHaveText('Repository settings updated.');
-  await expect(page.locator('#gh-repo-name')).toHaveText('renamed-app');
-  await expect(page.locator('#gh-repo-desc')).toHaveText('Updated description');
-  await expect(page.locator('#gh-repo-list')).toContainText('renamed-app');
-
-  await page.click('#gh-set-duplicate');
-  await page.fill('#gh-dlg-name', 'renamed-copy');
+  // Duplicate and delete repositories from the header (no Settings tab needed).
+  await page.click('#gh-duplicate-repo');
+  await page.fill('#gh-dlg-name', 'my-app-copy');
   await page.click('#gh-modal-ok');
   await expect(page.locator('#gh-modal')).toBeHidden();
-  await expect(page.locator('#gh-repo-name')).toHaveText('renamed-copy');
+  await expect(page.locator('#gh-repo-name')).toHaveText('my-app-copy');
   await expect(page.locator('#gh-repo-count')).toHaveText('3 / 1000');
-  await page.click('.gh-nav-btn[data-gh-tab="settings"]');
-  await page.click('#gh-set-delete');
+  await page.click('#gh-delete-repo');
   await expect(page.locator('#gh-repo-name')).toHaveText('home');
   await expect(page.locator('#gh-repo-count')).toHaveText('2 / 1000');
+  await expect(page.locator('#gh-delete-repo')).toBeDisabled();
 
-  // The renamed repository's files still live in the normal VFS.
+  // The repository's files still live in the normal VFS.
   await page.click('#tab-btn-cmd');
   await page.locator('#term').click({ position: { x: 200, y: 200 } });
-  const out = await runOut(page, 'type repos/renamed-app/src/main.py');
+  const out = await runOut(page, 'type repos/my-app/src/main.py');
   expect(out).toContain('def run():');
   expect(out).toContain('print("branch")');
 

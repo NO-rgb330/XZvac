@@ -10,7 +10,7 @@ import {
   wavFile,
 } from './helpers';
 
-test('tab strip: + dropdown adds Notepad, Media player and Summariser; the command tab cannot be closed', async ({ page }) => {
+test('tab strip: + dropdown adds IDE, Media player and Summariser; the command tab cannot be closed', async ({ page }) => {
   test.setTimeout(120_000);
   await boot(page);
   await expect(page.locator('#tab-btn-cmd')).toHaveClass(/active/);
@@ -24,12 +24,19 @@ test('tab strip: + dropdown adds Notepad, Media player and Summariser; the comma
   const tabBox = (await page.locator('#tab-btn-cmd').boundingBox())!;
   const addBox = (await page.locator('#tab-add').boundingBox())!;
   expect(addBox.x - (tabBox.x + tabBox.width)).toBeGreaterThanOrEqual(12);
+  // The command tab logo and label have clear breathing room (not crammed together).
+  const icoBox = (await page.locator('#tab-btn-cmd .tab-ico').boundingBox())!;
+  const labelBox = (await page.locator('#tab-btn-cmd .tab-label').boundingBox())!;
+  expect(labelBox.x - (icoBox.x + icoBox.width)).toBeGreaterThanOrEqual(6);
+  // Browser tab title is just "XZvac".
+  expect(await page.title()).toBe('XZvac');
 
   // The + button opens a small dropdown with exactly the three addable tabs.
   await page.click('#tab-add');
   await expect(page.locator('#tab-menu')).toBeVisible();
   await expect(page.locator('#tab-menu button')).toHaveCount(3);
-  await expect(page.locator('#tab-menu')).toContainText('Notepad');
+  await expect(page.locator('#tab-menu')).toContainText('IDE');
+  await expect(page.locator('#tab-menu')).not.toContainText('Notepad');
   await expect(page.locator('#tab-menu')).toContainText('Media player');
   await expect(page.locator('#tab-menu')).toContainText('Summariser');
   await page.keyboard.press('Escape');
@@ -94,10 +101,11 @@ test('launch newtab opens tools from the command line; bad names are explained',
   await expect(page.locator('#tab-cmd')).toBeVisible();
   expect(await bufferText(page)).toContain('Opened Media player in a new tab.');
 
-  await run(page, 'launch newtab notepad');
+  await run(page, 'launch newtab ide');
   expect(await page.evaluate(() => window.__xzvac!.activeTab())).toBe('notepad');
   expect(await page.evaluate(() => window.__xzvac!.tabs())).toEqual(['cmd', 'media', 'notepad']);
   await expect(page.locator('#tab-notepad')).toBeVisible();
+  await expect(page.locator('.tab[data-tab="notepad"] .tab-main')).toHaveText('IDE');
   await page.click('#tab-btn-cmd');
 
   await run(page, 'launch newtab summariser');
@@ -111,9 +119,9 @@ test('launch newtab opens tools from the command line; bad names are explained',
   expect(await page.evaluate(() => window.__xzvac!.tabs())).toEqual(['cmd', 'media', 'notepad', 'summariser']);
 
   await run(page, 'launch newtab calculator');
-  expect(await bufferText(page)).toContain("I can open notepad, media player or summariser in a new tab, not 'calculator'.");
+  expect(await bufferText(page)).toContain("I can open IDE, media player or summariser in a new tab, not 'calculator'.");
   await run(page, 'launch');
-  expect(await bufferText(page)).toContain('Use: launch newtab <notepad | media player | summariser>');
+  expect(await bufferText(page)).toContain('Use: launch newtab <ide | media player | summariser>');
   expect(await page.evaluate(() => window.__xzvac!.tabs())).toEqual(['cmd', 'media', 'notepad', 'summariser']);
 
   // The short help lists the command.
@@ -121,7 +129,7 @@ test('launch newtab opens tools from the command line; bad names are explained',
   expect(help).toContain('launch');
 });
 
-test('Notepad tab opens, edits and saves files, creates new ones, and guards unsaved changes', async ({ page }) => {
+test('IDE tab opens, edits and saves files, creates new ones, and guards unsaved changes', async ({ page }) => {
   test.setTimeout(150_000);
   await boot(page);
   await importFiles(page, [textFile('notes.txt', 'alpha\nbeta\n'), textFile('todo.md', '# list\n')]);

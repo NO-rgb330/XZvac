@@ -13,7 +13,7 @@ function span(className: string, text: string): HTMLSpanElement {
 }
 
 const TOOL_META: Record<ToolTabKind, { title: string }> = {
-  notepad: { title: 'Notepad' },
+  notepad: { title: 'IDE' },
   media: { title: 'Media player' },
   summariser: { title: 'Summariser' },
 };
@@ -260,7 +260,7 @@ class WorkspaceImpl implements Workspace {
     }, true);
   }
 
-  /** Notepad and the media player live in their own lazy chunks (code + CSS) and load on first use. */
+  /** The IDE and media player live in their own lazy chunks (code + CSS) and load on first use. */
   private async ensureTool(kind: ToolTabKind): Promise<ToolController | undefined> {
     const existing = this.tools[kind];
     if (existing) return existing;

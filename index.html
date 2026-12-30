@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>XZvac Command Prompt</title>
+  <title>XZvac</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/xz.svg">
   <link rel="preload" as="font" type="font/woff" href="./fonts/IBM_VGA_8x16.woff" crossorigin>
@@ -25,7 +25,7 @@
     #win { position:fixed; inset:0; display:flex; flex-direction:column; background:var(--bg); }
     #tabbar { display:flex; align-items:stretch; gap:2px; height:38px; padding:4px 6px 0; background:#101010; border-bottom:1px solid #2f2f2f; flex:none; user-select:none; }
     #tabs { display:flex; align-items:stretch; gap:2px; height:100%; overflow:hidden; min-width:0; }
-    .tab { display:flex; align-items:center; height:100%; min-width:0; max-width:280px; border:1px solid transparent; border-bottom:0; background:transparent; color:#9b9b9b; font:16px/1 var(--vga); cursor:default; }
+    .tab { display:flex; align-items:center; gap:8px; height:100%; min-width:0; max-width:280px; border:1px solid transparent; border-bottom:0; background:transparent; color:#9b9b9b; font:16px/1 var(--vga); cursor:default; }
     .tab:hover { background:#1a1a1a; color:#e0e0e0; }
     .tab.active { background:#0c0c0c; color:#ffffff; border-color:#2f2f2f; box-shadow:inset 0 2px 0 #e8e8e8; }
     button.tab { padding:0 14px 0 12px; }
@@ -119,7 +119,7 @@
       #splash.leaving { transition:none; }
     }
 
-    /* Tool tabs: Notepad, Media player, Summariser. Flat blocks, 1px hard borders. */
+    /* Tool tabs: IDE, Media player, Summariser. Flat blocks, 1px hard borders. */
     .tool-panel { background:#0c0c0c; color:#cccccc; font:16px/1.25 var(--vga); }
     .tool-wrap { display:flex; height:100%; min-height:0; }
     .tool-side { width:300px; flex:none; display:flex; flex-direction:column; min-height:0; background:#101010; border-right:1px solid #2a2a2a; }
@@ -193,7 +193,7 @@
       <div id="tab-add-wrap">
         <button id="tab-add" type="button" aria-label="Add a tab" title="Add a tab" aria-haspopup="menu" aria-expanded="false">+</button>
         <div id="tab-menu" role="menu" aria-label="Add a tab" hidden>
-          <button type="button" role="menuitem" data-tab="notepad"><span>Notepad</span><small>Edit text files</small></button>
+          <button type="button" role="menuitem" data-tab="notepad"><span>IDE</span><small>Browse repositories and edit code</small></button>
           <button type="button" role="menuitem" data-tab="media"><span>Media player</span><small>Play audio, video and images</small></button>
           <button type="button" role="menuitem" data-tab="summariser"><span>Summariser</span><small>Review changes and save checkpoints</small></button>
         </div>
@@ -222,7 +222,7 @@
         </div>
       </section>
 
-      <section id="tab-notepad" class="tab-panel tool-panel" role="tabpanel" aria-label="Notepad IDE" hidden></section>
+      <section id="tab-notepad" class="tab-panel tool-panel" role="tabpanel" aria-label="IDE" hidden></section>
 
       <section id="tab-media" class="tab-panel tool-panel" role="tabpanel" aria-label="Media player" hidden></section>
 

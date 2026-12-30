@@ -1,9 +1,10 @@
 /** Static markup for the Notepad IDE tab, injected when the lazy Notepad chunk loads. */
 export const NOTEPAD_HTML = `
 <header class="gh-topbar">
-  <span class="gh-brand">XZvac <span class="gh-logo">Repositories</span></span>
+  <span class="gh-brand"><span>XZvac</span><span class="gh-logo">Repositories</span></span>
   <span id="gh-top-repo" class="gh-top-repo">user/home</span>
   <span class="spacer"></span>
+  <span id="gh-status" class="gh-status" role="status" aria-live="polite"></span>
   <input id="gh-repo-search" class="gh-search" type="search" placeholder="Find a repository..." aria-label="Find a repository" spellcheck="false" autocomplete="off">
   <span id="gh-version-badge" class="gh-badge" title="Active build"></span>
   <button id="gh-new-repo" class="tb-btn primary" type="button">New repository</button>
@@ -22,7 +23,6 @@ export const NOTEPAD_HTML = `
       <div class="gh-repo-title-row">
         <span class="gh-repo-icon" aria-hidden="true">[]</span>
         <span class="gh-muted">user</span><span class="gh-muted">/</span><strong id="gh-repo-name">home</strong>
-        <span id="gh-visibility" class="gh-badge">Private</span>
         <button id="gh-star" class="mini" type="button" title="Star repository" aria-pressed="false">Star</button>
         <span class="spacer"></span>
         <button id="gh-new-file-top" class="tb-btn" type="button">Add file</button>
@@ -36,6 +36,8 @@ export const NOTEPAD_HTML = `
           <select id="gh-branch" class="gh-select" aria-label="Current branch"></select>
         </label>
         <button id="gh-new-branch" class="mini" type="button">New branch</button>
+        <button id="gh-duplicate-repo" class="mini" type="button" title="Duplicate repository">Duplicate</button>
+        <button id="gh-delete-repo" class="mini danger" type="button" title="Delete repository">Delete</button>
       </div>
     </div>
     <nav class="gh-nav" role="tablist" aria-label="Repository sections">
@@ -45,14 +47,13 @@ export const NOTEPAD_HTML = `
       <button type="button" class="gh-nav-btn" data-gh-tab="commits" role="tab" aria-selected="false">Commits <span id="gh-commits-count" class="gh-pill">0</span></button>
       <button type="button" class="gh-nav-btn" data-gh-tab="actions" role="tab" aria-selected="false">Actions <span id="gh-actions-count" class="gh-pill">0</span></button>
       <button type="button" class="gh-nav-btn" data-gh-tab="releases" role="tab" aria-selected="false">Releases <span id="gh-releases-count" class="gh-pill">0</span></button>
-      <button type="button" class="gh-nav-btn" data-gh-tab="settings" role="tab" aria-selected="false">Settings</button>
     </nav>
     <div class="gh-views">
       <section id="gh-view-code" class="gh-view active" role="tabpanel" aria-label="Code">
         <div class="gh-code-layout">
           <aside class="gh-tree-pane">
-            <div class="gh-tree-toolbar"><span id="gh-tree-path" class="gh-tree-path">/</span><span class="spacer"></span><button id="nt-new" class="mini" type="button" title="New file in the selected folder">New file</button><button id="gh-new-folder" class="mini" type="button">New folder</button></div>
-            <div class="gh-tree-actions"><button id="gh-rename" class="mini" type="button">Rename</button><button id="gh-delete" class="mini" type="button">Delete</button><button id="gh-refresh" class="mini" type="button">Refresh</button></div>
+            <div class="gh-tree-toolbar"><button id="gh-tree-path" class="gh-tree-path" type="button" title="Selected folder - click for repository root">/</button><span class="spacer"></span><button id="nt-new" class="mini" type="button" title="New file in the selected folder">New file</button><button id="gh-new-folder" class="mini" type="button">New folder</button></div>
+            <div class="gh-tree-actions"><button id="gh-copy" class="mini" type="button" title="Copy the selected file or folder" disabled>Copy</button><button id="gh-paste" class="mini" type="button" title="Paste into the selected folder" disabled>Paste</button><button id="gh-move" class="mini" type="button" title="Move the selected file or folder" disabled>Move</button><button id="gh-rename" class="mini" type="button" title="Rename the selected file or folder" disabled>Rename</button><button id="gh-delete" class="mini" type="button" title="Delete the selected file or folder" disabled>Delete</button><button id="gh-refresh" class="mini" type="button" title="Reload the repository from disk">Refresh</button></div>
             <input id="gh-file-filter" class="gh-filter" type="search" placeholder="Find a file..." aria-label="Find a file" spellcheck="false" autocomplete="off">
             <div id="nt-files" class="tool-list gh-tree" role="listbox" aria-label="Repository files"></div>
             <div id="nt-empty" class="tool-empty">This repository is empty. Create a file or folder, or upload files.</div>
@@ -60,7 +61,7 @@ export const NOTEPAD_HTML = `
           </aside>
           <div class="gh-code-pane">
             <div id="gh-repo-home" class="gh-repo-home">
-              <div class="gh-repo-home-head"><strong id="gh-home-title">home</strong><span id="gh-home-visibility" class="gh-badge">Private</span></div>
+              <div class="gh-repo-home-head"><strong id="gh-home-title">home</strong><span class="gh-badge">Local</span></div>
               <p id="gh-home-desc" class="gh-home-desc"></p>
               <div id="gh-readme" class="gh-readme"></div>
               <div class="gh-home-actions"><button id="gh-home-new" class="tb-btn primary" type="button">New file</button><button id="gh-home-folder" class="tb-btn" type="button">New folder</button><button id="gh-home-readme" class="tb-btn" type="button">Add README</button></div>
@@ -82,10 +83,10 @@ export const NOTEPAD_HTML = `
               <div id="nt-editor" class="nt-editor">
                 <div id="nt-gutter" class="nt-gutter" aria-hidden="true"></div>
                 <div id="nt-stage">
-                  <textarea id="nt-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="Notepad text"></textarea>
+                  <textarea id="nt-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="IDE text"></textarea>
                   <pre id="nt-hl" aria-hidden="true"></pre>
                   <div id="nt-large" hidden>
-                    <div id="nt-large-view" tabindex="-1" role="textbox" aria-label="Notepad text (large file)" aria-multiline="true">
+                    <div id="nt-large-view" tabindex="-1" role="textbox" aria-label="IDE text (large file)" aria-multiline="true">
                       <div id="nt-large-sizer" class="nt-large-sizer"></div>
                       <div id="nt-large-rows" class="nt-large-rows"></div>
                       <div id="nt-large-sels" class="nt-large-sels"></div>
@@ -101,7 +102,6 @@ export const NOTEPAD_HTML = `
           <aside class="gh-about" id="gh-about">
             <div class="gh-about-title">About</div>
             <p id="gh-about-desc" class="gh-about-desc"></p>
-            <div id="gh-about-topics" class="gh-topics"></div>
             <div class="gh-about-row"><span>Files</span><strong id="gh-about-files">0</strong></div>
             <div class="gh-about-row"><span>Branches</span><strong id="gh-about-branches">1</strong></div>
             <div class="gh-about-row"><span>Commits</span><strong id="gh-about-commits">0</strong></div>
@@ -137,18 +137,6 @@ export const NOTEPAD_HTML = `
         <div class="gh-view-head"><strong>Releases</strong><span class="spacer"></span><button id="gh-new-release" class="tb-btn primary" type="button">New release</button></div>
         <div id="gh-release-list" class="gh-list"></div>
         <div id="gh-release-detail" class="gh-detail" hidden></div>
-      </section>
-      <section id="gh-view-settings" class="gh-view" role="tabpanel" aria-label="Settings" hidden>
-        <div class="gh-view-head"><strong>Repository settings</strong></div>
-        <div class="gh-settings">
-          <label>Repository name<input id="gh-set-name" class="gh-input" type="text" spellcheck="false" autocomplete="off"></label>
-          <label>Description<textarea id="gh-set-desc" class="gh-textarea" rows="3"></textarea></label>
-          <label>Visibility<select id="gh-set-visibility" class="gh-select"><option value="private">Private</option><option value="public">Public</option></select></label>
-          <label>Topics (comma separated)<input id="gh-set-topics" class="gh-input" type="text" spellcheck="false" autocomplete="off" placeholder="ide, local-first"></label>
-          <label>Website<input id="gh-set-website" class="gh-input" type="text" spellcheck="false" autocomplete="off" placeholder="https://..."></label>
-          <div class="gh-settings-actions"><button id="gh-set-save" class="tb-btn primary" type="button">Save settings</button><button id="gh-set-duplicate" class="tb-btn" type="button">Duplicate repository</button><span class="spacer"></span><button id="gh-set-delete" class="tb-btn danger" type="button">Delete repository</button></div>
-          <div id="gh-settings-msg" class="gh-muted"></div>
-        </div>
       </section>
     </div>
   </main>

@@ -174,7 +174,7 @@ test('Context Prompt Builder drawer: buffer diff, redaction, edits kept, views a
   await importFiles(page, [textFile('notes.txt', 'alpha\nbeta\n')]);
   await runOut(page, 'commit -m "base"', 60_000);
 
-  // Edit notes.txt in the Notepad tab and leave the buffer unsaved.
+  // Edit notes.txt in the IDE tab and leave the buffer unsaved.
   await runOut(page, 'launch newtab notepad', 60_000);
   await expect(page.locator('#tab-notepad')).toBeVisible();
   await page.locator('#nt-files .tool-item', { hasText: 'notes.txt' }).click();
@@ -185,23 +185,23 @@ test('Context Prompt Builder drawer: buffer diff, redaction, edits kept, views a
   const bufferMemo = await page.locator('#nt-text').inputValue();
   expect(bufferMemo).toContain('hunter22222');
 
-  // Open the Summariser tab with the + menu (the Notepad buffer stays open in its tab).
+  // Open the Summariser tab with the + menu (the IDE buffer stays open in its tab).
   await page.click('#tab-add');
   await page.click('#tab-menu button[data-tab="summariser"]');
   await expect(page.locator('#tab-summariser')).toBeVisible();
   await expect(page.locator('#sm-base')).toBeVisible();
   await expect(page.locator('#sm-base option')).toHaveCount(2); // Last checkpoint + base
-  // Saved files are unchanged (the edit is only in the Notepad buffer), so the tab sees no changes yet.
+  // Saved files are unchanged (the edit is only in the IDE buffer), so the tab sees no changes yet.
   await expect(page.locator('#sm-text')).toContainText('Nothing changed');
   await page.click('#sm-prompt');
   await page.waitForSelector('#xz-drawer', { state: 'visible', timeout: 15_000 });
   await page.waitForFunction(() => (document.getElementById('xz-prompt') as HTMLTextAreaElement).value.includes('### Objective'), undefined, { timeout: 20_000 });
 
-  // The drawer shows the unsaved Notepad buffer against the base checkpoint.
+  // The drawer shows the unsaved IDE buffer against the base checkpoint.
   await expect(page.locator('#xz-target')).toHaveValue('buffer');
   expect(await page.locator('#xz-htitle').innerText()).toContain('notes.txt');
   let prompt = await page.locator('#xz-prompt').inputValue();
-  expect(prompt).toContain('- Target: Notepad buffer');
+  expect(prompt).toContain('- Target: IDE buffer');
   expect(prompt).toContain('+gamma');
   expect(prompt).toContain('+const password = ');
 

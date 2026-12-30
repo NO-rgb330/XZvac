@@ -289,6 +289,8 @@ export type IdeRequest =
   | { type: 'mkdir'; repoId: string; dir: string; name: string }
   | { type: 'renamePath'; repoId: string; path: string; newName: string }
   | { type: 'deletePath'; repoId: string; path: string }
+  | { type: 'copyPath'; repoId: string; path: string; toDir: string; fromRepoId?: string }
+  | { type: 'movePath'; repoId: string; path: string; toDir: string }
   | { type: 'commit'; repoId: string; message: string }
   | { type: 'commitDetail'; repoId: string; commitId: string }
   | { type: 'branchCreate'; repoId: string; name: string }
@@ -306,6 +308,8 @@ export interface IdeResult {
   ok: boolean;
   error?: string;
   notice?: string;
+  /** New relative path for copy/move results. */
+  path?: string;
   state?: IdeStateView;
   tree?: IdeTreeView;
   repo?: IdeRepoView;

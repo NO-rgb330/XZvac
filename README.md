@@ -14,21 +14,26 @@ is uploaded, and the app keeps working offline after the first visit.
   maximise or close button. A thin tab strip holds the **Command Prompt** tab (it cannot be
   closed), a `+` button with a small dropdown for **Notepad**, **Media player** and
   **Summariser**, and the `[uploads on]` badge. The `+` button sits 18 px apart from the
-  Command Prompt tab so it is not cramped against it.
+  Command Prompt tab so it is not cramped against it, and every tab has an 8 px gap between its
+  icon/logo and label.
 - **Tabs:**
-  - **Notepad (IDE)** - a GitHub-style, multi-repository workspace built into the tab. Up to
-    **1000 repositories** can be created (the default `home` repository maps to `C:\home\user`, and
+  - **IDE** (renamed from Notepad) - a GitHub-style, multi-repository workspace built into the
+    tab; the browser tab title is simply **XZvac**. Up to **1000 repositories** can be created (the default `home` repository maps to `C:\home\user`, and
     other repositories are folders under `C:\home\user\repos\<name>`; folders created there from
     the command line are adopted automatically). The left sidebar searches repositories and lists
-    saved builds; the repository header shows name, visibility, description, star, branch selector
-    and Add file / Add folder / Upload buttons. Sections are **Code** (file tree with nested
+    saved builds; the repository header shows name, description, star, branch selector,
+    New branch, Add file / Add folder / Upload and Duplicate / Delete repository buttons (all local). Sections are **Code** (file tree with nested
     folders, New file, New folder, Rename, Delete, Refresh, file filter, README preview, About
     panel with languages and recent commits), **Issues** (open/closed filters, labels, comments,
     close/reopen), **Pull requests** (branch head -> base, changed files and stats, comments,
     merge/close/reopen), **Commits** (history with per-file stats and archived before/after diff
     previews), **Actions** (local Checks workflow: README, conflict markers, secrets, TODO markers,
-    large files, files scanned), **Releases** (tags, notes, target commit) and **Settings**
-    (rename, description, visibility, topics, website, duplicate repository, delete repository).
+    large files, files scanned) and **Releases** (tags, notes, target commit). The Code file
+    toolbar has Copy (Ctrl+C), Paste (Ctrl+V), Move, Rename (F2), Delete (Del),
+    Refresh and a clickable root breadcrumb; Ctrl+P focuses the file filter and Escape clears
+    filters. There is no Settings page and no visibility/public/private concept: everything is
+    local-only. Pasting a file or folder into a folder that already has that name creates a
+    unique "copy" name instead of overwriting; copy and paste also work across repositories.
     Saving is still direct to the VFS (`Ctrl+S`), and **Commit changes** records the working
     tree on the current branch; branches can be created/switched and merged through pull requests.
     The smart file system classifies each file from its extension, well-known filename or content
@@ -180,12 +185,12 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.8 KB | 15 KB |
 | `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.3 KB | 15 KB |
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.2 KB | 15 KB |
-| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, commits, issues, PRs, checks) | 7.8 KB | 15 KB |
+| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, files, commits, issues, PRs, checks) | 8.4 KB | 15 KB |
 | `assets/xz-engine-*.js` (deterministic Summariser v3 engine, lazy on first `summary`/`prompt`/`commit`) | 60.9 KB | not a `cmd-*` chunk (shared by prompt/summary/commit) |
-| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 3.4 KB CSS) | 41.6 / 26.8 KB | lazy Notepad only |
+| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 3.4 KB CSS) | 41.6 / 26.5 KB | lazy IDE only |
 | `assets/xz-lang-*.js` (one lazy chunk per grammar, fetched on demand) | e.g. python 4.2 KB, typescript 16.3 KB | not precached |
 | `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 18.3 KB | 20 KB (guard added here) |
-| `index.html` (inline CSS, splash markup; Notepad markup lives in the lazy chunk) | 5.3 KB | 8 KB |
+| `index.html` (inline CSS, splash markup; IDE markup lives in the lazy chunk) | 5.3 KB | 8 KB |
 | `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
 
 The build and the CI workflow run `npm run size`; it exits non-zero when a limit is exceeded.

@@ -507,7 +507,7 @@ function baseLabel(data: PromptData): string {
 }
 
 function targetLabel(data: PromptData): string {
-  if (data.target === 'buffer') return 'Notepad buffer (unsaved text included)';
+  if (data.target === 'buffer') return 'IDE buffer (unsaved text included)';
   if (data.target === 'saved') return 'saved files';
   return 'saved workspace (all changed files)';
 }
