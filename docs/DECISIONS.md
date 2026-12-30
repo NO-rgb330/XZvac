@@ -930,16 +930,63 @@ recorded in `src/shell/builds.ts`); the next build worked on here is **v1.0.6**.
   `version`/`env`/`sysinfo`/`bios --quick`/reload persistence -> back to `v1.0.6`, invalid
   versions and usage). Full e2e suite is **51 tests / 15 specs**.
 
+## v1.0.6 IDE pass 2: virtualisation, token/metadata caching, batched VFS ops and undo
+
+All of the first IDE performance brainstorm list was implemented after the local-only/file-operation pass:
+
+- **Virtualised and diff-updated file tree:** backend tree cap raised to 50,000 nodes; `#nt-files` renders
+  only the visible row window (26 px fixed rows + overscan via `treeWindowRange`, top/bottom
+  spacers) and reuses cached row buttons keyed by path (checked in `treeRowEls`, cache bounded
+  to ~220 entries) so selection/collapse changes only update classes/selected/aria/padding on
+  existing rows instead of recreating them. Scroll rendering is coalesced with
+  `requestAnimationFrame`. Filtering searches all nodes (including collapsed folders) while
+  still virtualising the result.
+- **Shiki token cache:** `highlight.tokenize` keeps an LRU keyed by language + exact code slice
+  (48 entries / 2M characters max). Tab switches and scrolling back to an earlier viewport window
+  reuse token arrays; edits change the key and old entries evict automatically.
+- **Persistent per-repo index + tree cache:** `Vfs.revision` (persisted journal/IDB sequence) is
+  exposed; `repoSummary` stores/reuses `repo.index = {revision, files, bytes}` in `ide.state.v1`;
+  `saveStore` advances untouched repos' index revisions and only invalidates a touched repo when
+  the VFS revision moved. On reload an unchanged repo list reuses the persisted index without
+  walking folders. `treeCache` (12 entries) avoids re-walking/re-reading README for unchanged
+  repo branch/revision combinations.
+- **Lazy section metadata:** `IdeRepoView` is now light (summary, branches, recent 5 commits,
+  undo/redo state); it no longer carries commits/issues/PRs/releases/runs. A new `meta` request
+  loads one section only when its tab opens; mutation results attach only the section they changed.
+  PR merge invalidates cached commits when `repo.commitCount` changes; switching repositories
+  resets section caches.
+- **Batched VFS operations and IDE undo/redo:** recursive copy builds one `Op[]` plan for the
+  whole item/batch sharing immutable blobs (one `vfs.apply`); multi-item paste/move/delete use
+  `copyItems`, `moveItems`, `deleteItems` in one apply. Delete is a soft delete moved under
+  `/system/tmp/ide-undo/d-...` (blobs stay referenced so undo restores exact nodes), with a
+  per-repo 30-entry undo stack and redo stack. `undo`/`redo` requests (toolbar buttons and
+  `Ctrl+Z`/`Ctrl+Y` in the tree pane) restore create, copy, move, rename and delete batches;
+  document paths are reconciled after undo/redo.
+- **More quality-of-life:** Ctrl/Cmd+click multi-select, Shift+click range select, Ctrl+A select
+  visible rows, Escape clears selection, drag files/folders onto folder rows (or root/tree area)
+  to move (multi-selection drags together), segmented clickable breadcrumb trail, inline editor
+  preview pane (Markdown rendered; other files first 300 lines/120k chars; live while typing small
+  files; skipped per keystroke for large virtualised editors), shortcut hints on buttons,
+  ancestor folders auto-expand after open/save/move/paste, selection pruning after tree changes,
+  and loading/error messages for lazy sections.
+- **Tests:** unit suite **155 tests / 17 files** (`tree-virtual.test.ts` covers window math);
+  e2e suite **53 tests / 16 specs** with `tests/e2e/ide-qol.spec.ts` covering inline preview,
+  breadcrumb segments, multi-select copy/paste/move/delete, undo/redo, synthetic drag-and-drop
+  move, and a 120-file virtualised tree scroll/filter test. Budgets: `cmd-ide-core` 10.5 KB /
+  15 KB, core worker 37.3 KB / 40 KB, index 126.5 KB / 130 KB, `index.html` 5.3 KB / 8 KB;
+  `xz-notepad` 30.2 KB gzip (+3.7 KB CSS), `xz-shiki` 41.6 KB gzip.
+
 ## More performance ideas (brainstorm, not yet implemented)
 
-- Virtualise the file tree when a repository has thousands of nodes (cap is currently 3,000
-  rendered rows) and diff-update existing rows instead of rebuilding the list.
-- Cache Shiki token arrays per file/version across tab switches and viewport windows.
-- Keep a persistent per-repo file index in `ide.state.v1`/IndexedDB so large repos avoid even the
-  cached VFS walk, invalidated by `Tree.version`.
-- Split Issues/PRs/Releases/Commit detail meta into small lazy sub-chunks and lazily render
-  detail panels only when opened.
-- Batched VFS ops for recursive copy/move and an undo stack for IDE file operations.
+- Incremental DOM diffing inside the virtualised tree window (cached rows are re-appended to the
+  visible window) and keyboard roving focus across virtual rows.
+- Persist the IDE clipboard + undo history in IndexedDB with a visible history panel and automatic
+  cleanup of abandoned soft-delete trash beyond the undo window.
+- Split the remaining Issues/PRs/Releases/Commit-detail frontend renderers into tiny lazy chunks
+  (metadata requests are already lazy) and virtualise very long commit/issue lists.
+- Incremental Shiki re-tokenisation of only changed lines and idle-time pre-warming of the highlighter.
+- Persist the selected repository and tree scroll/expanded-folder state between reloads, and add
+  background prefetch for the next likely repository.
 
 ## Environment notes
 

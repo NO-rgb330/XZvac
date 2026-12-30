@@ -30,10 +30,20 @@ is uploaded, and the app keeps working offline after the first visit.
     previews), **Actions** (local Checks workflow: README, conflict markers, secrets, TODO markers,
     large files, files scanned) and **Releases** (tags, notes, target commit). The Code file
     toolbar has Copy (Ctrl+C), Paste (Ctrl+V), Move, Rename (F2), Delete (Del),
-    Refresh and a clickable root breadcrumb; Ctrl+P focuses the file filter and Escape clears
+    Undo (Ctrl+Z), Redo (Ctrl+Y), Refresh and a segmented clickable breadcrumb; the tree is
+    virtualised (only the visible window of rows exists in the DOM and cached rows update in
+    place), supports Ctrl/Cmd+click multi-select, Shift+click ranges, Ctrl+A, Escape to clear
+    selection and drag-and-drop moving onto folders or the root; Ctrl+P focuses the file filter
+    and Escape clears
     filters. There is no Settings page and no visibility/public/private concept: everything is
     local-only. Pasting a file or folder into a folder that already has that name creates a
     unique "copy" name instead of overwriting; copy and paste also work across repositories.
+    File operations batch recursive copies/moves into single VFS applies; deletes are soft deletes
+    kept in a hidden undo area, and Undo/Redo restores up to 30 operations per repository. The
+    editor has an inline **Preview** pane (rendered Markdown or safe first-lines preview, live
+    while typing small files); Issues/PRs/Commits/Actions/Releases metadata loads lazily only when
+    its tab opens; Shiki token arrays are cached per language+text window; and per-repo file counts
+    are cached in `ide.state.v1` keyed by the persisted VFS revision.
     Saving is still direct to the VFS (`Ctrl+S`), and **Commit changes** records the working
     tree on the current branch; branches can be created/switched and merged through pull requests.
     The smart file system classifies each file from its extension, well-known filename or content
@@ -147,8 +157,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 152 Vitest unit tests in 16 files (parser, calc, diff engine + v3 analysis, IDE + builds, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
-npm run e2e        # 51 Playwright tests in real Chrome against a fresh build + preview (about 7 minutes)
+npm test           # 155 Vitest unit tests in 17 files (parser, calc, diff engine + v3 analysis, IDE + builds + virtual tree, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
+npm run e2e        # 53 Playwright tests in real Chrome against a fresh build + preview (about 8 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -178,16 +188,16 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | File | Gzip | Limit |
 |---|---|---|
 | `assets/index-*.js` (main entry) | 126.5 KB | 130 KB |
-| `assets/core.worker-*.js` | 37.2 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
+| `assets/core.worker-*.js` | 37.3 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
 | lazy `assets/cmd-*.js` chunks | largest 10.2 KB (`cmd-media-tab`) | 15 KB each |
 | `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.1 KB | 15 KB |
 | `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.2 KB (+ 1.6 KB CSS) | 15 KB |
 | `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.8 KB | 15 KB |
 | `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.3 KB | 15 KB |
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.2 KB | 15 KB |
-| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, files, commits, issues, PRs, checks) | 8.4 KB | 15 KB |
+| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, batches, undo, commits, issues, PRs, checks) | 10.5 KB | 15 KB |
 | `assets/xz-engine-*.js` (deterministic Summariser v3 engine, lazy on first `summary`/`prompt`/`commit`) | 60.9 KB | not a `cmd-*` chunk (shared by prompt/summary/commit) |
-| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 3.4 KB CSS) | 41.6 / 26.5 KB | lazy IDE only |
+| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 3.7 KB CSS) | 41.6 / 30.2 KB | lazy IDE only |
 | `assets/xz-lang-*.js` (one lazy chunk per grammar, fetched on demand) | e.g. python 4.2 KB, typescript 16.3 KB | not precached |
 | `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 18.3 KB | 20 KB (guard added here) |
 | `index.html` (inline CSS, splash markup; IDE markup lives in the lazy chunk) | 5.3 KB | 8 KB |

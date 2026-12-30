@@ -120,6 +120,16 @@ export class Vfs {
   private journalDirty = false;
   private reserved = new Map<InodeId, Set<string>>();
 
+  /** Monotonic persisted tree revision (journal/IDB sequence); changes with every VFS apply. */
+  get revision(): number {
+    return this.seq;
+  }
+
+  /** Allocate a fresh inode id using the VFS id source (used by batched IDE copy). */
+  newId(): string {
+    return this.randomId();
+  }
+
   constructor(
     readonly db: IDBDatabase,
     readonly io: IoDevice,

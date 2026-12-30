@@ -6,6 +6,7 @@
 import type {
   CoreApi,
   IdeCommitDetail,
+  IdeCommitSummary,
   IdeIssue,
   IdePullRequest,
   IdeRelease,
@@ -14,6 +15,7 @@ import type {
   IdeRequest,
   IdeResult,
   IdeStateView,
+  IdeTreeNode,
   IdeTreeView,
   IdeWorkflowRun,
 } from '../../shell/protocol';
@@ -22,7 +24,7 @@ import { detectLanguage, languageLabel } from '../../lib/languages';
 import type { NotepadController, PromptBufferState } from '../tool';
 import { SmallEditor } from './small-editor';
 import { LargeEditor } from './large-editor';
-import { Gutter } from './util';
+import { Gutter, treeWindowRange } from './util';
 import { NOTEPAD_HTML } from './notepad-markup';
 import './notepad.css';
 
@@ -145,6 +147,14 @@ export class NotepadTab implements NotepadController {
     releases: byId('gh-view-releases'),
   };
   private readonly treePathEl = byId<HTMLButtonElement>('gh-tree-path');
+  private readonly treeCrumbsEl = byId('gh-tree-crumbs');
+  private readonly undoBtn = byId<HTMLButtonElement>('gh-undo');
+  private readonly redoBtn = byId<HTMLButtonElement>('gh-redo');
+  private readonly previewToggleBtn = byId<HTMLButtonElement>('nt-preview-toggle');
+  private readonly previewEl = byId('gh-preview');
+  private readonly previewTitleEl = byId('gh-preview-title');
+  private readonly previewMetaEl = byId('gh-preview-meta');
+  private readonly previewBodyEl = byId('gh-preview-body');
   private readonly newFolderBtn = byId<HTMLButtonElement>('gh-new-folder');
   private readonly copyBtn = byId<HTMLButtonElement>('gh-copy');
   private readonly pasteBtn = byId<HTMLButtonElement>('gh-paste');
@@ -219,8 +229,32 @@ export class NotepadTab implements NotepadController {
   private selectedIsDir = false;
   private currentDir = '';
   private readonly collapsed = new Set<string>();
-  private clipboard: { repoId: string; path: string; name: string; isDir: boolean } | null = null;
+  private readonly multiSelected = new Set<string>();
+  private anchorPath: string | null = null;
+  private dragPaths: string[] | null = null;
+  private clipboard: { repoId: string; paths: string[] } | null = null;
   private editorVisible = false;
+
+  // Virtualised file tree
+  private treeRows: IdeTreeNode[] = [];
+  private readonly treeRowEls = new Map<string, HTMLButtonElement>();
+  private static readonly TREE_ROW_H = 26;
+  private treeScrollRaf = 0;
+
+  // Lazy section metadata (only the active section is loaded; mutations refresh their own section)
+  private metaRepoId = '';
+  private meta: {
+    issues: IdeIssue[] | null;
+    prs: IdePullRequest[] | null;
+    commits: IdeCommitSummary[] | null;
+    runs: IdeWorkflowRun[] | null;
+    releases: IdeRelease[] | null;
+  } = { issues: null, prs: null, commits: null, runs: null, releases: null };
+  private metaLoading: string | null = null;
+
+  // Inline preview pane
+  private previewOpen = false;
+  private previewRaf = 0;
 
   private doc: { path: string; name: string; eol: '\n' | '\r\n'; bom: boolean; readOnly: boolean; language: string } | null = null;
   private docRepoId: string | null = null;
@@ -268,6 +302,7 @@ export class NotepadTab implements NotepadController {
     this.newBtn.addEventListener('click', () => this.newFile());
     this.textEl.addEventListener('keydown', (e) => this.onTabKeyDown(e));
     this.editorCloseBtn.addEventListener('click', () => this.closeEditor());
+    this.previewToggleBtn.addEventListener('click', () => this.togglePreview());
     this.commitBtn.addEventListener('click', () => void this.commitChanges());
     this.commitMsgEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
@@ -363,12 +398,46 @@ export class NotepadTab implements NotepadController {
         this.renderTree();
       }
     });
-    this.treePathEl.addEventListener('click', () => {
-      this.selectedPath = null;
-      this.selectedIsDir = false;
-      this.currentDir = '';
-      this.updateTreePath();
-      this.renderTree();
+    this.treePathEl.addEventListener('click', () => this.jumpToFolder(''));
+    this.undoBtn.addEventListener('click', () => void this.undoRedo('undo'));
+    this.redoBtn.addEventListener('click', () => void this.undoRedo('redo'));
+    this.filesEl.addEventListener('scroll', () => {
+      if (this.treeScrollRaf) return;
+      this.treeScrollRaf = requestAnimationFrame(() => {
+        this.treeScrollRaf = 0;
+        this.renderTreeWindow();
+      });
+    });
+    this.filesEl.addEventListener('dragover', (e) => {
+      if (!this.dragPaths) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      this.filesEl.classList.add('gh-drop-target');
+    });
+    this.filesEl.addEventListener('dragleave', () => this.filesEl.classList.remove('gh-drop-target'));
+    this.filesEl.addEventListener('drop', (e) => {
+      if (!this.dragPaths) return;
+      e.preventDefault();
+      this.filesEl.classList.remove('gh-drop-target');
+      const paths = this.dragPaths;
+      this.dragPaths = null;
+      void this.moveItemsTo(paths, this.currentDir);
+    });
+    this.treePathEl.addEventListener('dragover', (e) => {
+      if (!this.dragPaths) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      this.treePathEl.classList.add('gh-drop-target');
+    });
+    this.treePathEl.addEventListener('dragleave', () => this.treePathEl.classList.remove('gh-drop-target'));
+    this.treePathEl.addEventListener('drop', (e) => {
+      if (!this.dragPaths) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.treePathEl.classList.remove('gh-drop-target');
+      const paths = this.dragPaths;
+      this.dragPaths = null;
+      void this.moveItemsTo(paths, '');
     });
     const treePane = this.filesEl.closest('.gh-tree-pane') as HTMLElement | null;
     treePane?.addEventListener('keydown', (e) => {
@@ -377,7 +446,7 @@ export class NotepadTab implements NotepadController {
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
       if (mod && !e.shiftKey && !e.altKey && k === 'c') {
-        if (this.selectedPath) {
+        if (this.selectedRels().length) {
           e.preventDefault();
           this.copySelected();
         }
@@ -386,15 +455,31 @@ export class NotepadTab implements NotepadController {
           e.preventDefault();
           void this.pasteClipboard();
         }
+      } else if (mod && !e.shiftKey && !e.altKey && k === 'a') {
+        e.preventDefault();
+        this.selectAllVisible();
+      } else if (mod && !e.shiftKey && !e.altKey && k === 'z') {
+        e.preventDefault();
+        void this.undoRedo('undo');
+      } else if (mod && ((!e.shiftKey && !e.altKey && k === 'y') || (e.shiftKey && !e.altKey && k === 'z'))) {
+        e.preventDefault();
+        void this.undoRedo('redo');
       } else if (e.key === 'F2') {
-        if (this.selectedPath) {
+        if (this.selectedRels().length === 1) {
           e.preventDefault();
           this.openRenameModal();
         }
       } else if (e.key === 'Delete') {
-        if (this.selectedPath) {
+        if (this.selectedRels().length) {
           e.preventDefault();
           void this.deleteSelected();
+        }
+      } else if (e.key === 'Escape') {
+        if (this.selectedRels().length) {
+          e.preventDefault();
+          this.selectSingle(null);
+          this.anchorPath = null;
+          this.renderTree();
         }
       }
     });
@@ -491,6 +576,48 @@ export class NotepadTab implements NotepadController {
     if (this.busy) return;
     this.setDirty(true);
     if (!this.findbar.hidden) this.refreshFindCount();
+    if (this.mode === 'small') this.schedulePreview();
+  }
+
+  private togglePreview(): void {
+    if (!this.editorVisible) {
+      this.msg('Open a file to preview it.', true);
+      return;
+    }
+    this.previewOpen = !this.previewOpen;
+    this.previewEl.hidden = !this.previewOpen;
+    this.previewToggleBtn.textContent = this.previewOpen ? 'Close preview' : 'Preview';
+    this.previewToggleBtn.setAttribute('aria-pressed', this.previewOpen ? 'true' : 'false');
+    if (this.previewOpen) this.renderPreview();
+    else this.focus();
+  }
+
+  private schedulePreview(): void {
+    if (!this.previewOpen || this.previewRaf) return;
+    this.previewRaf = requestAnimationFrame(() => {
+      this.previewRaf = 0;
+      this.renderPreview();
+    });
+  }
+
+  private renderPreview(): void {
+    if (!this.previewOpen) return;
+    const text = this.currentText();
+    const lineCount = this.mode === 'large' ? this.large.lineCount() : text.split('\n').length;
+    this.previewTitleEl.textContent = this.doc?.name ?? (this.nameEl.value.trim() || 'New file');
+    this.previewMetaEl.textContent = `${languageLabel(this.language)} | ${plural(lineCount, 'line')} | ${text.length.toLocaleString('en-US')} chars`;
+    const maxChars = 120_000;
+    const sample = text.length > maxChars ? text.slice(0, maxChars) : text;
+    if (this.language === 'markdown') {
+      this.renderMarkdown(this.previewBodyEl, sample);
+      if (text.length > maxChars) this.previewBodyEl.append(mk('div', 'gh-muted', '(preview truncated)'));
+      return;
+    }
+    const lines = sample.replace(/\r\n?/g, '\n').split('\n');
+    const shown = lines.slice(0, 300);
+    const pre = mk('pre', 'gh-preview-pre', shown.join('\n'));
+    this.previewBodyEl.replaceChildren(pre);
+    if (text.length > maxChars || lines.length > shown.length) this.previewBodyEl.append(mk('div', 'gh-muted', '(preview truncated)'));
   }
 
   private handleCursor(line: number, col: number): void {
@@ -596,7 +723,92 @@ export class NotepadTab implements NotepadController {
   }
 
   private updateTreePath(): void {
-    this.treePathEl.textContent = this.currentDir ? `/${this.currentDir}` : '/';
+    this.treePathEl.textContent = '/';
+    this.treeCrumbsEl.replaceChildren();
+    const parts = this.currentDir ? this.currentDir.split('/') : [];
+    let prefix = '';
+    parts.forEach((part, index) => {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      if (index > 0) this.treeCrumbsEl.append(mk('span', 'gh-crumb-sep', '/'));
+      const target = prefix;
+      const seg = mk('button', 'gh-crumb-seg', part);
+      seg.type = 'button';
+      seg.title = `Go to /${target}`;
+      seg.addEventListener('click', () => this.jumpToFolder(target));
+      this.treeCrumbsEl.append(seg);
+    });
+  }
+
+  private expandAncestors(rel: string): void {
+    const parts = rel.split('/');
+    parts.pop();
+    let prefix = '';
+    for (const part of parts) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      this.collapsed.delete(prefix);
+    }
+  }
+
+  private jumpToFolder(path: string): void {
+    const dir = path.replace(/^\/+/, '').replace(/\/+$/, '');
+    this.multiSelected.clear();
+    this.selectedPath = dir || null;
+    this.selectedIsDir = !!dir;
+    this.currentDir = dir;
+    if (dir) this.expandAncestors(`${dir}/x`);
+    this.updateTreePath();
+    this.renderTree();
+  }
+
+  // ------------------------------------------------------------------ lazy metadata
+
+  private resetMeta(repoId = this.currentRepoId): void {
+    this.meta = { issues: null, prs: null, commits: null, runs: null, releases: null };
+    this.metaRepoId = repoId;
+    this.metaLoading = null;
+  }
+
+  private metaKeyFor(tab: GhTab): 'issues' | 'prs' | 'commits' | 'runs' | 'releases' | null {
+    switch (tab) {
+      case 'issues':
+        return 'issues';
+      case 'prs':
+        return 'prs';
+      case 'commits':
+        return 'commits';
+      case 'actions':
+        return 'runs';
+      case 'releases':
+        return 'releases';
+      default:
+        return null;
+    }
+  }
+
+  private applyMeta(res: IdeResult): void {
+    if (res.issues !== undefined) this.meta.issues = res.issues;
+    if (res.prs !== undefined) this.meta.prs = res.prs;
+    if (res.commits !== undefined) this.meta.commits = res.commits;
+    if (res.runs !== undefined) this.meta.runs = res.runs;
+    if (res.releases !== undefined) this.meta.releases = res.releases;
+  }
+
+  private async ensureSection(key: 'issues' | 'prs' | 'commits' | 'runs' | 'releases'): Promise<void> {
+    if (this.metaRepoId !== this.currentRepoId) this.resetMeta(this.currentRepoId);
+    if (this.meta[key] !== null || this.metaLoading === key) return;
+    this.metaLoading = key;
+    const section = key === 'runs' ? 'actions' : key;
+    try {
+      const res = await this.core.tabIde({ type: 'meta', repoId: this.currentRepoId, section });
+      if (this.metaRepoId !== this.currentRepoId) return;
+      if (!res.ok) this.viewError = res.error ?? 'Could not load this section.';
+      else this.applyMeta(res);
+    } catch {
+      this.viewError = 'Could not load this section.';
+    } finally {
+      if (this.metaLoading === key) this.metaLoading = null;
+      if (this.metaRepoId === this.currentRepoId) this.renderCurrentGhTab();
+    }
   }
 
   // ------------------------------------------------------------------ data loading
@@ -630,6 +842,24 @@ export class NotepadTab implements NotepadController {
     if (res.ok) this.applyResult(res);
   }
 
+  private pruneSelection(): void {
+    if (!this.treeView) return;
+    const valid = new Set(this.treeView.nodes.map((n) => n.path));
+    for (const path of [...this.multiSelected]) {
+      if (!valid.has(path)) this.multiSelected.delete(path);
+    }
+    if (this.selectedPath && !valid.has(this.selectedPath)) {
+      this.selectedPath = [...this.multiSelected].pop() ?? null;
+    }
+    if (this.selectedPath) {
+      const node = this.treeView.nodes.find((n) => n.path === this.selectedPath);
+      if (node) this.selectedIsDir = node.type === 'dir';
+    } else {
+      this.selectedIsDir = false;
+      this.multiSelected.clear();
+    }
+  }
+
   private applyResult(res: IdeResult): void {
     if (res.state) {
       this.stateView = res.state;
@@ -638,11 +868,21 @@ export class NotepadTab implements NotepadController {
       this.renderBuilds();
       this.renderVersionBadge();
     }
-    if (res.repo) this.repoView = res.repo;
-    if (res.tree) this.treeView = res.tree;
+    if (res.repo) {
+      if (this.metaRepoId !== res.repo.repo.id) this.resetMeta(res.repo.repo.id);
+      const prevCommits = this.repoView?.repo.id === res.repo.repo.id ? this.repoView.repo.commitCount : null;
+      this.repoView = res.repo;
+      if (prevCommits !== null && prevCommits !== res.repo.repo.commitCount && res.commits === undefined) this.meta.commits = null;
+    }
+    if (res.tree) {
+      if (this.treeView !== res.tree) this.treeRowEls.clear();
+      this.treeView = res.tree;
+    }
+    this.applyMeta(res);
     if (res.notice !== undefined && res.ok) this.msg(res.notice);
     if (res.ok) this.viewError = '';
     if (this.repoView) {
+      this.pruneSelection();
       this.renderRepoHeader();
       this.renderNav();
       this.updateEditorChrome();
@@ -723,10 +963,12 @@ export class NotepadTab implements NotepadController {
     if (this.dirty && !confirm('Discard the unsaved changes in this tab and switch repository?')) return;
     this.clearDocState(true);
     this.currentRepoId = id;
-    this.selectedPath = null;
-    this.selectedIsDir = false;
+    this.selectSingle(null);
+    this.anchorPath = null;
     this.currentDir = '';
     this.collapsed.clear();
+    this.resetMeta(id);
+    this.treeRowEls.clear();
     this.commitDetail = null;
     this.selectedIssue = null;
     this.selectedPr = null;
@@ -760,6 +1002,7 @@ export class NotepadTab implements NotepadController {
     }
     this.branchSel.value = this.repoView?.currentBranch ?? repo.branch;
     this.commitBranchEl.textContent = this.branchSel.value || 'main';
+    this.updateUndoRedoButtons();
     this.updateTreePath();
   }
 
@@ -770,8 +1013,8 @@ export class NotepadTab implements NotepadController {
     byId('gh-issues-count').textContent = String(repo.openIssues);
     byId('gh-prs-count').textContent = String(repo.openPrs);
     byId('gh-commits-count').textContent = String(repo.commitCount);
-    byId('gh-actions-count').textContent = String(view.runs.length);
-    byId('gh-releases-count').textContent = String(view.releases.length);
+    byId('gh-actions-count').textContent = String(repo.runCount);
+    byId('gh-releases-count').textContent = String(repo.releaseCount);
     for (const btn of this.navBtns) {
       const on = btn.dataset.ghTab === this.ghTab;
       btn.classList.toggle('active', on);
@@ -787,8 +1030,11 @@ export class NotepadTab implements NotepadController {
   private setGhTab(tab: GhTab): void {
     this.ghTab = tab;
     this.viewError = '';
+    if (this.metaRepoId !== this.currentRepoId) this.resetMeta(this.currentRepoId);
     this.renderNav();
     this.renderCurrentGhTab();
+    const key = this.metaKeyFor(tab);
+    if (key && this.meta[key] === null) void this.ensureSection(key);
   }
 
   private renderCurrentGhTab(): void {
@@ -828,78 +1074,303 @@ export class NotepadTab implements NotepadController {
     return false;
   }
 
-  private renderTree(): void {
+  private selectedRels(): string[] {
+    const set = new Set<string>(this.multiSelected);
+    if (this.selectedPath) set.add(this.selectedPath);
+    return [...set];
+  }
+
+  private isSelected(path: string): boolean {
+    return this.selectedPath === path || this.multiSelected.has(path);
+  }
+
+  private selectSingle(path: string | null, isDir = false): void {
+    this.multiSelected.clear();
+    this.selectedPath = path;
+    this.selectedIsDir = isDir;
+  }
+
+  private selectMany(paths: string[]): void {
+    this.multiSelected.clear();
+    const unique: string[] = [];
+    for (const p of paths) if (p && !unique.includes(p)) unique.push(p);
+    if (!unique.length) {
+      this.selectedPath = null;
+      this.selectedIsDir = false;
+      return;
+    }
+    const last = unique[unique.length - 1]!;
+    for (const p of unique.slice(0, -1)) this.multiSelected.add(p);
+    this.selectedPath = last;
+    const node = this.treeView?.nodes.find((n) => n.path === last);
+    this.selectedIsDir = node?.type === 'dir';
+  }
+
+  private toggleMulti(path: string, isDir: boolean): void {
+    if (this.isSelected(path)) {
+      if (this.selectedPath === path) {
+        this.multiSelected.delete(path);
+        const next = [...this.multiSelected].pop() ?? null;
+        this.selectedPath = next;
+        if (next) {
+          const node = this.treeView?.nodes.find((n) => n.path === next);
+          this.selectedIsDir = node?.type === 'dir';
+        } else {
+          this.selectedIsDir = false;
+        }
+      } else {
+        this.multiSelected.delete(path);
+      }
+    } else {
+      if (this.selectedPath) this.multiSelected.add(this.selectedPath);
+      this.selectedPath = path;
+      this.selectedIsDir = isDir;
+    }
+  }
+
+  private selectRangeTo(path: string): void {
+    const rows = this.treeRows;
+    const targetIndex = rows.findIndex((n) => n.path === path);
+    if (targetIndex < 0) return;
+    let anchorIndex = this.anchorPath !== null ? rows.findIndex((n) => n.path === this.anchorPath) : -1;
+    if (anchorIndex < 0 && this.selectedPath) anchorIndex = rows.findIndex((n) => n.path === this.selectedPath);
+    if (anchorIndex < 0) anchorIndex = targetIndex;
+    const lo = Math.min(anchorIndex, targetIndex);
+    const hi = Math.max(anchorIndex, targetIndex);
+    this.multiSelected.clear();
+    for (let i = lo; i <= hi; i++) {
+      const p = rows[i]!.path;
+      if (p !== path) this.multiSelected.add(p);
+    }
+    this.selectedPath = path;
+    this.selectedIsDir = rows[targetIndex]!.type === 'dir';
+  }
+
+  private selectAllVisible(): void {
+    const rows = this.treeRows;
+    if (!rows.length) return;
+    this.selectMany(rows.map((n) => n.path));
+    this.anchorPath = this.selectedPath;
+    this.renderTree();
+    this.msg(`${rows.length} item${rows.length === 1 ? '' : 's'} selected.`);
+  }
+
+  private computeTreeRows(): IdeTreeNode[] {
     const nodes = this.treeView?.nodes ?? [];
     const filter = this.fileFilterEl.value.trim().toLowerCase();
-    this.filesEl.replaceChildren();
-    const frag = document.createDocumentFragment();
-    this.emptyEl.hidden = nodes.length > 0;
+    const out: IdeTreeNode[] = [];
     for (const node of nodes) {
       if (filter) {
         if (!node.path.toLowerCase().includes(filter) && !node.name.toLowerCase().includes(filter)) continue;
       } else if (this.isUnderCollapsed(node.path)) {
         continue;
       }
-      const pad = `${4 + node.depth * 14}px`;
-      if (node.type === 'dir') {
-        const row = mk('button', `gh-tree-row gh-dir${this.selectedIsDir && this.selectedPath === node.path ? ' active' : ''}`);
-        row.type = 'button';
-        row.style.paddingLeft = pad;
-        row.title = node.path;
-        const collapsed = this.collapsed.has(node.path);
-        row.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-        const arrow = mk('span', 'gh-arrow', collapsed ? '>' : 'v');
-        arrow.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (this.collapsed.has(node.path)) this.collapsed.delete(node.path);
-          else this.collapsed.add(node.path);
-          this.renderTree();
-        });
-        row.append(arrow, mk('span', '', node.name));
-        row.addEventListener('click', () => this.selectFolder(node.path));
-        frag.append(row);
-      } else {
-        const active = !this.selectedIsDir && this.selectedPath === node.path;
-        const item = mk('button', `tool-item gh-tree-row gh-file-row${active ? ' active' : ''}`);
-        item.type = 'button';
-        item.setAttribute('role', 'option');
-        item.setAttribute('aria-selected', active ? 'true' : 'false');
-        item.style.paddingLeft = pad;
-        item.title = node.path;
-        const name = mk('span', 'gh-file-name', node.name);
-        const sub = mk('small', '', `${formatBytes(node.size)} | `);
-        const lang = mk('span', 'nt-file-lang', node.languageLabel ?? 'Plain text');
-        sub.append(lang);
-        item.append(name, sub);
-        item.addEventListener('click', () => void this.openFile(this.fullPath(node.path), node.path));
-        frag.append(item);
+      out.push(node);
+    }
+    return out;
+  }
+
+  private renderTree(): void {
+    this.treeRows = this.computeTreeRows();
+    this.emptyEl.hidden = (this.treeView?.nodes.length ?? 0) > 0;
+    if (!this.treeRows.length) {
+      this.filesEl.replaceChildren();
+      this.updateTreeActions();
+      return;
+    }
+    this.renderTreeWindow();
+  }
+
+  private renderTreeWindow(): void {
+    const total = this.treeRows.length;
+    if (!total) {
+      this.filesEl.replaceChildren();
+      return;
+    }
+    const rowH = NotepadTab.TREE_ROW_H;
+    const viewH = this.filesEl.clientHeight || 320;
+    const range = treeWindowRange(total, this.filesEl.scrollTop, viewH, rowH, 6);
+    const top = document.createElement('div');
+    top.className = 'gh-tree-spacer';
+    top.style.height = `${range.start * rowH}px`;
+    const bottom = document.createElement('div');
+    bottom.className = 'gh-tree-spacer';
+    bottom.style.height = `${Math.max(0, (total - range.end) * rowH)}px`;
+    const preserved = this.filesEl.scrollTop;
+    const frag = document.createDocumentFragment();
+    for (let i = range.start; i < range.end; i++) {
+      const node = this.treeRows[i]!;
+      frag.append(this.treeRowFor(node));
+    }
+    this.filesEl.replaceChildren(top, frag, bottom);
+    this.filesEl.scrollTop = preserved;
+    // Bound the row cache while keeping the visible window reusable.
+    if (this.treeRowEls.size > 220) {
+      const keep = new Set<string>();
+      for (let i = range.start; i < range.end; i++) keep.add(this.treeRows[i]!.path);
+      for (const key of [...this.treeRowEls.keys()]) {
+        if (this.treeRowEls.size <= 160) break;
+        if (!keep.has(key)) this.treeRowEls.delete(key);
       }
     }
-    this.filesEl.append(frag);
     this.updateTreeActions();
   }
 
+  private treeRowFor(node: IdeTreeNode): HTMLButtonElement {
+    let row = this.treeRowEls.get(node.path);
+    if (!row || row.dataset.nodeType !== node.type) {
+      row = node.type === 'dir' ? this.createDirRow(node) : this.createFileRow(node);
+      this.treeRowEls.set(node.path, row);
+    }
+    this.updateTreeRow(row, node);
+    return row;
+  }
+
+  private updateTreeRow(row: HTMLButtonElement, node: IdeTreeNode): void {
+    const active = this.isSelected(node.path);
+    row.classList.toggle('active', active);
+    row.style.paddingLeft = `${4 + node.depth * 14}px`;
+    row.title = node.path;
+    if (node.type === 'dir') {
+      row.setAttribute('aria-expanded', this.collapsed.has(node.path) ? 'false' : 'true');
+      const arrow = row.firstElementChild;
+      if (arrow && arrow.classList.contains('gh-arrow')) arrow.textContent = this.collapsed.has(node.path) ? '>' : 'v';
+    } else {
+      row.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+  }
+
+  private createDirRow(node: IdeTreeNode): HTMLButtonElement {
+    const row = mk('button', 'gh-tree-row gh-dir');
+    row.type = 'button';
+    row.dataset.nodeType = 'dir';
+    row.draggable = true;
+    const arrow = mk('span', 'gh-arrow', 'v');
+    row.append(arrow, mk('span', 'gh-dir-name', node.name));
+    arrow.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.collapsed.has(node.path)) this.collapsed.delete(node.path);
+      else this.collapsed.add(node.path);
+      this.renderTree();
+    });
+    row.addEventListener('click', (e) => this.handleRowClick(e, node));
+    row.addEventListener('dragstart', (e) => this.onRowDragStart(e, node, row));
+    row.addEventListener('dragend', () => this.onRowDragEnd(row));
+    row.addEventListener('dragover', (e) => {
+      if (!this.canDropInto(node.path)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      row.classList.add('gh-drop-target');
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('gh-drop-target'));
+    row.addEventListener('drop', (e) => {
+      if (!this.canDropInto(node.path)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      row.classList.remove('gh-drop-target');
+      const paths = this.dragPaths;
+      this.dragPaths = null;
+      if (paths) void this.moveItemsTo(paths, node.path);
+    });
+    return row;
+  }
+
+  private createFileRow(node: IdeTreeNode): HTMLButtonElement {
+    const item = mk('button', 'tool-item gh-tree-row gh-file-row');
+    item.type = 'button';
+    item.dataset.nodeType = 'file';
+    item.setAttribute('role', 'option');
+    item.draggable = true;
+    const name = mk('span', 'gh-file-name', node.name);
+    const sub = mk('small', '', `${formatBytes(node.size)} | `);
+    const lang = mk('span', 'nt-file-lang', node.languageLabel ?? 'Plain text');
+    sub.append(lang);
+    item.append(name, sub);
+    item.addEventListener('click', (e) => this.handleRowClick(e, node));
+    item.addEventListener('dragstart', (e) => this.onRowDragStart(e, node, item));
+    item.addEventListener('dragend', () => this.onRowDragEnd(item));
+    item.addEventListener('dragover', (e) => {
+      if (!this.dragPaths) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    });
+    return item;
+  }
+
+  private handleRowClick(e: MouseEvent, node: IdeTreeNode): void {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod) {
+      e.preventDefault();
+      this.toggleMulti(node.path, node.type === 'dir');
+      this.anchorPath = node.path;
+      this.renderTree();
+      return;
+    }
+    if (e.shiftKey) {
+      e.preventDefault();
+      this.selectRangeTo(node.path);
+      this.renderTree();
+      return;
+    }
+    this.anchorPath = node.path;
+    if (node.type === 'dir') this.selectFolder(node.path);
+    else void this.openFile(this.fullPath(node.path), node.path);
+  }
+
+  private canDropInto(dirPath: string): boolean {
+    if (!this.dragPaths) return false;
+    return !this.dragPaths.some((p) => dirPath === p || dirPath.startsWith(`${p}/`));
+  }
+
+  private onRowDragStart(e: DragEvent, node: IdeTreeNode, row: HTMLButtonElement): void {
+    const selected = this.selectedRels();
+    const paths = selected.includes(node.path) ? selected : [node.path];
+    this.dragPaths = paths;
+    row.classList.add('gh-dragging');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', paths.join('\n'));
+    }
+  }
+
+  private onRowDragEnd(row: HTMLButtonElement): void {
+    row.classList.remove('gh-dragging');
+    this.dragPaths = null;
+    for (const el of Array.from(this.panel.querySelectorAll('.gh-drop-target'))) el.classList.remove('gh-drop-target');
+  }
+
+  private updateUndoRedoButtons(): void {
+    const view = this.repoView;
+    this.undoBtn.disabled = !view?.canUndo;
+    this.redoBtn.disabled = !view?.canRedo;
+    this.undoBtn.title = view?.undoLabel ? `Undo: ${view.undoLabel} (Ctrl+Z)` : 'Undo file operation (Ctrl+Z)';
+    this.redoBtn.title = view?.redoLabel ? `Redo: ${view.redoLabel} (Ctrl+Y)` : 'Redo file operation (Ctrl+Y)';
+  }
+
   private updateTreeActions(): void {
-    const hasSel = this.selectedPath !== null;
-    this.copyBtn.disabled = !hasSel;
-    this.moveBtn.disabled = !hasSel;
-    this.renameBtn.disabled = !hasSel;
-    this.deleteBtn.disabled = !hasSel;
+    const count = this.selectedRels().length;
+    this.copyBtn.disabled = count === 0;
+    this.moveBtn.disabled = count === 0;
+    this.deleteBtn.disabled = count === 0;
+    this.renameBtn.disabled = count !== 1;
     this.pasteBtn.disabled = this.clipboard === null;
-    this.pasteBtn.title = this.clipboard ? `Paste '${this.clipboard.name}' into the selected folder (Ctrl+V)` : 'Copy a file or folder first (Ctrl+C)';
-    this.copyBtn.title = hasSel ? 'Copy the selected file or folder (Ctrl+C)' : 'Select a file or folder first';
-    this.moveBtn.title = hasSel ? 'Move the selected file or folder' : 'Select a file or folder first';
-    this.renameBtn.title = hasSel ? 'Rename the selected file or folder (F2)' : 'Select a file or folder first';
-    this.deleteBtn.title = hasSel ? 'Delete the selected file or folder (Del)' : 'Select a file or folder first';
+    this.pasteBtn.title = this.clipboard
+      ? `Paste ${this.clipboard.paths.length === 1 ? `'${this.clipboard.paths[0]!.split('/').pop()}'` : `${this.clipboard.paths.length} items`} into the selected folder (Ctrl+V)`
+      : 'Copy a file or folder first (Ctrl+C)';
+    this.copyBtn.title = count > 0 ? `Copy ${count === 1 ? 'the selected item' : `${count} selected items`} (Ctrl+C)` : 'Select a file or folder first';
+    this.moveBtn.title = count > 0 ? `Move ${count === 1 ? 'the selected item' : `${count} selected items`}` : 'Select a file or folder first';
+    this.renameBtn.title = count === 1 ? 'Rename the selected item (F2)' : count > 1 ? 'Rename works on one item at a time' : 'Select a file or folder first';
+    this.deleteBtn.title = count > 0 ? `Delete ${count === 1 ? 'the selected item' : `${count} selected items`} (Del)` : 'Select a file or folder first';
+    this.updateUndoRedoButtons();
   }
 
   private selectFolder(path: string): void {
-    if (this.selectedIsDir && this.selectedPath === path) {
+    if (this.selectedPath === path && this.selectedIsDir && this.multiSelected.size === 0) {
       if (this.collapsed.has(path)) this.collapsed.delete(path);
       else this.collapsed.add(path);
     } else {
-      this.selectedPath = path;
-      this.selectedIsDir = true;
+      this.selectSingle(path, true);
       this.currentDir = path;
       this.collapsed.delete(path);
     }
@@ -927,10 +1398,11 @@ export class NotepadTab implements NotepadController {
     }
     if (!langs.length) this.aboutLangsEl.append(mk('div', 'gh-muted', 'No files yet.'));
     this.aboutRecentEl.replaceChildren();
-    for (const c of view.commits.slice(0, 5)) {
+    const recent = this.meta.commits ?? view.recentCommits;
+    for (const c of recent.slice(0, 5)) {
       this.aboutRecentEl.append(mk('div', 'gh-recent-item', `${c.id.slice(0, 7)} ${c.message}`));
     }
-    if (!view.commits.length) this.aboutRecentEl.append(mk('div', 'gh-muted', 'No commits yet.'));
+    if (!recent.length) this.aboutRecentEl.append(mk('div', 'gh-muted', 'No commits yet.'));
   }
 
   private renderMarkdown(container: HTMLElement, text: string): void {
@@ -1014,8 +1486,9 @@ export class NotepadTab implements NotepadController {
       this.docRepoId = this.currentRepoId;
       this.docRel = rel ?? this.relFromFull(res.path);
       this.currentDir = this.docRel.includes('/') ? this.docRel.slice(0, this.docRel.lastIndexOf('/')) : '';
-      this.selectedPath = this.docRel;
-      this.selectedIsDir = false;
+      this.selectSingle(this.docRel, false);
+      this.anchorPath = this.docRel;
+      this.expandAncestors(this.docRel);
       this.editorVisible = true;
       this.loadIntoEditor(res.text, res.language);
       this.nameEl.value = res.name;
@@ -1025,6 +1498,7 @@ export class NotepadTab implements NotepadController {
       this.updateTreePath();
       this.renderTree();
       this.updateEditorChrome();
+      if (this.previewOpen) this.renderPreview();
       this.msg(`Opened ${res.name} (${formatBytes(res.size)}).`);
       this.focus();
     } catch {
@@ -1040,8 +1514,15 @@ export class NotepadTab implements NotepadController {
     this.doc = null;
     this.docRel = '';
     this.docRepoId = this.currentRepoId;
+    this.selectSingle(null);
     this.editorVisible = true;
     this.clearEditor();
+    if (this.previewOpen) {
+      this.previewEl.hidden = true;
+      this.previewOpen = false;
+      this.previewToggleBtn.textContent = 'Preview';
+      this.previewToggleBtn.setAttribute('aria-pressed', 'false');
+    }
     this.nameEl.value = 'untitled.txt';
     this.findbar.hidden = true;
     this.setDirty(false);
@@ -1058,8 +1539,8 @@ export class NotepadTab implements NotepadController {
   private closeEditor(): void {
     if (this.dirty && !confirm('Close the editor and discard the unsaved changes?')) return;
     this.clearDocState(true);
-    this.selectedPath = null;
-    this.selectedIsDir = false;
+    this.selectSingle(null);
+    this.anchorPath = null;
     this.currentDir = '';
     this.updateTreePath();
     this.renderTree();
@@ -1106,12 +1587,13 @@ export class NotepadTab implements NotepadController {
       this.docRel = this.relFromFull(res.path, repoId);
       if (!doc) {
         this.currentDir = this.docRel.includes('/') ? this.docRel.slice(0, this.docRel.lastIndexOf('/')) : '';
-        this.selectedPath = this.docRel;
-        this.selectedIsDir = false;
+        this.selectSingle(this.docRel, false);
+        this.expandAncestors(this.docRel);
       }
       this.nameEl.value = res.name;
       this.setDirty(false);
       this.msg(`Saved ${res.name} (${formatBytes(res.size)}).`);
+      if (this.previewOpen) this.renderPreview();
       this.renderCrumb();
       await this.refreshCurrentTree();
       this.updateTreePath();
@@ -1156,10 +1638,10 @@ export class NotepadTab implements NotepadController {
         const name = values.name!.trim();
         const res = await this.core.tabIde({ type: 'mkdir', repoId: this.currentRepoId, dir: this.currentDir, name });
         if (!res.ok) return res.error ?? 'The folder could not be created.';
-        this.applyResult(res);
         const next = this.currentDir ? `${this.currentDir}/${name}` : name;
-        this.selectedPath = next;
-        this.selectedIsDir = true;
+        this.applyResult(res);
+        this.selectSingle(next, true);
+        this.anchorPath = next;
         this.currentDir = next;
         this.updateTreePath();
         this.renderTree();
@@ -1170,11 +1652,12 @@ export class NotepadTab implements NotepadController {
   }
 
   private openRenameModal(): void {
-    if (!this.selectedPath) {
-      this.msg('Select a file or folder in the tree first.', true);
+    const paths = this.selectedRels();
+    if (paths.length !== 1) {
+      this.msg(paths.length > 1 ? 'Rename works on one item at a time.' : 'Select a file or folder in the tree first.', true);
       return;
     }
-    const oldRel = this.selectedPath;
+    const oldRel = paths[0]!;
     const base = oldRel.split('/').pop() ?? oldRel;
     const node = this.treeView?.nodes.find((n) => n.path === oldRel);
     this.openModal({
@@ -1188,13 +1671,15 @@ export class NotepadTab implements NotepadController {
         const parent = oldRel.includes('/') ? oldRel.slice(0, oldRel.lastIndexOf('/')) : '';
         const newRel = parent ? `${parent}/${newName}` : newName;
         this.updateDocAfterRename(oldRel, newRel);
-        this.selectedPath = newRel;
-        this.selectedIsDir = node?.type === 'dir';
-        if (this.selectedIsDir) {
+        const isDir = node?.type === 'dir';
+        if (isDir) {
           this.currentDir = newRel;
           this.updateTreePath();
         }
         this.applyResult(res);
+        this.selectSingle(newRel, isDir);
+        this.anchorPath = newRel;
+        this.renderTree();
         this.renderCrumb();
         return undefined;
       },
@@ -1202,7 +1687,7 @@ export class NotepadTab implements NotepadController {
   }
 
   private hasSelection(): boolean {
-    if (!this.selectedPath) {
+    if (!this.selectedRels().length) {
       this.msg('Select a file or folder in the tree first.', true);
       return false;
     }
@@ -1211,11 +1696,11 @@ export class NotepadTab implements NotepadController {
 
   private copySelected(): void {
     if (!this.hasSelection()) return;
-    const rel = this.selectedPath!;
-    const node = this.treeView?.nodes.find((n) => n.path === rel);
-    this.clipboard = { repoId: this.currentRepoId, path: rel, name: rel.split('/').pop() ?? rel, isDir: node?.type === 'dir' };
+    const paths = this.selectedRels().sort();
+    this.clipboard = { repoId: this.currentRepoId, paths };
     this.updateTreeActions();
-    this.msg(`Copied '${rel}' to the IDE clipboard. Select a folder and click Paste.`);
+    if (paths.length === 1) this.msg(`Copied '${paths[0]}' to the IDE clipboard. Select a folder and click Paste.`);
+    else this.msg(`Copied ${paths.length} items to the IDE clipboard. Select a folder and click Paste.`);
   }
 
   private async pasteClipboard(): Promise<void> {
@@ -1226,19 +1711,20 @@ export class NotepadTab implements NotepadController {
     }
     try {
       const res = await this.core.tabIde({
-        type: 'copyPath',
+        type: 'copyItems',
         repoId: this.currentRepoId,
         fromRepoId: clip.repoId,
-        path: clip.path,
+        paths: clip.paths,
         toDir: this.currentDir,
       });
       if (!res.ok) {
         this.msg(res.error ?? 'The item could not be pasted.', true);
         return;
       }
-      this.selectedPath = res.path ?? clip.path;
-      this.selectedIsDir = clip.isDir;
+      const newPaths = res.paths ?? clip.paths;
       this.applyResult(res);
+      this.selectMany(newPaths);
+      for (const p of newPaths) this.expandAncestors(p);
       this.updateTreePath();
       this.renderTree();
       this.msg(res.notice ?? 'Pasted.');
@@ -1249,35 +1735,44 @@ export class NotepadTab implements NotepadController {
 
   private openMoveModal(): void {
     if (!this.hasSelection()) return;
-    const oldRel = this.selectedPath!;
-    const node = this.treeView?.nodes.find((n) => n.path === oldRel);
-    const isDir = node?.type === 'dir';
+    const paths = this.selectedRels().sort();
+    const label = paths.length === 1 ? `Move '${paths[0]}'` : `Move ${paths.length} items`;
     this.openModal({
-      title: `Move ${isDir ? 'folder' : 'file'} '${oldRel}'`,
+      title: label,
       fields: [{ name: 'dest', label: 'Destination folder (relative to the repository, blank = root)', placeholder: 'src' }],
       submitLabel: 'Move here',
       onSubmit: async (values) => {
         const toDir = (values.dest ?? '').trim().replace(/^\/+/, '').replace(/\/+$/, '');
-        const res = await this.core.tabIde({ type: 'movePath', repoId: this.currentRepoId, path: oldRel, toDir });
-        if (!res.ok) return res.error ?? 'The item could not be moved.';
-        const newRel = res.path ?? oldRel;
-        this.updateDocAfterRename(oldRel, newRel);
-        this.selectedPath = newRel;
-        this.selectedIsDir = isDir;
-        this.currentDir = newRel.includes('/') ? newRel.slice(0, newRel.lastIndexOf('/')) : '';
-        const parts = this.currentDir ? this.currentDir.split('/') : [];
-        let prefix = '';
-        for (const part of parts) {
-          prefix = prefix ? `${prefix}/${part}` : part;
-          this.collapsed.delete(prefix);
-        }
-        this.applyResult(res);
-        this.updateTreePath();
-        this.renderTree();
-        this.msg(res.notice ?? `Moved '${oldRel}' to '${newRel}'.`);
-        return undefined;
+        return await this.moveItemsTo(paths, toDir);
       },
     });
+  }
+
+  private async moveItemsTo(paths: string[], toDir: string): Promise<string | undefined> {
+    if (!paths.length) return 'Select a file or folder in the tree first.';
+    try {
+      const res = await this.core.tabIde({ type: 'moveItems', repoId: this.currentRepoId, paths, toDir });
+      if (!res.ok) {
+        this.msg(res.error ?? 'The items could not be moved.', true);
+        return res.error ?? 'The items could not be moved.';
+      }
+      const newPaths = res.paths ?? paths;
+      for (let i = 0; i < paths.length && i < newPaths.length; i++) {
+        if (paths[i] !== newPaths[i]) this.updateDocAfterRename(paths[i]!, newPaths[i]!);
+      }
+      this.currentDir = toDir;
+      if (toDir) this.expandAncestors(`${toDir}/x`);
+      this.applyResult(res);
+      this.selectMany(newPaths);
+      for (const p of newPaths) this.expandAncestors(p);
+      this.updateTreePath();
+      this.renderTree();
+      this.msg(res.notice ?? 'Moved.');
+      return undefined;
+    } catch {
+      this.msg('The items could not be moved.', true);
+      return 'The items could not be moved.';
+    }
   }
 
   private updateDocAfterRename(oldRel: string, newRel: string): void {
@@ -1296,33 +1791,68 @@ export class NotepadTab implements NotepadController {
     }
     this.currentDir = this.docRel.includes('/') ? this.docRel.slice(0, this.docRel.lastIndexOf('/')) : '';
     this.updateTreePath();
+    this.renderCrumb();
   }
 
   private async deleteSelected(): Promise<void> {
-    if (!this.selectedPath) {
+    const paths = this.selectedRels().sort();
+    if (!paths.length) {
       this.msg('Select a file or folder in the tree first.', true);
       return;
     }
-    const rel = this.selectedPath;
-    const node = this.treeView?.nodes.find((n) => n.path === rel);
-    const label = node?.type === 'dir' ? 'folder' : 'file';
-    if (!confirm(`Delete ${label} '${rel}' from '${this.repo()?.name ?? this.currentRepoId}'? This cannot be undone from the IDE.`)) return;
-    const res = await this.core.tabIde({ type: 'deletePath', repoId: this.currentRepoId, path: rel });
+    const label = paths.length === 1 ? `'${paths[0]}'` : `${paths.length} items`;
+    if (!confirm(`Delete ${label} from '${this.repo()?.name ?? this.currentRepoId}'? You can undo this from the IDE.`)) return;
+    const res = await this.core.tabIde({ type: 'deleteItems', repoId: this.currentRepoId, paths });
     if (!res.ok) {
-      this.msg(res.error ?? 'The item could not be deleted.', true);
+      this.msg(res.error ?? 'The items could not be deleted.', true);
       return;
     }
-    if (this.doc && this.docRepoId === this.currentRepoId && (this.docRel === rel || this.docRel.startsWith(`${rel}/`))) {
-      this.clearDocState(true);
+    const docAffected =
+      this.doc !== null &&
+      this.docRepoId === this.currentRepoId &&
+      paths.some((rel) => this.docRel === rel || this.docRel.startsWith(`${rel}/`));
+    if (docAffected) this.clearDocState(true);
+    for (const rel of paths) {
+      if (this.currentDir === rel || this.currentDir.startsWith(`${rel}/`)) {
+        this.currentDir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+      }
     }
-    this.selectedPath = null;
-    this.selectedIsDir = false;
-    if (this.currentDir === rel || this.currentDir.startsWith(`${rel}/`)) {
-      this.currentDir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
-    }
+    this.selectSingle(null);
+    this.anchorPath = null;
     this.updateTreePath();
     this.applyResult(res);
-    this.msg(res.notice ?? `Deleted '${rel}'.`);
+    this.msg(res.notice ?? (paths.length === 1 ? `Deleted '${paths[0]}'.` : `Deleted ${paths.length} items.`));
+  }
+
+  private async undoRedo(direction: 'undo' | 'redo'): Promise<void> {
+    if (this.busy) return;
+    try {
+      const res = await this.core.tabIde({ type: direction, repoId: this.currentRepoId });
+      if (!res.ok) {
+        this.msg(res.error ?? `Nothing to ${direction}.`, true);
+        return;
+      }
+      this.applyResult(res);
+      this.reconcileDocPath();
+      if (this.previewOpen) this.renderPreview();
+      this.msg(res.notice ?? `${direction === 'undo' ? 'Undid' : 'Redid'} the last file operation.`);
+    } catch {
+      this.msg(`The ${direction} could not be completed.`, true);
+    }
+  }
+
+  private reconcileDocPath(): void {
+    if (!this.doc || this.docRepoId !== this.currentRepoId || !this.treeView) return;
+    const nodes = this.treeView.nodes;
+    if (nodes.some((n) => n.path === this.docRel && n.type === 'file')) return;
+    const matches = nodes.filter((n) => n.type === 'file' && n.name === this.doc!.name);
+    if (matches.length === 1) {
+      this.docRel = matches[0]!.path;
+      this.doc.path = this.fullPath(this.docRel);
+      this.currentDir = this.docRel.includes('/') ? this.docRel.slice(0, this.docRel.lastIndexOf('/')) : '';
+      this.updateTreePath();
+      this.renderCrumb();
+    }
   }
 
   private async uploadFiles(): Promise<void> {
@@ -1395,12 +1925,18 @@ export class NotepadTab implements NotepadController {
   private renderCommits(): void {
     const view = this.repoView;
     if (!view) return;
-    this.commitsBranchEl.textContent = `${view.currentBranch} | ${plural(view.commits.length, 'commit')}`;
+    const commits = this.meta.commits;
+    this.commitsBranchEl.textContent = `${view.currentBranch} | ${commits === null ? 'loading...' : plural(commits.length, 'commit')}`;
     this.commitListEl.replaceChildren();
     this.commitListEl.classList.toggle('has-detail', this.commitDetail !== null);
     if (this.viewError) this.commitListEl.append(mk('div', 'gh-empty', this.viewError));
-    if (!view.commits.length) this.commitListEl.append(mk('div', 'gh-empty', 'No commits yet. Save a file and use Commit changes.'));
-    for (const c of view.commits) {
+    if (commits === null) {
+      this.commitListEl.append(mk('div', 'gh-empty', 'Loading commits...'));
+      this.commitDetailEl.hidden = true;
+      return;
+    }
+    if (!commits.length) this.commitListEl.append(mk('div', 'gh-empty', 'No commits yet. Save a file and use Commit changes.'));
+    for (const c of commits) {
       const item = mk('button', `gh-item${this.commitDetail?.commit.id === c.id ? ' active' : ''}`);
       item.type = 'button';
       const main = mk('div', 'gh-item-main');
@@ -1473,7 +2009,13 @@ export class NotepadTab implements NotepadController {
   private renderIssues(): void {
     const view = this.repoView;
     if (!view) return;
-    const all = view.issues;
+    const all = this.meta.issues;
+    if (all === null) {
+      this.issueListEl.replaceChildren(mk('div', 'gh-empty', this.viewError || 'Loading issues...'));
+      this.issueDetailEl.hidden = true;
+      this.issueDetailEl.replaceChildren();
+      return;
+    }
     const filter = this.issueFilter();
     const filtered = all.filter((i) => filter === 'all' || i.state === filter);
     this.issueListEl.replaceChildren();
@@ -1553,7 +2095,7 @@ export class NotepadTab implements NotepadController {
         const labels = values.labels!.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
         const res = await this.core.tabIde({ type: 'issueCreate', repoId: this.currentRepoId, title: values.title!, body: values.body ?? '', labels });
         if (!res.ok) return res.error ?? 'The issue could not be created.';
-        this.selectedIssue = res.repo?.issues[0]?.number ?? null;
+        this.selectedIssue = res.issues?.[0]?.number ?? null;
         this.issueFilterSel.value = 'open';
         this.applyResult(res);
         this.msg(res.notice ?? 'Issue created.');
@@ -1597,7 +2139,13 @@ export class NotepadTab implements NotepadController {
   private renderPrs(): void {
     const view = this.repoView;
     if (!view) return;
-    const all = view.prs;
+    const all = this.meta.prs;
+    if (all === null) {
+      this.prListEl.replaceChildren(mk('div', 'gh-empty', this.viewError || 'Loading pull requests...'));
+      this.prDetailEl.hidden = true;
+      this.prDetailEl.replaceChildren();
+      return;
+    }
     const filter = this.prFilter();
     const filtered = all.filter((p) => filter === 'all' || p.state === filter);
     this.prListEl.replaceChildren();
@@ -1706,7 +2254,7 @@ export class NotepadTab implements NotepadController {
           base: values.base ?? 'main',
         });
         if (!res.ok) return res.error ?? 'The pull request could not be created.';
-        this.selectedPr = res.repo?.prs[0]?.number ?? null;
+        this.selectedPr = res.prs?.[0]?.number ?? null;
         this.prFilterSel.value = 'open';
         this.applyResult(res);
         this.msg(res.notice ?? 'Pull request created.');
@@ -1746,11 +2294,17 @@ export class NotepadTab implements NotepadController {
   private renderActions(): void {
     const view = this.repoView;
     if (!view) return;
+    const runs = this.meta.runs;
     this.runListEl.replaceChildren();
     this.runListEl.classList.toggle('has-detail', this.selectedRun !== null);
     if (this.viewError) this.runListEl.append(mk('div', 'gh-empty', this.viewError));
-    if (!view.runs.length) this.runListEl.append(mk('div', 'gh-empty', 'No workflow runs yet. Use Run workflow: Checks.'));
-    for (const run of view.runs) {
+    if (runs === null) {
+      this.runListEl.append(mk('div', 'gh-empty', 'Loading workflow runs...'));
+      this.runDetailEl.hidden = true;
+      return;
+    }
+    if (!runs.length) this.runListEl.append(mk('div', 'gh-empty', 'No workflow runs yet. Use Run workflow: Checks.'));
+    for (const run of runs) {
       const item = mk('button', `gh-item${this.selectedRun === run.id ? ' active' : ''}`);
       item.type = 'button';
       const main = mk('div', 'gh-item-main');
@@ -1763,7 +2317,7 @@ export class NotepadTab implements NotepadController {
       });
       this.runListEl.append(item);
     }
-    const run: IdeWorkflowRun | undefined = view.runs.find((r) => r.id === this.selectedRun);
+    const run: IdeWorkflowRun | undefined = runs.find((r) => r.id === this.selectedRun);
     this.runDetailEl.hidden = !run;
     this.runDetailEl.replaceChildren();
     if (!run) return;
@@ -1792,7 +2346,7 @@ export class NotepadTab implements NotepadController {
       this.renderActions();
       return;
     }
-    this.selectedRun = res.repo?.runs[0]?.id ?? null;
+    this.selectedRun = res.runs?.[0]?.id ?? null;
     this.applyResult(res);
     this.msg(res.notice ?? 'Checks completed.');
   }
@@ -1802,11 +2356,17 @@ export class NotepadTab implements NotepadController {
   private renderReleases(): void {
     const view = this.repoView;
     if (!view) return;
+    const releases = this.meta.releases;
     this.releaseListEl.replaceChildren();
     this.releaseListEl.classList.toggle('has-detail', this.selectedRelease !== null);
     if (this.viewError) this.releaseListEl.append(mk('div', 'gh-empty', this.viewError));
-    if (!view.releases.length) this.releaseListEl.append(mk('div', 'gh-empty', 'No releases yet. Use New release to tag one.'));
-    for (const rel of view.releases) {
+    if (releases === null) {
+      this.releaseListEl.append(mk('div', 'gh-empty', 'Loading releases...'));
+      this.releaseDetailEl.hidden = true;
+      return;
+    }
+    if (!releases.length) this.releaseListEl.append(mk('div', 'gh-empty', 'No releases yet. Use New release to tag one.'));
+    for (const rel of releases) {
       const item = mk('button', `gh-item${this.selectedRelease === rel.id ? ' active' : ''}`);
       item.type = 'button';
       const main = mk('div', 'gh-item-main');
@@ -1819,7 +2379,7 @@ export class NotepadTab implements NotepadController {
       });
       this.releaseListEl.append(item);
     }
-    const rel: IdeRelease | undefined = view.releases.find((r) => r.id === this.selectedRelease);
+    const rel: IdeRelease | undefined = releases.find((r) => r.id === this.selectedRelease);
     this.releaseDetailEl.hidden = !rel;
     this.releaseDetailEl.replaceChildren();
     if (!rel) return;
@@ -1840,7 +2400,8 @@ export class NotepadTab implements NotepadController {
   private openNewReleaseModal(): void {
     const view = this.repoView;
     if (!view) return;
-    const commitOptions = [{ value: '', label: `Latest on ${view.currentBranch}` }, ...view.commits.slice(0, 20).map((c) => ({ value: c.id, label: `${c.id} ${c.message}` }))];
+    const commits = this.meta.commits ?? [];
+    const commitOptions = [{ value: '', label: `Latest on ${view.currentBranch}` }, ...commits.slice(0, 20).map((c) => ({ value: c.id, label: `${c.id} ${c.message}` }))];
     this.openModal({
       title: 'New release',
       fields: [
@@ -1861,7 +2422,7 @@ export class NotepadTab implements NotepadController {
         if (values.commit) req.commitId = values.commit;
         const res = await this.core.tabIde(req);
         if (!res.ok) return res.error ?? 'The release could not be published.';
-        this.selectedRelease = res.repo?.releases[0]?.id ?? null;
+        this.selectedRelease = res.releases?.[0]?.id ?? null;
         this.applyResult(res);
         this.msg(res.notice ?? 'Release published.');
         return undefined;
@@ -1884,10 +2445,11 @@ export class NotepadTab implements NotepadController {
         if (!res.ok) return res.error ?? 'The repository could not be duplicated.';
         this.clearDocState(true);
         this.currentRepoId = res.repo?.repo.id ?? this.currentRepoId;
-        this.selectedPath = null;
-        this.selectedIsDir = false;
+        this.selectSingle(null);
+        this.anchorPath = null;
         this.currentDir = '';
         this.collapsed.clear();
+        this.resetMeta(this.currentRepoId);
         this.ghTab = 'code';
         this.applyResult(res);
         this.msg(res.notice ?? 'Repository duplicated.');
@@ -1911,10 +2473,11 @@ export class NotepadTab implements NotepadController {
     }
     this.clearDocState(true);
     this.currentRepoId = HOME_REPO;
-    this.selectedPath = null;
-    this.selectedIsDir = false;
+    this.selectSingle(null);
+    this.anchorPath = null;
     this.currentDir = '';
     this.collapsed.clear();
+    this.resetMeta(HOME_REPO);
     this.ghTab = 'code';
     this.applyResult(res);
     await this.refreshCurrentTree();
@@ -1943,10 +2506,11 @@ export class NotepadTab implements NotepadController {
         if (!res.ok) return res.error ?? 'The repository could not be created.';
         this.clearDocState(true);
         this.currentRepoId = res.repo?.repo.id ?? this.currentRepoId;
-        this.selectedPath = null;
-        this.selectedIsDir = false;
+        this.selectSingle(null);
+        this.anchorPath = null;
         this.currentDir = '';
         this.collapsed.clear();
+        this.resetMeta(this.currentRepoId);
         this.selectedIssue = null;
         this.selectedPr = null;
         this.commitDetail = null;
@@ -2219,6 +2783,10 @@ export class NotepadTab implements NotepadController {
     this.msg('');
     this.updatePosText(1, 1);
     this.updateEnc();
+    this.previewOpen = false;
+    this.previewEl.hidden = true;
+    this.previewToggleBtn.textContent = 'Preview';
+    this.previewToggleBtn.setAttribute('aria-pressed', 'false');
     this.renderTree();
     this.updateState();
     this.updateEditorChrome();

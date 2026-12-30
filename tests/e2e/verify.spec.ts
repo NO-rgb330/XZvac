@@ -65,8 +65,8 @@ test('verify checks the app, fetched files and filesystem data; a missing blob i
   expect(bad).toMatch(/1 missing/);
   expect(bad).toContain('Total:');
   expect(bad).toMatch(/[1-9]\d* failed/);
-  // The hint names the file whose blob is gone (any of the stored files, including verify.json).
-  expect(bad).toMatch(/verify\.json|keep\.txt|second\.txt/);
+  // The hint names the file whose blob is gone (any stored file, including reports from verify/check).
+  expect(bad).toMatch(/verify\.json|keep\.txt|second\.txt|syscheck\.json/);
   expect(bad).not.toMatch(/Total: \d+ passed, \d+ warnings?, 0 failed/);
 
   // `check --json` still produces machine-readable results from the worker.

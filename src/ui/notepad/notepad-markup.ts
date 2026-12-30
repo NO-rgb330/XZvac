@@ -52,8 +52,8 @@ export const NOTEPAD_HTML = `
       <section id="gh-view-code" class="gh-view active" role="tabpanel" aria-label="Code">
         <div class="gh-code-layout">
           <aside class="gh-tree-pane">
-            <div class="gh-tree-toolbar"><button id="gh-tree-path" class="gh-tree-path" type="button" title="Selected folder - click for repository root">/</button><span class="spacer"></span><button id="nt-new" class="mini" type="button" title="New file in the selected folder">New file</button><button id="gh-new-folder" class="mini" type="button">New folder</button></div>
-            <div class="gh-tree-actions"><button id="gh-copy" class="mini" type="button" title="Copy the selected file or folder" disabled>Copy</button><button id="gh-paste" class="mini" type="button" title="Paste into the selected folder" disabled>Paste</button><button id="gh-move" class="mini" type="button" title="Move the selected file or folder" disabled>Move</button><button id="gh-rename" class="mini" type="button" title="Rename the selected file or folder" disabled>Rename</button><button id="gh-delete" class="mini" type="button" title="Delete the selected file or folder" disabled>Delete</button><button id="gh-refresh" class="mini" type="button" title="Reload the repository from disk">Refresh</button></div>
+            <div class="gh-tree-toolbar"><button id="gh-tree-path" class="gh-tree-path" type="button" title="Click for repository root (drop files here to move to root)">/</button><span id="gh-tree-crumbs" class="gh-tree-crumbs"></span><span class="spacer"></span><button id="nt-new" class="mini" type="button" title="New file in the selected folder">New file</button><button id="gh-new-folder" class="mini" type="button">New folder</button></div>
+            <div class="gh-tree-actions"><button id="gh-undo" class="mini" type="button" title="Undo file operation (Ctrl+Z)" disabled>Undo</button><button id="gh-redo" class="mini" type="button" title="Redo file operation (Ctrl+Y)" disabled>Redo</button><button id="gh-copy" class="mini" type="button" title="Copy the selected file or folder" disabled>Copy</button><button id="gh-paste" class="mini" type="button" title="Paste into the selected folder" disabled>Paste</button><button id="gh-move" class="mini" type="button" title="Move the selected file or folder" disabled>Move</button><button id="gh-rename" class="mini" type="button" title="Rename the selected file or folder" disabled>Rename</button><button id="gh-delete" class="mini" type="button" title="Delete the selected file or folder" disabled>Delete</button><button id="gh-refresh" class="mini" type="button" title="Reload the repository from disk">Refresh</button></div>
             <input id="gh-file-filter" class="gh-filter" type="search" placeholder="Find a file..." aria-label="Find a file" spellcheck="false" autocomplete="off">
             <div id="nt-files" class="tool-list gh-tree" role="listbox" aria-label="Repository files"></div>
             <div id="nt-empty" class="tool-empty">This repository is empty. Create a file or folder, or upload files.</div>
@@ -72,7 +72,7 @@ export const NOTEPAD_HTML = `
                 <input id="nt-name" class="nt-name" type="text" spellcheck="false" autocomplete="off" aria-label="File name" value="untitled.txt">
                 <span id="nt-state" class="nt-state">New file</span>
                 <span class="spacer"></span>
-                <button id="nt-find-toggle" class="tb-btn" type="button" title="Find and replace (Ctrl+F)">Find</button>
+                <button id="nt-preview-toggle" class="tb-btn" type="button" title="Toggle inline preview" aria-pressed="false">Preview</button><button id="nt-find-toggle" class="tb-btn" type="button" title="Find and replace (Ctrl+F)">Find</button>
                 <button id="nt-save" class="tb-btn primary" type="button">Save</button>
                 <button id="nt-reload" class="tb-btn" type="button" title="Reopen the file from XZvac, discarding edits">Reload</button>
                 <button id="gh-editor-close" class="mini" type="button" title="Back to the repository">Close</button>
@@ -94,6 +94,10 @@ export const NOTEPAD_HTML = `
                     </div>
                   </div>
                 </div>
+              </div>
+              <div id="gh-preview" class="gh-preview" hidden>
+                <div class="gh-preview-head"><strong id="gh-preview-title">Preview</strong><span id="gh-preview-meta" class="gh-muted"></span></div>
+                <div id="gh-preview-body" class="gh-preview-body"></div>
               </div>
               <div class="gh-commit-box"><span class="gh-muted">Commit to <strong id="gh-commit-branch">main</strong></span><input id="gh-commit-msg" class="gh-commit-input" type="text" placeholder="Commit message" aria-label="Commit message" spellcheck="false" autocomplete="off"><button id="gh-commit-btn" class="tb-btn primary" type="button">Commit changes</button></div>
               <div class="tool-foot"><span id="nt-msg" class="tool-msg"></span><span class="spacer"></span><span id="nt-lang">Plain text</span><span id="nt-pos">Ln 1, Col 1</span><span id="nt-enc">UTF-8</span><span id="nt-eol">LF</span></div>

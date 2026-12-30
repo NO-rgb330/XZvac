@@ -152,6 +152,10 @@ class HighlightService {
   private readonly loaded = new Set<string>();
   private readonly pending = new Map<string, Promise<boolean>>();
   private readonly failed = new Set<string>();
+  private readonly tokenCache = new Map<string, { tokens: HlToken[][]; chars: number }>();
+  private tokenCacheChars = 0;
+  private static readonly TOKEN_CACHE_MAX_CHARS = 2_000_000;
+  private static readonly TOKEN_CACHE_MAX_ENTRIES = 48;
 
   get ready(): boolean {
     return this.highlighter !== null;
@@ -214,19 +218,45 @@ class HighlightService {
     return job;
   }
 
-  /** Tokenize code that is already split into lines; null when the grammar is not ready. */
+  /**
+   * Tokenize code already split into lines; null when the grammar is not ready.
+   * Results are cached by language + exact text (LRU, bounded by chars/entries) so
+   * tab switches and scrolling back to an earlier viewport window reuse tokens.
+   */
   tokenize(text: string, language: string): HlToken[][] | null {
     const h = this.highlighter;
     if (!h || !this.loaded.has(language)) return null;
+    const cacheKey = `${language}\0${text}`;
+    const cached = this.tokenCache.get(cacheKey);
+    if (cached) {
+      this.tokenCache.delete(cacheKey);
+      this.tokenCache.set(cacheKey, cached);
+      return cached.tokens;
+    }
     try {
       const res = h.codeToTokens(text, { lang: language, theme: THEME_NAME });
-      return res.tokens.map((line) =>
+      const tokens = res.tokens.map((line) =>
         line.map((token) => ({
           text: token.content,
           color: token.color ?? '#cccccc',
           fontStyle: token.fontStyle ?? 0,
         })),
       );
+      if (text.length <= 1_000_000) {
+        this.tokenCache.set(cacheKey, { tokens, chars: text.length });
+        this.tokenCacheChars += text.length;
+        while (
+          this.tokenCache.size > HighlightService.TOKEN_CACHE_MAX_ENTRIES ||
+          (this.tokenCacheChars > HighlightService.TOKEN_CACHE_MAX_CHARS && this.tokenCache.size > 1)
+        ) {
+          const oldest = this.tokenCache.keys().next().value as string | undefined;
+          if (oldest === undefined) break;
+          const entry = this.tokenCache.get(oldest);
+          this.tokenCache.delete(oldest);
+          if (entry) this.tokenCacheChars -= entry.chars;
+        }
+      }
+      return tokens;
     } catch {
       return null;
     }

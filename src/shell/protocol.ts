@@ -117,6 +117,8 @@ export interface IdeRepoSummary {
   commitCount: number;
   openIssues: number;
   openPrs: number;
+  runCount: number;
+  releaseCount: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -252,12 +254,12 @@ export interface IdeRepoView {
   repo: IdeRepoSummary;
   currentBranch: string;
   branches: Array<{ name: string; head: string | null; createdAt: number }>;
-  commits: IdeCommitSummary[];
-  issues: IdeIssue[];
-  prs: IdePullRequest[];
-  releases: IdeRelease[];
-  runs: IdeWorkflowRun[];
+  recentCommits: IdeCommitSummary[];
   readmePath?: string;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
 }
 
 export interface IdeBuildInfo {
@@ -289,8 +291,14 @@ export type IdeRequest =
   | { type: 'mkdir'; repoId: string; dir: string; name: string }
   | { type: 'renamePath'; repoId: string; path: string; newName: string }
   | { type: 'deletePath'; repoId: string; path: string }
+  | { type: 'deleteItems'; repoId: string; paths: string[] }
   | { type: 'copyPath'; repoId: string; path: string; toDir: string; fromRepoId?: string }
+  | { type: 'copyItems'; repoId: string; paths: string[]; toDir: string; fromRepoId?: string }
   | { type: 'movePath'; repoId: string; path: string; toDir: string }
+  | { type: 'moveItems'; repoId: string; paths: string[]; toDir: string }
+  | { type: 'undo'; repoId: string }
+  | { type: 'redo'; repoId: string }
+  | { type: 'meta'; repoId: string; section: 'issues' | 'prs' | 'commits' | 'actions' | 'releases' }
   | { type: 'commit'; repoId: string; message: string }
   | { type: 'commitDetail'; repoId: string; commitId: string }
   | { type: 'branchCreate'; repoId: string; name: string }
@@ -310,6 +318,13 @@ export interface IdeResult {
   notice?: string;
   /** New relative path for copy/move results. */
   path?: string;
+  /** All new relative paths for multi-item copy/move results. */
+  paths?: string[];
+  issues?: IdeIssue[];
+  prs?: IdePullRequest[];
+  commits?: IdeCommitSummary[];
+  releases?: IdeRelease[];
+  runs?: IdeWorkflowRun[];
   state?: IdeStateView;
   tree?: IdeTreeView;
   repo?: IdeRepoView;

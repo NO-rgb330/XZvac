@@ -457,3 +457,23 @@
 .nt-name { width: 280px; max-width: 30vw; padding: 4px 8px; border: 1px solid #444444; background: #0c0c0c; color: #eeeeee; font: 16px/1.1 var(--vga); }
 .nt-name[readonly] { border-color: transparent; background: transparent; padding-left: 0; }
 .nt-state { color: #8f8f8f; font: 16px/1 var(--vga); white-space: nowrap; }
+
+/* Virtualised file tree rows */
+#nt-files { position: relative; contain: layout style; }
+#nt-files .gh-tree-row { height: 26px; line-height: 26px; box-sizing: border-box; overflow: hidden; white-space: nowrap; }
+#nt-files .gh-file-row { flex-wrap: nowrap; align-items: center; padding-top: 0; padding-bottom: 0; }
+#nt-files .gh-file-row small { line-height: 26px; }
+#nt-files .gh-tree-spacer { pointer-events: none; }
+#nt-files .gh-tree-row.gh-dragging { opacity: 0.45; }
+#nt-files .gh-drop-target, #nt-files.gh-drop-target, .gh-tree-toolbar .gh-drop-target { background: #10233f !important; outline: 1px dashed #3b78ff; outline-offset: -1px; }
+.gh-tree-crumbs { display: inline-flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.gh-crumb-seg { background: transparent; border: 0; padding: 0 2px; color: #61d6d6; font: 16px/1.1 var(--vga); cursor: default; }
+.gh-crumb-seg:hover { color: #ffffff; text-decoration: underline; }
+.gh-crumb-sep { color: #666666; }
+.gh-preview { flex: none; max-height: 38%; min-height: 90px; display: flex; flex-direction: column; border-top: 1px solid #2a2a2a; background: #0f0f0f; }
+.gh-preview-head { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid #222222; color: #dddddd; flex: none; }
+.gh-preview-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px; background: #0c0c0c; color: #cccccc; white-space: pre; font: 16px/1.25 var(--vga); }
+.gh-preview-body .gh-readme { border: 0; padding: 0; background: transparent; min-height: 0; }
+.gh-preview-pre { margin: 0; padding: 0; white-space: pre; color: #cccccc; font: 16px/1.25 var(--vga); }
+
+.tb-btn[aria-pressed="true"] { background: #16325c; border-color: #2b579a; color: #ffffff; }

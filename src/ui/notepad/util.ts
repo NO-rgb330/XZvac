@@ -174,3 +174,22 @@ export class Gutter {
     this.inner.style.top = '0px';
   }
 }
+
+/** Visible row window for a fixed-height virtualised list (inclusive start, exclusive end). */
+export function treeWindowRange(
+  total: number,
+  scrollTop: number,
+  viewHeight: number,
+  rowHeight: number,
+  overscan = 4,
+): { start: number; end: number } {
+  if (total <= 0 || rowHeight <= 0) return { start: 0, end: 0 };
+  const height = Math.max(0, viewHeight);
+  const maxScroll = Math.max(0, total * rowHeight - height);
+  const top = Math.min(Math.max(0, scrollTop), maxScroll);
+  const first = Math.floor(top / rowHeight);
+  const last = Math.ceil((top + height) / rowHeight);
+  const start = Math.max(0, first - overscan);
+  const end = Math.min(total, Math.max(start + 1, first + 1, last + overscan));
+  return { start, end };
+}
