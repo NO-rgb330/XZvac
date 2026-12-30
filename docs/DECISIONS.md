@@ -988,6 +988,125 @@ All of the first IDE performance brainstorm list was implemented after the local
 - Persist the selected repository and tree scroll/expanded-folder state between reloads, and add
   background prefetch for the next likely repository.
 
+## v1.0.8: deterministic Review/Insights in the IDE, fix evidence and Summariser review scan
+
+Version bumped to **1.0.8**; saved builds now list v1.0.2, v1.0.6 and **v1.0.8** (bundled code
+1.0.8; `change version` can switch to any saved build). Implements the full deterministic
+review/insights plan in the IDE and the Summariser.
+
+- **Review scanner engine (`src/engine/review.ts`):** pure offline TypeScript rule engine with
+  metadata (`REVIEW_RULES`: id, title, category, severity, confidence, description, suggestion)
+  and 20 rule families: hardcoded secrets (redacted display evidence, hashed fingerprint),
+  eval/new Function, shell command injection patterns, SQL concatenation, unsafe innerHTML /
+  dangerouslySetInnerHTML, document.write, weak MD5/SHA-1 crypto, insecure http URLs, merge
+  conflict markers, invalid JSON, unbalanced brackets, swallowed catch/except, loose equality,
+  leftover debug output (debugger/console/print), loose TypeScript escapes, TODO/FIXME/HACK
+  markers, long functions (>80 lines, brace/indent heuristic), deep nesting, duplicate 6-line
+  blocks and large files. Findings are deterministic sorted by path/line/rule with stable
+  line-independent fingerprints (`rule + path + normalised evidence + occurrence`, hashed) so
+  code movement does not lose identity; evidence is clipped/redacted for display.
+- **Delta model + risk:** `scanReviewFiles`, `diffReviewFindings` (new/fixed/still/improved/
+  worsened/current; severity changes annotate beforeSeverity), `reviewRisk` (confidence-weighted
+  score 0-100, low/medium/high/critical grade, top rule/category factors), and `parseFixLinks` /
+  `parseMentionLinks` (supports both `Fixes #12` and `Fix debug output (#12)` style messages).
+- **IDE backend:** new `review` request with scopes `working` (working tree vs current branch
+  head; current status when no commits), `branch` (current branch vs main), `file` (selected
+  file vs branch snapshot), `commit` (archived commit diffs; defaults to branch head) and `pr`
+  (base vs head branch snapshots; defaults to latest PR). Results include findings with
+  suppressed flags, active counts, risk, limits/approximate flags, suppressions and
+  `issueFixes` evidence. `suppressFinding` / `unsuppressFinding` persist per-repo suppressions
+  in `ide.state.v1`. Working scans cache by repo id + VFS revision; commit fixed-finding scans
+  cache by repo/commit; scans are capped (400 files / 256 KB per file / 4M chars) and report
+  limits honestly. Per-repo file reads for summaries/snapshots/commit diffs are capped and
+  deterministic.
+- **Issue fix evidence:** issues created from a finding store its `origin` fingerprint/rule/path/
+  line. `computeIssueEvidence` links commits referencing `#N` (fix links and mentions), PRs
+  mentioning it, fixed findings from linked commits, test changes and Checks runs, and
+  classifies closed issues as **verified** (origin gone / fixed finding plus tests changed or
+  Checks passed), **likely** (evidence without test/check proof), **unverified** (no evidence or
+  origin still present), or **regressed** (origin reappeared after a linked fix commit); open
+  issues stay **open** with any available evidence. Issue meta responses attach evidence; the
+  Issues detail renders a Fix evidence box with status, summary, commits, PRs, fixed findings,
+  tests/checks indicators.
+- **Commit / PR review:** commit detail responses include a full review result for that commit's
+  diffs; commit detail UI shows a compact review brief (risk, counts, fixed/new/error findings,
+  linked issue evidence). PR meta entries include a review result (base vs head snapshots) and
+  linked issue numbers, rendered in PR detail. All runs lazy in the worker via dynamic
+  `import('../engine/review')` so normal IDE boot/tree responses do not load the scanner.
+- **IDE Review UI:** new **Review** tab with scope selector (working tree vs last commit, branch
+  vs main, selected file, latest commit, latest pull request), Scan button, suppressed toggle,
+  summary chips (new/fixed/still/improved/worsened/errors/warnings/notes/suppressed, risk
+  score/grade, risk factors, limits, scanned files), linked issue fix-evidence cards (View
+  issue), and finding cards with status/severity/rule/path:line/confidence, message, evidence,
+  suggestion and actions Open at line, Create issue (prefilled modal storing origin; labels
+  bug/enhancement), Suppress (reason modal) and Unsuppress. Review count pill updates from the
+  latest scan; picking the Review tab always refreshes the scan.
+- **Summariser integration:** `tabSummaryDetailed` now appends a **Review scan** section after
+  Possible issues: deterministic review of old/new texts, counts (new/fixed/still/improved/
+  worsened), risk score/grade and up to 12 high-signal findings (fixed/new/worsened/error), still
+  free of model/network use and avoiding e2e-guarded words. `xz-engine` now contains the
+  scanner and grows to 65.8 KB gzip (still a lazy shared chunk).
+- **Rule scanning fixes/tests:** unit suite **161 tests / 18 files** (new `review.test.ts`
+  covers security/correctness/maintainability rules, clean code, invalid JSON/brackets, large
+  files, delta statuses/fingerprints, risk and link parsing). E2E suite **54 tests / 17 specs**
+  (new `ide-review.spec.ts` covers working scan, creating an issue from a finding, suppression/
+  unsuppression, fix commit with `(#1)`, Checks, verified issue evidence, commit review brief,
+  and file/commit scopes). Budgets: `cmd-ide-core` 13.8 KB / 15 KB, core worker 37.4 KB / 40 KB,
+  index 126.5 KB / 130 KB, `index.html` 5.3 KB / 8 KB; `xz-notepad` 33.0 KB gzip (+4.0 KB CSS),
+  `xz-shiki` 41.6 KB gzip.
+
+## v1.0.15: inline diagnostics, semantic-lite review, PR merge gate, ranges, history and bulk actions
+
+Version bumped to **1.0.15**; saved builds now list v1.0.2, v1.0.6, v1.0.8 and **v1.0.15**
+(bundled code 1.0.15; `change version` can switch to any saved build). This release folds the
+v1.0.8 Review/Insights work (committed together for the first time here) and adds the follow-up
+roadmap, all still deterministic, offline and AI-free.
+
+- **Semantic-lite rules (`review.ts`):** seven new rules — `broken-import` (relative JS/TS and
+  Python imports that do not resolve within the repository file set), `floating-promise`
+  (unawaited async calls), `null-deref` (un-guarded property access after a query lookup),
+  `unreachable-code` (statements after return/throw), `missing-return` (non-void function with
+  no return), `resource-leak` (opened file descriptors not closed) and `await-in-loop` (await
+  inside a classic for loop). `scanImportIssuesForFile` exposes single-file import validation
+  for the client-side diagnostics pass.
+- **Cross-file insights:** `analyzeReviewChange(before, after)` returns changed files, added and
+  removed line counts, added/removed exported API names, files importing changed modules, added
+  or removed routes, environment variables and manifest/lockfile notes. Review results carry
+  `insights` for every scope.
+- **Ranges and history:** `review` now accepts `scope: 'range'` with `from`/`to` commit ids
+  (snapshots reconstructed from the branch snapshot plus commit diffs; approximation limits are
+  reported honestly). Every review scan appends a history entry (cap 30) to the per-repo
+  `reviewHistory` in `ide.state.v1`; results return recent history/trends. Scans use the
+  per-file findings cache.
+- **PR merge gate:** `IdePullRequest.mergeGate` blocks merging while the PR introduces
+  new/worsened error findings or regresses a linked issue's fix evidence; warnings are reported
+  as notes so warning-only PRs still merge. Merge enforcement re-runs the PR review server-side
+  and refuses with the blocker list; PR detail shows a ready/blocked box, disables the merge
+  button and annotates changed files with per-file new/fixed findings.
+- **Fix evidence `strong`:** closed issues with concrete evidence (fixed finding or removed
+  origin) but without test/check proof are classified `strong` between `verified` and `likely`.
+- **Inline editor diagnostics:** while editing, the open file is scanned after a short debounce
+  (files over 1 MB or binary are skipped), with unresolved-import checks against the tree.
+  Gutter line numbers get severity markers and titles; a diagnostics bar shows `n/N` with
+  Prev/Next (F8 / Shift+F8), Issue, Suppress and Review buttons; clicking a gutter line selects
+  its finding and F8 jumps to the line. Suppressions are respected. Ctrl+Shift+R rescans the
+  Review tab; F8 also steps through Review cards.
+- **Pre-commit scan:** `Commit changes` runs a working-tree review first and asks for
+  confirmation when new/current errors exist (cancelling leaves the commit uncreated);
+  warnings are reported without blocking.
+- **Review tab filters/bulk/UI:** severity, status and free-text filters; progressive paging
+  (80 findings per step with `n of m`); select checkboxes with bulk Create issues, Suppress and
+  Copy Markdown; insights, history and issue-evidence summaries; commit detail annotates diff
+  files/rows with fixed/new finding chips.
+- **Tests:** unit suite **164 tests / 18 files** (review tests extended for the new rules,
+  import resolution and change insights; builds/version assertions updated for v1.0.15). E2E
+  suite **55 tests / 18 specs** (`ide-v15.spec.ts` covers inline diagnostics, gutter click,
+  filters, bulk suppress/unsuppress, pre-commit confirm/cancel, and the PR merge gate blocking a
+  risky branch; `ide-review.spec.ts` also exercises the commit-range scope). Budgets:
+  `cmd-ide-core` 14.9 KB / 15 KB, core worker 37.5 KB / 40 KB, index 126.5 KB / 130 KB,
+  `index.html` 5.3 KB / 8 KB; `xz-notepad` 37.1 KB gzip (+4.3 KB CSS), `xz-shiki` 41.5 KB,
+  `xz-engine` 68.5 KB.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

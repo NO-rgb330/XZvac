@@ -477,3 +477,61 @@
 .gh-preview-pre { margin: 0; padding: 0; white-space: pre; color: #cccccc; font: 16px/1.25 var(--vga); }
 
 .tb-btn[aria-pressed="true"] { background: #16325c; border-color: #2b579a; color: #ffffff; }
+
+/* Review / Insights */
+.gh-review-toggle { display: inline-flex; align-items: center; gap: 4px; color: #bdbdbd; white-space: nowrap; }
+.gh-review-summary { flex: none; padding: 8px 10px; border-bottom: 1px solid #2a2a2a; background: #0f0f0f; display: flex; flex-direction: column; gap: 5px; }
+.gh-review-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gh-review-meta { color: #8f8f8f; }
+.gh-review-chip { padding: 1px 6px; border: 1px solid #444444; background: #141414; color: #cfcfcf; white-space: nowrap; }
+.gh-review-chip.new { border-color: #3b78ff; color: #8ab4ff; }
+.gh-review-chip.fixed { border-color: #13a10e; color: #16c60c; }
+.gh-review-chip.still { border-color: #666666; color: #bdbdbd; }
+.gh-review-chip.improved { border-color: #13a10e; color: #7fe07f; }
+.gh-review-chip.worsened { border-color: #c19c00; color: #f9f1a5; }
+.gh-review-chip.error { border-color: #a4262c; color: #ff8f8f; }
+.gh-review-chip.warn { border-color: #c19c00; color: #f9f1a5; }
+.gh-review-chip.note { border-color: #555555; color: #bdbdbd; }
+.gh-review-chip.suppressed { border-color: #444444; color: #8f8f8f; }
+.gh-review-chip.verified, .gh-review-chip.likely, .gh-review-chip.open { border-color: #13a10e; color: #16c60c; }
+.gh-review-chip.unverified, .gh-review-chip.regressed { border-color: #a4262c; color: #ff8f8f; }
+.gh-review-fixes { flex: none; max-height: 32%; overflow: auto; padding: 6px 10px; border-bottom: 1px solid #2a2a2a; display: flex; flex-direction: column; gap: 5px; background: #0f0f0f; }
+.gh-fix-card { border: 1px solid #2a2a2a; padding: 5px 6px; background: #0c0c0c; display: flex; flex-direction: column; gap: 3px; }
+.gh-review-card { border-bottom: 1px solid #1c1c1c; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.gh-review-card.suppressed { opacity: 0.55; }
+.gh-review-card-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.gh-review-title { color: #eeeeee; }
+.gh-review-rule { color: #8f8f8f; }
+.gh-review-evidence { margin: 0; padding: 4px 6px; border: 1px solid #2a2a2a; background: #0c0c0c; color: #cfcfcf; white-space: pre-wrap; overflow-wrap: anywhere; font: 16px/1.25 var(--vga); }
+.gh-review-suggest { color: #9a9a9a; }
+.gh-review-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.gh-evidence { margin: 8px 0; padding: 6px 8px; border: 1px solid #2a2a2a; background: #0c0c0c; display: flex; flex-direction: column; gap: 4px; }
+.gh-evidence.verified { border-color: #13a10e; }
+.gh-evidence.likely, .gh-evidence.open { border-color: #2b579a; }
+.gh-evidence.unverified, .gh-evidence.regressed { border-color: #a4262c; }
+.gh-evidence-list { margin: 0; padding-left: 20px; color: #bdbdbd; }
+.gh-review-brief { margin: 8px 0; padding: 6px 8px; border: 1px solid #2a2a2a; background: #0c0c0c; display: flex; flex-direction: column; gap: 4px; }
+
+/* v1.0.15: review filters, bulk actions, merge gate, inline diagnostics */
+.gh-review-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: none; padding: 5px 10px; border-bottom: 1px solid #2a2a2a; background: #0f0f0f; }
+.gh-review-filters .gh-filter { margin: 0; width: 210px; flex: 0 1 210px; }
+.gh-review-bulk { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: none; padding: 5px 10px; border-bottom: 1px solid #2a2a2a; background: #0c0c0c; }
+.gh-review-bulk .mini { padding: 2px 6px; }
+.gh-review-check { flex: none; }
+.gh-review-card.active { outline: 1px solid #ffffff; outline-offset: -1px; }
+.gh-review-insights { display: flex; flex-direction: column; gap: 2px; }
+.gh-merge-gate { margin: 6px 0; padding: 6px 8px; border: 1px solid #2a2a2a; background: #0c0c0c; display: flex; flex-direction: column; gap: 3px; }
+.gh-merge-gate.ready { border-color: #13a10e; }
+.gh-merge-gate.blocked { border-color: #a4262c; }
+.nt-diagnostics { display: flex; align-items: center; gap: 6px; flex: none; padding: 4px 10px; background: #121212; border-bottom: 1px solid #2a2a2a; color: #dddddd; font: 16px/1.1 var(--vga); white-space: nowrap; overflow: hidden; }
+.nt-diagnostics .nt-diag-text { overflow: hidden; text-overflow: ellipsis; color: #f9f1a5; }
+.nt-diagnostics button { padding: 2px 6px; border: 1px solid #555555; background: #1a1a1a; color: #dddddd; font: 16px/1.1 var(--vga); cursor: default; }
+.nt-diagnostics button:hover { background: #2d2d2d; color: #ffffff; }
+.nt-diag-error { color: #ff8f8f; }
+.nt-diag-warn { color: #f9f1a5; }
+.nt-diag-note { color: #9a9a9a; }
+.gh-review-chip.strong { border-color: #13a10e; color: #7fe07f; }
+.nt-ln { position: relative; cursor: default; }
+.nt-ln-error { color: #ff8f8f; box-shadow: inset 3px 0 0 #e74856; }
+.nt-ln-warn { color: #f9f1a5; box-shadow: inset 3px 0 0 #c19c00; }
+.nt-ln-note { color: #8ab4ff; box-shadow: inset 3px 0 0 #3b78ff; }

@@ -18,13 +18,16 @@ import type {
   IdeTreeNode,
   IdeTreeView,
   IdeWorkflowRun,
+  IdeReviewResult,
+  IdeReviewScope,
 } from '../../shell/protocol';
+import type { ReviewFinding } from '../../engine/review';
 import { formatBytes } from '../../shell/format';
 import { detectLanguage, languageLabel } from '../../lib/languages';
 import type { NotepadController, PromptBufferState } from '../tool';
 import { SmallEditor } from './small-editor';
 import { LargeEditor } from './large-editor';
-import { Gutter, treeWindowRange } from './util';
+import { Gutter, treeWindowRange, type GutterMarker } from './util';
 import { NOTEPAD_HTML } from './notepad-markup';
 import './notepad.css';
 
@@ -50,7 +53,7 @@ const LANGUAGE_SAMPLE = 8192;
 const HOME_REPO = 'home';
 
 type EditorMode = 'small' | 'large';
-type GhTab = 'code' | 'issues' | 'prs' | 'commits' | 'actions' | 'releases';
+type GhTab = 'code' | 'issues' | 'prs' | 'commits' | 'actions' | 'releases' | 'review';
 
 interface ModalField {
   name: string;
@@ -63,7 +66,7 @@ interface ModalField {
   rows?: number;
 }
 
-const GH_TABS: GhTab[] = ['code', 'issues', 'prs', 'commits', 'actions', 'releases'];
+const GH_TABS: GhTab[] = ['code', 'issues', 'prs', 'commits', 'actions', 'releases', 'review'];
 
 function formatWhen(at: number): string {
   try {
@@ -145,6 +148,7 @@ export class NotepadTab implements NotepadController {
     commits: byId('gh-view-commits'),
     actions: byId('gh-view-actions'),
     releases: byId('gh-view-releases'),
+    review: byId('gh-view-review'),
   };
   private readonly treePathEl = byId<HTMLButtonElement>('gh-tree-path');
   private readonly treeCrumbsEl = byId('gh-tree-crumbs');
@@ -207,6 +211,28 @@ export class NotepadTab implements NotepadController {
   private readonly newReleaseBtn = byId<HTMLButtonElement>('gh-new-release');
   private readonly releaseListEl = byId('gh-release-list');
   private readonly releaseDetailEl = byId('gh-release-detail');
+  // Review
+  private readonly reviewScopeSel = byId<HTMLSelectElement>('gh-review-scope');
+  private readonly reviewScanBtn = byId<HTMLButtonElement>('gh-review-scan');
+  private readonly reviewShowSuppressedEl = byId<HTMLInputElement>('gh-review-show-suppressed');
+  private readonly reviewSummaryEl = byId('gh-review-summary');
+  private readonly reviewFixesEl = byId('gh-review-fixes');
+  private readonly reviewListEl = byId('gh-review-list');
+  private readonly reviewCountEl = byId('gh-review-count');
+  private readonly reviewSevSel = byId<HTMLSelectElement>('gh-review-sev');
+  private readonly reviewStatusSel = byId<HTMLSelectElement>('gh-review-status');
+  private readonly reviewFilterInput = byId<HTMLInputElement>('gh-review-filter');
+  private readonly reviewFromSel = byId<HTMLSelectElement>('gh-review-from');
+  private readonly reviewToSel = byId<HTMLSelectElement>('gh-review-to');
+  private readonly reviewPageEl = byId('gh-review-page');
+  private readonly reviewBulkEl = byId('gh-review-bulk');
+  private readonly diagnosticsEl = byId('nt-diagnostics');
+  private readonly diagTextEl = byId('nt-diag-text');
+  private readonly diagPrevBtn = byId<HTMLButtonElement>('nt-diag-prev');
+  private readonly diagNextBtn = byId<HTMLButtonElement>('nt-diag-next');
+  private readonly diagIssueBtn = byId<HTMLButtonElement>('nt-diag-issue');
+  private readonly diagSuppressBtn = byId<HTMLButtonElement>('nt-diag-suppress');
+  private readonly diagReviewBtn = byId<HTMLButtonElement>('nt-diag-review');
   // Modal
   private readonly modalEl = byId('gh-modal');
   private readonly modalForm = byId<HTMLFormElement>('gh-modal-form');
@@ -268,6 +294,18 @@ export class NotepadTab implements NotepadController {
   private selectedIssue: number | null = null;
   private selectedPr: number | null = null;
   private commitDetail: IdeCommitDetail | null = null;
+  private commitReview: IdeReviewResult | null = null;
+  private reviewResult: IdeReviewResult | null = null;
+  private reviewRepoId = '';
+  private reviewLoading = false;
+  private readonly reviewChecked = new Set<string>();
+  private reviewVisibleLimit = 80;
+  private reviewFocusIndex = 0;
+  private reviewBulkVisible: ReviewFinding[] = [];
+  private inlineFindings: ReviewFinding[] = [];
+  private inlineDiagIndex = 0;
+  private inlineTimer: ReturnType<typeof setTimeout> | undefined;
+  private inlineScanSeq = 0;
   private selectedRun: string | null = null;
   private selectedRelease: string | null = null;
   private viewError = '';
@@ -279,6 +317,7 @@ export class NotepadTab implements NotepadController {
     private readonly onDirty: (dirty: boolean) => void,
   ) {
     this.gutter = new Gutter(this.gutterEl);
+    this.gutter.setOnLineClick((line) => this.onDiagnosticLine(line));
     const callbacks = {
       onEdit: () => this.handleEdit(),
       onCursor: (line: number, col: number) => this.handleCursor(line, col),
@@ -492,6 +531,21 @@ export class NotepadTab implements NotepadController {
         if (this.ghTab !== 'code') this.setGhTab('code');
         this.fileFilterEl.focus();
         this.fileFilterEl.select();
+        return;
+      }
+      if (e.key === 'F8') {
+        if (this.editorVisible && this.inlineFindings.length) {
+          e.preventDefault();
+          this.diagStep(e.shiftKey ? -1 : 1);
+        } else if (this.ghTab === 'review' && this.reviewResult) {
+          e.preventDefault();
+          this.reviewFocusStep(e.shiftKey ? -1 : 1);
+        }
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r' && this.ghTab === 'review') {
+        e.preventDefault();
+        void this.loadReview(true);
       }
     });
 
@@ -510,6 +564,39 @@ export class NotepadTab implements NotepadController {
     this.runChecksBtn.addEventListener('click', () => void this.runChecks());
     // Releases.
     this.newReleaseBtn.addEventListener('click', () => this.openNewReleaseModal());
+    // Review.
+    this.reviewScanBtn.addEventListener('click', () => void this.loadReview(true));
+    this.reviewScopeSel.addEventListener('change', () => void this.loadReview(true));
+    this.reviewShowSuppressedEl.addEventListener('change', () => this.renderReview());
+    this.reviewSevSel.addEventListener('change', () => {
+      this.reviewVisibleLimit = 80;
+      this.reviewFocusIndex = 0;
+      this.renderReview();
+    });
+    this.reviewStatusSel.addEventListener('change', () => {
+      this.reviewVisibleLimit = 80;
+      this.reviewFocusIndex = 0;
+      this.renderReview();
+    });
+    this.reviewFilterInput.addEventListener('input', () => {
+      this.reviewVisibleLimit = 80;
+      this.reviewFocusIndex = 0;
+      this.renderReview();
+    });
+    this.reviewFromSel.addEventListener('change', () => void this.loadReview(true));
+    this.reviewToSel.addEventListener('change', () => void this.loadReview(true));
+    // Inline diagnostics bar.
+    this.diagPrevBtn.addEventListener('click', () => this.diagStep(-1));
+    this.diagNextBtn.addEventListener('click', () => this.diagStep(1));
+    this.diagIssueBtn.addEventListener('click', () => {
+      const f = this.inlineFindings[this.inlineDiagIndex];
+      if (f) this.openIssueFromFinding(f);
+    });
+    this.diagSuppressBtn.addEventListener('click', () => {
+      const f = this.inlineFindings[this.inlineDiagIndex];
+      if (f) this.openSuppressModal(f);
+    });
+    this.diagReviewBtn.addEventListener('click', () => this.setGhTab('review'));
 
     // Modal.
     this.modalForm.addEventListener('submit', (e) => {
@@ -577,6 +664,127 @@ export class NotepadTab implements NotepadController {
     this.setDirty(true);
     if (!this.findbar.hidden) this.refreshFindCount();
     if (this.mode === 'small') this.schedulePreview();
+    this.scheduleInlineDiagnostics();
+  }
+
+  private clearInlineDiagnostics(): void {
+    if (this.inlineTimer !== undefined) {
+      clearTimeout(this.inlineTimer);
+      this.inlineTimer = undefined;
+    }
+    this.inlineScanSeq++;
+    this.inlineFindings = [];
+    this.inlineDiagIndex = 0;
+    this.gutter.setMarkers(new Map());
+    this.diagnosticsEl.hidden = true;
+    this.diagTextEl.textContent = '';
+    if (this.editorVisible) {
+      if (this.mode === 'large') this.large.onShow();
+      else this.small.onShow();
+    }
+  }
+
+  private scheduleInlineDiagnostics(): void {
+    if (!this.editorVisible) return;
+    if (this.inlineTimer !== undefined) clearTimeout(this.inlineTimer);
+    this.inlineTimer = setTimeout(() => {
+      this.inlineTimer = undefined;
+      void this.refreshInlineDiagnostics();
+    }, 220);
+  }
+
+  private async refreshInlineDiagnostics(): Promise<void> {
+    if (!this.editorVisible) {
+      this.clearInlineDiagnostics();
+      return;
+    }
+    const seq = ++this.inlineScanSeq;
+    const path = this.doc ? this.docRel || this.doc.name : this.nameEl.value.trim() || 'untitled.txt';
+    const text = this.currentText();
+    if (text.length > 1_000_000 || text.includes('\u0000')) {
+      if (seq !== this.inlineScanSeq) return;
+      this.inlineFindings = [];
+      this.inlineDiagIndex = 0;
+      this.applyInlineMarkers();
+      this.updateDiagBar();
+      return;
+    }
+    try {
+      const rv = await import('../../engine/review');
+      if (seq !== this.inlineScanSeq || !this.editorVisible) return;
+      const suppressed = new Set((this.reviewResult?.suppressions ?? []).map((x) => x.fingerprint));
+      const repoFiles = new Set((this.treeView?.nodes ?? []).filter((n) => n.type === 'file').map((n) => n.path));
+      repoFiles.add(path);
+      const combined = [...rv.scanReviewFile(path, text), ...rv.scanImportIssuesForFile(path, text, repoFiles)];
+      combined.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.rule.localeCompare(b.rule));
+      this.inlineFindings = combined.filter((f) => !suppressed.has(f.fingerprint));
+    } catch {
+      this.inlineFindings = [];
+    }
+    if (seq !== this.inlineScanSeq || !this.editorVisible) return;
+    if (this.inlineDiagIndex >= this.inlineFindings.length) this.inlineDiagIndex = 0;
+    this.applyInlineMarkers();
+    this.updateDiagBar();
+  }
+
+  private applyInlineMarkers(): void {
+    const map = new Map<number, GutterMarker>();
+    for (const f of this.inlineFindings) {
+      const cur = map.get(f.line);
+      if (!cur) {
+        map.set(f.line, { severity: f.severity, count: 1, title: `[${f.severity}] ${f.rule}: ${f.message}` });
+      } else {
+        cur.count++;
+        cur.title += `\n[${f.severity}] ${f.rule}: ${f.message}`;
+        if (f.severity === 'error' || (f.severity === 'warn' && cur.severity === 'note')) cur.severity = f.severity;
+      }
+    }
+    this.gutter.setMarkers(map);
+    if (this.editorVisible) {
+      if (this.mode === 'large') this.large.onShow();
+      else this.small.onShow();
+    }
+  }
+
+  private updateDiagBar(): void {
+    if (!this.inlineFindings.length) {
+      this.diagnosticsEl.hidden = true;
+      this.diagTextEl.textContent = '';
+      return;
+    }
+    const n = this.inlineFindings.length;
+    this.inlineDiagIndex = ((this.inlineDiagIndex % n) + n) % n;
+    const f = this.inlineFindings[this.inlineDiagIndex]!;
+    this.diagnosticsEl.hidden = false;
+    this.diagTextEl.textContent = `${this.inlineDiagIndex + 1}/${n} [${f.severity}] ${f.rule} Ln ${f.line}: ${f.message}`;
+    this.diagTextEl.className = `nt-diag-text nt-diag-${f.severity}`;
+  }
+
+  private onDiagnosticLine(line: number): void {
+    if (!this.inlineFindings.length) return;
+    const idx = this.inlineFindings.findIndex((f) => f.line === line);
+    if (idx < 0) return;
+    this.inlineDiagIndex = idx;
+    this.updateDiagBar();
+  }
+
+  private diagStep(delta: number): void {
+    if (!this.inlineFindings.length) return;
+    const n = this.inlineFindings.length;
+    this.inlineDiagIndex = ((this.inlineDiagIndex + delta) % n + n) % n;
+    const f = this.inlineFindings[this.inlineDiagIndex]!;
+    this.updateDiagBar();
+    if (this.mode === 'large') this.large.gotoLine(f.line);
+    else this.small.gotoLine(f.line);
+  }
+
+  private reviewFocusStep(delta: number): void {
+    const cards = Array.from(this.reviewListEl.querySelectorAll<HTMLElement>('.gh-review-card'));
+    if (!cards.length) return;
+    this.reviewFocusIndex = ((this.reviewFocusIndex + delta) % cards.length + cards.length) % cards.length;
+    cards.forEach((c, i) => c.classList.toggle('active', i === this.reviewFocusIndex));
+    cards[this.reviewFocusIndex]!.scrollIntoView({ block: 'nearest' });
+    this.msg(`Finding ${this.reviewFocusIndex + 1}/${cards.length} selected.`);
   }
 
   private togglePreview(): void {
@@ -705,6 +913,7 @@ export class NotepadTab implements NotepadController {
   }
 
   private clearDocState(showHome = true): void {
+    this.clearInlineDiagnostics();
     this.doc = null;
     this.docRel = '';
     this.docRepoId = null;
@@ -870,6 +1079,7 @@ export class NotepadTab implements NotepadController {
     }
     if (res.repo) {
       if (this.metaRepoId !== res.repo.repo.id) this.resetMeta(res.repo.repo.id);
+      if (this.reviewRepoId !== res.repo.repo.id) this.resetReview(res.repo.repo.id);
       const prevCommits = this.repoView?.repo.id === res.repo.repo.id ? this.repoView.repo.commitCount : null;
       this.repoView = res.repo;
       if (prevCommits !== null && prevCommits !== res.repo.repo.commitCount && res.commits === undefined) this.meta.commits = null;
@@ -968,6 +1178,7 @@ export class NotepadTab implements NotepadController {
     this.currentDir = '';
     this.collapsed.clear();
     this.resetMeta(id);
+    this.resetReview(id);
     this.treeRowEls.clear();
     this.commitDetail = null;
     this.selectedIssue = null;
@@ -1015,6 +1226,7 @@ export class NotepadTab implements NotepadController {
     byId('gh-commits-count').textContent = String(repo.commitCount);
     byId('gh-actions-count').textContent = String(repo.runCount);
     byId('gh-releases-count').textContent = String(repo.releaseCount);
+    this.updateReviewCount();
     for (const btn of this.navBtns) {
       const on = btn.dataset.ghTab === this.ghTab;
       btn.classList.toggle('active', on);
@@ -1035,6 +1247,10 @@ export class NotepadTab implements NotepadController {
     this.renderCurrentGhTab();
     const key = this.metaKeyFor(tab);
     if (key && this.meta[key] === null) void this.ensureSection(key);
+    if (tab === 'review') {
+      if (this.reviewRepoId !== this.currentRepoId) this.resetReview(this.currentRepoId);
+      if (!this.reviewLoading) void this.loadReview(false);
+    }
   }
 
   private renderCurrentGhTab(): void {
@@ -1060,6 +1276,9 @@ export class NotepadTab implements NotepadController {
         break;
       case 'releases':
         this.renderReleases();
+        break;
+      case 'review':
+        this.renderReview();
         break;
     }
   }
@@ -1498,6 +1717,8 @@ export class NotepadTab implements NotepadController {
       this.updateTreePath();
       this.renderTree();
       this.updateEditorChrome();
+      this.clearInlineDiagnostics();
+      this.scheduleInlineDiagnostics();
       if (this.previewOpen) this.renderPreview();
       this.msg(`Opened ${res.name} (${formatBytes(res.size)}).`);
       this.focus();
@@ -1517,6 +1738,7 @@ export class NotepadTab implements NotepadController {
     this.selectSingle(null);
     this.editorVisible = true;
     this.clearEditor();
+    this.clearInlineDiagnostics();
     if (this.previewOpen) {
       this.previewEl.hidden = true;
       this.previewOpen = false;
@@ -1598,6 +1820,7 @@ export class NotepadTab implements NotepadController {
       await this.refreshCurrentTree();
       this.updateTreePath();
       this.renderCrumb();
+      this.scheduleInlineDiagnostics();
     } catch {
       this.msg('The file could not be saved.', true);
     } finally {
@@ -1619,6 +1842,26 @@ export class NotepadTab implements NotepadController {
     if (this.dirty) {
       await this.save();
       if (this.dirty) return;
+    }
+    try {
+      const pre = await this.core.tabIde({ type: 'review', repoId: this.currentRepoId, scope: 'working' });
+      if (pre.ok && pre.review) {
+        const errors = pre.review.findings.filter((f) => !f.suppressed && (f.status === 'new' || f.status === 'worsened' || f.status === 'current') && f.severity === 'error');
+        const warnings = pre.review.findings.filter((f) => !f.suppressed && (f.status === 'new' || f.status === 'worsened' || f.status === 'current') && f.severity === 'warn');
+        if (errors.length) {
+          const list = errors.slice(0, 5).map((f) => `- ${f.rule} ${f.path}:${f.line}: ${f.message}`).join('\n');
+          if (!confirm(`Pre-commit review found ${errors.length} new error${errors.length === 1 ? '' : 's'}:\n${list}\n\nCommit anyway?`)) {
+            this.msg('Commit cancelled: fix the review errors first.', true);
+            return;
+          }
+        } else if (warnings.length) {
+          this.msg(`Pre-commit review: ${warnings.length} new warning${warnings.length === 1 ? '' : 's'} (no errors).`);
+        } else {
+          this.msg('Pre-commit review: no new errors or warnings.');
+        }
+      }
+    } catch {
+      /* a pre-commit scan failure must not block the commit */
     }
     const res = await this.runRepo({ type: 'commit', repoId: this.currentRepoId, message });
     if (res.ok) {
@@ -1892,6 +2135,637 @@ export class NotepadTab implements NotepadController {
     await this.openFile(res.path, 'README.md');
   }
 
+  // ------------------------------------------------------------------ review / insights
+
+  private resetReview(repoId = this.currentRepoId): void {
+    this.reviewResult = null;
+    this.reviewRepoId = repoId;
+    this.reviewLoading = false;
+    this.commitReview = null;
+    this.reviewChecked.clear();
+    this.reviewBulkVisible = [];
+    this.reviewFromSel.dataset.sig = '';
+    this.reviewToSel.dataset.sig = '';
+    this.updateReviewCount();
+  }
+
+  private updateReviewCount(): void {
+    if (!this.reviewResult) {
+      this.reviewCountEl.textContent = '-';
+      return;
+    }
+    const c = this.reviewResult.counts;
+    this.reviewCountEl.textContent = String(c.new + c.still + c.improved + c.worsened + c.current);
+  }
+
+  private async loadReview(showMsg: boolean): Promise<void> {
+    if (this.reviewLoading) return;
+    if (this.reviewRepoId !== this.currentRepoId) this.resetReview(this.currentRepoId);
+    const scope = (this.reviewScopeSel.value || 'working') as IdeReviewScope;
+    let path: string | undefined;
+    let from: string | undefined;
+    let to: string | undefined;
+    if (scope === 'range') {
+      if (this.metaRepoId !== this.currentRepoId) this.resetMeta(this.currentRepoId);
+      if (this.meta.commits === null) {
+        try {
+          const m = await this.core.tabIde({ type: 'meta', repoId: this.currentRepoId, section: 'commits' });
+          if (m.ok) this.applyMeta(m);
+        } catch {
+          /* handled below */
+        }
+      }
+      const commits = this.meta.commits ?? [];
+      if (!commits.length) {
+        this.msg('No commits yet. Create at least one commit to compare a range.', true);
+        return;
+      }
+      const sig = commits.map((c) => c.id).join(',');
+      if (this.reviewFromSel.dataset.sig !== sig) {
+        this.reviewFromSel.dataset.sig = sig;
+        this.reviewToSel.dataset.sig = sig;
+        const fill = (sel: HTMLSelectElement, preferred: string): void => {
+          sel.replaceChildren();
+          for (const c of commits) {
+            const opt = document.createElement('option');
+            opt.value = c.id;
+            opt.textContent = `${c.id.slice(0, 7)} ${c.message}`;
+            sel.append(opt);
+          }
+          sel.value = commits.some((c) => c.id === preferred) ? preferred : commits[0]!.id;
+        };
+        fill(this.reviewToSel, this.reviewToSel.value || commits[0]!.id);
+        fill(this.reviewFromSel, this.reviewFromSel.value || commits[1]?.id || '');
+      }
+      if (!this.reviewToSel.value) this.reviewToSel.value = commits[0]!.id;
+      from = this.reviewFromSel.value || undefined;
+      to = this.reviewToSel.value || undefined;
+      if (from && to && from === to) {
+        this.msg('Choose two different commits for the range.', true);
+        return;
+      }
+      this.reviewFromSel.hidden = false;
+      this.reviewToSel.hidden = false;
+    } else {
+      this.reviewFromSel.hidden = true;
+      this.reviewToSel.hidden = true;
+    }
+    if (scope === 'file') {
+      const selected = this.selectedRels();
+      const rel =
+        selected.find((p) => this.treeView?.nodes.some((n) => n.path === p && n.type === 'file')) ??
+        (this.doc && this.docRepoId === this.currentRepoId ? this.docRel : '');
+      if (!rel) {
+        this.msg('Select a file in the tree or open one, then scan the file.', true);
+        return;
+      }
+      path = rel;
+    }
+    this.reviewLoading = true;
+    this.viewError = '';
+    if (this.ghTab === 'review') this.renderReview();
+    try {
+      const req: IdeRequest = { type: 'review', repoId: this.currentRepoId, scope };
+      if (path !== undefined) req.path = path;
+      if (from !== undefined) req.from = from;
+      if (to !== undefined) req.to = to;
+      const res = await this.core.tabIde(req);
+      if (this.reviewRepoId !== this.currentRepoId) return;
+      if (!res.ok || !res.review) {
+        this.reviewResult = null;
+        this.viewError = res.error ?? 'The review scan failed.';
+      } else {
+        this.reviewResult = res.review;
+        this.reviewChecked.clear();
+        this.reviewVisibleLimit = 80;
+        this.reviewFocusIndex = 0;
+      }
+    } catch {
+      this.reviewResult = null;
+      this.viewError = 'The review scan could not reach the core worker.';
+    } finally {
+      if (this.reviewRepoId === this.currentRepoId) {
+        this.reviewLoading = false;
+        this.updateReviewCount();
+        if (this.ghTab === 'review') this.renderReview();
+        if (showMsg && this.reviewResult) {
+          const c = this.reviewResult.counts;
+          this.msg(`Scan complete: ${c.new} new, ${c.fixed} fixed, ${c.still} still present, ${c.suppressed} suppressed.`);
+        }
+      }
+    }
+  }
+
+  private reviewChip(className: string, text: string): HTMLSpanElement {
+    return mk('span', `gh-review-chip ${className}`, text);
+  }
+
+  private renderReview(): void {
+    const summary = this.reviewSummaryEl;
+    const fixes = this.reviewFixesEl;
+    const list = this.reviewListEl;
+    summary.replaceChildren();
+    fixes.replaceChildren();
+    fixes.hidden = true;
+    list.replaceChildren();
+    this.reviewBulkEl.hidden = true;
+    this.reviewPageEl.textContent = '';
+    this.reviewBulkVisible = [];
+    if (this.reviewLoading && !this.reviewResult) {
+      list.append(mk('div', 'gh-empty', 'Scanning...'));
+      return;
+    }
+    if (this.viewError && !this.reviewResult) {
+      list.append(mk('div', 'gh-empty', this.viewError));
+      return;
+    }
+    const review = this.reviewResult;
+    if (!review) {
+      list.append(mk('div', 'gh-empty', 'Choose a scope and press Scan to find issues and compare them with the baseline.'));
+      return;
+    }
+    const c = review.counts;
+    const row1 = mk('div', 'gh-review-row');
+    row1.append(
+      mk('strong', '', review.label),
+      mk('span', 'gh-muted', `vs ${review.baselineLabel}`),
+      this.reviewChip(review.risk.grade, `Risk ${review.risk.score}/100 ${review.risk.grade}`),
+      mk('span', 'gh-muted', `${plural(review.scannedFiles, 'file')} scanned`),
+    );
+    const row2 = mk('div', 'gh-review-row');
+    row2.append(
+      this.reviewChip('new', `${c.new} new`),
+      this.reviewChip('fixed', `${c.fixed} fixed`),
+      this.reviewChip('still', `${c.still} still present`),
+      this.reviewChip('improved', `${c.improved} improved`),
+      this.reviewChip('worsened', `${c.worsened} worsened`),
+      this.reviewChip('note', `${c.errors} errors / ${c.warnings} warnings / ${c.notes} notes`),
+      this.reviewChip('suppressed', `${c.suppressed} suppressed`),
+      ...(c.current ? [this.reviewChip('still', `${c.current} current`)] : []),
+    );
+    summary.append(row1, row2);
+    if (review.risk.factors.length) summary.append(mk('div', 'gh-review-meta', `Risk factors: ${review.risk.factors.join('; ')}`));
+    if (review.limits.length) summary.append(mk('div', 'gh-review-meta', `Limits: ${review.limits.join('; ')}`));
+    if (this.viewError) summary.append(mk('div', 'gh-review-meta', this.viewError));
+
+    const ins = review.insights;
+    if (ins) {
+      const insBox = mk('div', 'gh-review-insights');
+      insBox.append(
+        mk(
+          'div',
+          'gh-review-meta',
+          `Change insights: ${plural(ins.changedFiles.length, 'file')}, +${ins.addedLines} -${ins.removedLines} | tests: ${ins.testsChanged.join(', ') || 'none'} | docs: ${ins.docsChanged.join(', ') || 'none'} | config: ${ins.configChanged.join(', ') || 'none'}`,
+        ),
+      );
+      if (ins.apiChanges.length) {
+        const shown = ins.apiChanges.slice(0, 8).map((a) => `${a.kind} ${a.name} (${a.path})`);
+        insBox.append(mk('div', 'gh-review-meta', `API changes (${ins.apiChanges.length}): ${shown.join('; ')}${ins.apiChanges.length > 8 ? ' ...' : ''}`));
+      }
+      if (ins.impactedFiles.length) {
+        insBox.append(mk('div', 'gh-review-meta', `Impacted files (${ins.impactedFiles.length}): ${ins.impactedFiles.slice(0, 10).join(', ')}${ins.impactedFiles.length > 10 ? ' ...' : ''}`));
+      }
+      if (ins.routesAdded.length || ins.routesRemoved.length) {
+        const routes = [...ins.routesAdded.map((r) => `+${r}`), ...ins.routesRemoved.map((r) => `-${r}`)];
+        insBox.append(mk('div', 'gh-review-meta', `Routes: ${routes.join(', ')}`));
+      }
+      if (ins.envAdded.length || ins.envRemoved.length) {
+        const env = [...ins.envAdded.map((v) => `+${v}`), ...ins.envRemoved.map((v) => `-${v}`)];
+        insBox.append(mk('div', 'gh-review-meta', `Env vars: ${env.join(', ')}`));
+      }
+      if (ins.manifestNotes.length) insBox.append(mk('div', 'gh-review-meta', `Manifest: ${ins.manifestNotes.join('; ')}`));
+      summary.append(insBox);
+    }
+    if (review.history.length) {
+      const recent = review.history.slice(-5).reverse();
+      const hist = recent.map((h) => `${formatWhen(h.at)} ${h.scope}: +${h.new} fixed ${h.fixed} still ${h.still} risk ${h.riskScore}/${h.grade}`).join(' | ');
+      summary.append(mk('div', 'gh-review-meta', `History (${review.history.length} scans): ${hist}`));
+    }
+
+    if (review.issueFixes.length) {
+      fixes.hidden = false;
+      fixes.append(mk('div', 'gh-review-meta', `Linked issue fix evidence (${review.issueFixes.length})`));
+      for (const item of review.issueFixes) {
+        const ev = item.evidence;
+        const card = mk('div', 'gh-fix-card');
+        const head = mk('div', 'gh-review-row');
+        head.append(mk('strong', '', `#${item.issue} ${item.title}`), this.reviewChip(ev.status, ev.status));
+        const viewBtn = mk('button', 'mini', 'View issue');
+        viewBtn.type = 'button';
+        viewBtn.addEventListener('click', () => {
+          this.selectedIssue = item.issue;
+          this.issueFilterSel.value = item.state;
+          this.setGhTab('issues');
+        });
+        head.append(viewBtn);
+        card.append(head, mk('div', '', ev.summary));
+        const details: string[] = [];
+        if (ev.commits.length) details.push(`commits: ${ev.commits.join(', ')}`);
+        if (ev.prs.length) details.push(`PRs: ${ev.prs.map((n) => `#${n}`).join(', ')}`);
+        if (ev.testsChanged) details.push('tests changed');
+        if (ev.checksPassed) details.push('checks passed');
+        if (details.length) card.append(mk('div', 'gh-review-meta', details.join(' | ')));
+        if (ev.fixedFindings.length) {
+          const ul = mk('ul', 'gh-evidence-list');
+          for (const f of ev.fixedFindings) ul.append(mk('li', '', f));
+          card.append(ul);
+        }
+        fixes.append(card);
+      }
+    }
+
+    const showSuppressed = this.reviewShowSuppressedEl.checked;
+    const sevFilter = this.reviewSevSel.value || 'all';
+    const statusFilter = this.reviewStatusSel.value || 'all';
+    const q = this.reviewFilterInput.value.trim().toLowerCase();
+    const visible = review.findings.filter((f) => {
+      if (!showSuppressed && f.suppressed) return false;
+      if (sevFilter !== 'all' && f.severity !== sevFilter) return false;
+      if (statusFilter !== 'all' && (f.status ?? '') !== statusFilter) return false;
+      if (q) {
+        const hay = `${f.rule} ${f.title} ${f.path} ${f.message} ${f.evidence} ${f.status ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    this.reviewBulkVisible = visible;
+    this.renderReviewBulkBar();
+    if (!visible.length) {
+      list.append(mk('div', 'gh-empty', review.findings.length ? 'No findings match the current filters.' : 'No review findings in this scope.'));
+      return;
+    }
+    const page = visible.slice(0, this.reviewVisibleLimit);
+    this.reviewPageEl.textContent = `${page.length} of ${visible.length} findings`;
+    for (const f of page) {
+      const card = mk('div', `gh-review-card${f.suppressed ? ' suppressed' : ''}`);
+      card.dataset.fingerprint = f.fingerprint;
+      const head = mk('div', 'gh-review-card-head');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'gh-review-check';
+      cb.title = 'Select finding for bulk actions';
+      cb.checked = this.reviewChecked.has(f.fingerprint);
+      cb.addEventListener('change', () => {
+        if (cb.checked) this.reviewChecked.add(f.fingerprint);
+        else this.reviewChecked.delete(f.fingerprint);
+        this.updateReviewBulkButtons();
+      });
+      head.append(cb);
+      if (f.status) head.append(this.reviewChip(f.status, f.status));
+      head.append(
+        this.reviewChip(f.severity, f.severity),
+        mk('strong', 'gh-review-title', f.title),
+        mk('span', 'gh-review-rule', f.rule),
+        mk('span', 'gh-muted', `${f.path}:${f.line}`),
+        mk('span', 'gh-muted', `${f.confidence} confidence`),
+      );
+      if (f.suppressed) head.append(this.reviewChip('suppressed', 'suppressed'));
+      if (f.beforeSeverity) head.append(mk('span', 'gh-muted', `was ${f.beforeSeverity}`));
+      card.append(head);
+      card.append(mk('div', '', f.message));
+      if (f.evidence) card.append(mk('pre', 'gh-review-evidence', f.evidence));
+      card.append(mk('div', 'gh-review-suggest', `Suggestion: ${f.suggestion}`));
+      const actions = mk('div', 'gh-review-actions');
+      const openBtn = mk('button', 'mini', 'Open');
+      openBtn.type = 'button';
+      openBtn.title = `Open ${f.path} at line ${f.line}`;
+      openBtn.addEventListener('click', () => void this.openReviewFinding(f));
+      actions.append(openBtn);
+      if (f.suppressed) {
+        const unsup = mk('button', 'mini', 'Unsuppress');
+        unsup.type = 'button';
+        unsup.addEventListener('click', () => void this.unsuppressFinding(f));
+        actions.append(unsup);
+      } else if (f.status !== 'fixed') {
+        const issueBtn = mk('button', 'mini', 'Create issue');
+        issueBtn.type = 'button';
+        issueBtn.addEventListener('click', () => this.openIssueFromFinding(f));
+        const sup = mk('button', 'mini', 'Suppress');
+        sup.type = 'button';
+        sup.addEventListener('click', () => this.openSuppressModal(f));
+        actions.append(issueBtn, sup);
+      }
+      card.append(actions);
+      list.append(card);
+    }
+    if (visible.length > page.length) {
+      const more = mk('button', 'tb-btn', `Show more (${visible.length - page.length} remaining)`);
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        this.reviewVisibleLimit += 80;
+        this.renderReview();
+      });
+      const wrap = mk('div', 'gh-empty');
+      wrap.append(more);
+      list.append(wrap);
+    }
+  }
+
+  private renderReviewBulkBar(): void {
+    const bulk = this.reviewBulkEl;
+    const visible = this.reviewBulkVisible;
+    if (!this.reviewResult || !visible.length) {
+      bulk.hidden = true;
+      bulk.replaceChildren();
+      return;
+    }
+    bulk.hidden = false;
+    bulk.replaceChildren();
+    const add = (label: string, id: string, onClick: () => void): HTMLButtonElement => {
+      const b = mk('button', 'mini', label);
+      b.type = 'button';
+      b.id = id;
+      b.addEventListener('click', onClick);
+      bulk.append(b);
+      return b;
+    };
+    bulk.append(mk('span', 'gh-muted', `${visible.length} shown`));
+    add('Select shown', 'gh-review-select-all', () => {
+      for (const f of visible) if (!f.suppressed) this.reviewChecked.add(f.fingerprint);
+      this.renderReview();
+    });
+    add('Clear', 'gh-review-clear', () => {
+      this.reviewChecked.clear();
+      this.renderReview();
+    });
+    add('Create issues', 'gh-review-bulk-issue', () => void this.bulkCreateIssues());
+    add('Suppress', 'gh-review-bulk-suppress', () => this.bulkSuppress());
+    add('Copy Markdown', 'gh-review-bulk-copy', () => void this.bulkCopyMarkdown());
+    const count = mk('span', 'gh-muted', '0 selected');
+    bulk.append(count);
+    this.updateReviewBulkButtons();
+  }
+
+  private updateReviewBulkButtons(): void {
+    const n = this.reviewChecked.size;
+    const count = this.reviewBulkEl.querySelector<HTMLSpanElement>(':scope > span.gh-muted:last-child');
+    if (count) count.textContent = `${n} selected`;
+    for (const id of ['gh-review-bulk-issue', 'gh-review-bulk-suppress', 'gh-review-bulk-copy']) {
+      const b = this.reviewBulkEl.querySelector<HTMLButtonElement>(`#${id}`);
+      if (b) b.disabled = n === 0;
+    }
+  }
+
+  private checkedFindings(): ReviewFinding[] {
+    const review = this.reviewResult;
+    if (!review) return [];
+    return review.findings.filter((f) => this.reviewChecked.has(f.fingerprint));
+  }
+
+  private findingIssuePayload(f: ReviewFinding): { title: string; body: string; labels: string[]; origin: { fingerprint: string; rule: string; path: string; line: number } } {
+    const label = f.category === 'security' || f.severity === 'error' || f.category === 'correctness' ? 'bug' : 'enhancement';
+    return {
+      title: `[${f.rule}] ${f.message}`.slice(0, 150),
+      body: [
+        `Rule: ${f.rule} (${f.category}, ${f.severity}, ${f.confidence} confidence)`,
+        `Location: ${f.path}:${f.line}`,
+        `Evidence: ${f.evidence}`,
+        `Suggestion: ${f.suggestion}`,
+        '',
+        'Fix with a commit message such as "Fix ... #<this issue>" (or "Closes #<n>") to record fix evidence.',
+      ].join('\n'),
+      labels: [label],
+      origin: { fingerprint: f.fingerprint, rule: f.rule, path: f.path, line: f.line },
+    };
+  }
+
+  private async bulkCreateIssues(): Promise<void> {
+    const items = this.checkedFindings().filter((f) => !f.suppressed && f.status !== 'fixed');
+    if (!items.length) {
+      this.msg('Select at least one active finding first.', true);
+      return;
+    }
+    let created = 0;
+    let lastRes: IdeResult | null = null;
+    for (const f of items) {
+      const payload = this.findingIssuePayload(f);
+      const res = await this.core.tabIde({
+        type: 'issueCreate',
+        repoId: this.currentRepoId,
+        title: payload.title,
+        body: payload.body,
+        labels: payload.labels,
+        origin: payload.origin,
+      });
+      if (res.ok) {
+        created++;
+        lastRes = res;
+      }
+    }
+    this.reviewChecked.clear();
+    if (lastRes) this.applyResult(lastRes);
+    this.msg(`Created ${created} issue${created === 1 ? '' : 's'} from selected findings.`);
+  }
+
+  private bulkSuppress(): void {
+    const items = this.checkedFindings().filter((f) => !f.suppressed && f.status !== 'fixed');
+    if (!items.length) {
+      this.msg('Select at least one active finding first.', true);
+      return;
+    }
+    this.openModal({
+      title: `Suppress ${items.length} finding${items.length === 1 ? '' : 's'}`,
+      fields: [{ name: 'reason', label: 'Reason (stored locally)', value: 'Accepted in this repository' }],
+      submitLabel: 'Suppress selected',
+      onSubmit: async (values) => {
+        for (const f of items) {
+          const res = await this.core.tabIde({
+            type: 'suppressFinding',
+            repoId: this.currentRepoId,
+            fingerprint: f.fingerprint,
+            rule: f.rule,
+            path: f.path,
+            reason: values.reason ?? '',
+          });
+          if (!res.ok) return res.error ?? 'A finding could not be suppressed.';
+        }
+        this.reviewChecked.clear();
+        await this.loadReview(false);
+        if (this.editorVisible) this.scheduleInlineDiagnostics();
+        this.msg(`Suppressed ${items.length} finding${items.length === 1 ? '' : 's'}.`);
+        return undefined;
+      },
+    });
+  }
+
+  private async copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      /* fall through to the textarea fallback */
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  private async bulkCopyMarkdown(): Promise<void> {
+    const items = this.checkedFindings();
+    if (!items.length) {
+      this.msg('Select at least one finding first.', true);
+      return;
+    }
+    const review = this.reviewResult;
+    const lines = [`# Review findings - ${review?.label ?? 'IDE'} vs ${review?.baselineLabel ?? ''}`, ''];
+    for (const f of items) {
+      lines.push(`- [${f.status ?? 'current'}][${f.severity}] ${f.rule} ${f.path}:${f.line} - ${f.message}`);
+      if (f.evidence) lines.push(`  - Evidence: ${f.evidence.replace(/\s+/g, ' ')}`);
+      lines.push(`  - Suggestion: ${f.suggestion}`);
+    }
+    const ok = await this.copyTextToClipboard(lines.join('\n') + '\n');
+    this.msg(ok ? `Copied ${items.length} finding${items.length === 1 ? '' : 's'} as Markdown.` : 'The clipboard refused the copy.', !ok);
+  }
+
+  private appendPathReviewChips(container: HTMLElement, review: IdeReviewResult | null | undefined, path: string): void {
+    if (!review) return;
+    const list = review.findings.filter((f) => !f.suppressed && f.path === path && (f.status === 'new' || f.status === 'worsened' || f.status === 'fixed'));
+    if (!list.length) return;
+    const fixed = list.filter((f) => f.status === 'fixed').length;
+    const fresh = list.filter((f) => f.status === 'new' || f.status === 'worsened').length;
+    if (fixed) container.append(this.reviewChip('fixed', `${fixed} fixed`));
+    if (fresh) container.append(this.reviewChip('new', `${fresh} new`));
+  }
+
+  private renderReviewBrief(container: HTMLElement, review: IdeReviewResult | null): void {
+    if (!review) return;
+    const box = mk('div', 'gh-review-brief');
+    const head = mk('div', 'gh-review-row');
+    head.append(
+      mk('strong', '', `Review: ${review.label}`),
+      this.reviewChip(review.risk.grade, `Risk ${review.risk.score}/100 ${review.risk.grade}`),
+      this.reviewChip('new', `${review.counts.new} new`),
+      this.reviewChip('fixed', `${review.counts.fixed} fixed`),
+      this.reviewChip('still', `${review.counts.still} still present`),
+      this.reviewChip('worsened', `${review.counts.worsened} worsened`),
+    );
+    box.append(head);
+    if (review.insights) {
+      const ins = review.insights;
+      box.append(
+        mk(
+          'div',
+          'gh-review-meta',
+          `Change insights: ${plural(ins.changedFiles.length, 'file')}, +${ins.addedLines} -${ins.removedLines} | API changes ${ins.apiChanges.length} | impacted ${ins.impactedFiles.length} | tests ${ins.testsChanged.length} | docs ${ins.docsChanged.length}`,
+        ),
+      );
+      if (ins.manifestNotes.length) box.append(mk('div', 'gh-review-meta', `Manifest: ${ins.manifestNotes.join('; ')}`));
+    }
+    if (review.risk.factors.length) box.append(mk('div', 'gh-review-meta', `Risk factors: ${review.risk.factors.join('; ')}`));
+    if (review.limits.length) box.append(mk('div', 'gh-review-meta', `Limits: ${review.limits.join('; ')}`));
+    const notable = review.findings
+      .filter((f) => f.status === 'fixed' || f.status === 'new' || f.status === 'worsened' || f.severity === 'error')
+      .slice(0, 8);
+    for (const f of notable) {
+      const row = mk('div', 'gh-review-row');
+      row.append(
+        this.reviewChip(f.status ?? 'still', f.status ?? 'still'),
+        this.reviewChip(f.severity, f.severity),
+        mk('span', '', `${f.path}:${f.line} ${f.rule} - ${f.message}`),
+      );
+      box.append(row);
+    }
+    if (!notable.length) box.append(mk('div', 'gh-review-meta', 'No new, fixed or error findings in this change.'));
+    if (review.issueFixes.length) box.append(mk('div', 'gh-review-meta', 'Fix evidence:'));
+    for (const item of review.issueFixes.slice(0, 6)) {
+      const ev = item.evidence;
+      const row = mk('div', 'gh-review-row');
+      row.append(mk('strong', '', `#${item.issue} ${item.title}`), this.reviewChip(ev.status, ev.status), mk('span', 'gh-muted', ev.summary));
+      box.append(row);
+    }
+    container.append(box);
+  }
+
+  private async openReviewFinding(f: ReviewFinding): Promise<void> {
+    const node = this.treeView?.nodes.find((n) => n.path === f.path && n.type === 'file');
+    if (!node) {
+      this.msg(`'${f.path}' is not in the current repository tree.`, true);
+      return;
+    }
+    this.setGhTab('code');
+    await this.openFile(this.fullPath(f.path), f.path);
+    const line = Math.max(1, f.line);
+    if (this.editorVisible) {
+      if (this.mode === 'large') this.large.gotoLine(line);
+      else this.small.gotoLine(line);
+    }
+  }
+
+  private openSuppressModal(f: ReviewFinding): void {
+    this.openModal({
+      title: `Suppress ${f.rule} in ${f.path}`,
+      fields: [{ name: 'reason', label: 'Reason (stored locally)', value: 'Accepted in this repository' }],
+      submitLabel: 'Suppress finding',
+      onSubmit: async (values) => {
+        const res = await this.core.tabIde({
+          type: 'suppressFinding',
+          repoId: this.currentRepoId,
+          fingerprint: f.fingerprint,
+          rule: f.rule,
+          path: f.path,
+          reason: values.reason ?? '',
+        });
+        if (!res.ok) return res.error ?? 'The finding could not be suppressed.';
+        await this.loadReview(false);
+        if (this.editorVisible) this.scheduleInlineDiagnostics();
+        this.msg(res.notice ?? 'Finding suppressed.');
+        return undefined;
+      },
+    });
+  }
+
+  private async unsuppressFinding(f: ReviewFinding): Promise<void> {
+    const res = await this.core.tabIde({ type: 'unsuppressFinding', repoId: this.currentRepoId, fingerprint: f.fingerprint });
+    if (!res.ok) {
+      this.msg(res.error ?? 'The finding could not be unsuppressed.', true);
+      return;
+    }
+    await this.loadReview(false);
+    if (this.editorVisible) this.scheduleInlineDiagnostics();
+    this.msg(res.notice ?? 'Finding unsuppressed.');
+  }
+
+  private openIssueFromFinding(f: ReviewFinding): void {
+    const payload = this.findingIssuePayload(f);
+    this.openModal({
+      title: `Create issue from ${f.rule} finding`,
+      fields: [
+        { name: 'title', label: 'Title', required: true, value: payload.title },
+        { name: 'body', label: 'Description', type: 'textarea', rows: 7, value: payload.body },
+        { name: 'labels', label: 'Labels (comma separated)', value: payload.labels.join(', ') },
+      ],
+      submitLabel: 'Create issue',
+      onSubmit: async (values) => {
+        const labels = (values.labels ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+        const res = await this.core.tabIde({
+          type: 'issueCreate',
+          repoId: this.currentRepoId,
+          title: values.title ?? payload.title,
+          body: values.body ?? '',
+          labels,
+          origin: payload.origin,
+        });
+        if (!res.ok) return res.error ?? 'The issue could not be created.';
+        this.applyResult(res);
+        this.selectedIssue = res.issues?.[0]?.number ?? null;
+        this.msg(res.notice ?? 'Issue created from finding.');
+        return undefined;
+      },
+    });
+  }
+
   // ------------------------------------------------------------------ commits / branches
 
   private openNewBranchModal(): void {
@@ -1956,6 +2830,7 @@ export class NotepadTab implements NotepadController {
     back.type = 'button';
     back.addEventListener('click', () => {
       this.commitDetail = null;
+      this.commitReview = null;
       this.renderCommits();
     });
     head.append(mk('span', 'gh-badge', c.id), back);
@@ -1965,6 +2840,7 @@ export class NotepadTab implements NotepadController {
     for (const ch of c.changes) {
       const row = mk('div', 'gh-change-row');
       row.append(mk('span', 'gh-change-path', `${ch.status === 'added' ? 'A' : ch.status === 'deleted' ? 'D' : 'M'} ${ch.path}`), mk('span', 'gh-add', `+${ch.added}`), mk('span', 'gh-del', `-${ch.removed}`));
+      this.appendPathReviewChips(row, this.commitReview, ch.path);
       if (ch.truncated) row.append(mk('span', 'gh-muted', '(large)'));
       changes.append(row);
     }
@@ -1973,6 +2849,7 @@ export class NotepadTab implements NotepadController {
       const box = mk('div', 'gh-diff');
       const h = mk('div', 'gh-diff-head');
       h.append(mk('span', '', `${d.status === 'added' ? 'A' : d.status === 'deleted' ? 'D' : 'M'} ${d.path}`), mk('span', 'gh-add', `+${d.added}`), mk('span', 'gh-del', `-${d.removed}`));
+      this.appendPathReviewChips(h, this.commitReview, d.path);
       box.append(h);
       if (d.before !== undefined) box.append(mk('pre', 'gh-diff-before', d.before.split('\n').map((l) => `- ${l}`).join('\n')));
       if (d.after !== undefined) box.append(mk('pre', 'gh-diff-after', d.after.split('\n').map((l) => `+ ${l}`).join('\n')));
@@ -1981,6 +2858,7 @@ export class NotepadTab implements NotepadController {
       }
       this.commitDetailEl.append(box);
     }
+    this.renderReviewBrief(this.commitDetailEl, this.commitReview);
   }
 
   private async openCommitDetail(commitId: string): Promise<void> {
@@ -1988,13 +2866,16 @@ export class NotepadTab implements NotepadController {
       const res = await this.core.tabIde({ type: 'commitDetail', repoId: this.currentRepoId, commitId });
       if (!res.ok || !res.commitDetail) {
         this.viewError = res.error ?? 'The commit could not be loaded.';
+        this.commitReview = null;
         this.renderCommits();
         return;
       }
       this.commitDetail = res.commitDetail;
+      this.commitReview = res.review ?? null;
       this.renderCommits();
     } catch {
       this.viewError = 'The commit could not be loaded.';
+      this.commitReview = null;
       this.renderCommits();
     }
   }
@@ -2063,6 +2944,25 @@ export class NotepadTab implements NotepadController {
     if (issue.labels.length) metaParts.push(`labels: ${issue.labels.join(', ')}`);
     this.issueDetailEl.append(mk('div', 'gh-detail-meta', metaParts.join(' | ')));
     this.issueDetailEl.append(mk('div', 'gh-body', issue.body || '(no description)'));
+    if (issue.evidence) {
+      const ev = issue.evidence;
+      const box = mk('div', `gh-evidence ${ev.status}`);
+      const ehead = mk('div', 'gh-review-row');
+      ehead.append(mk('strong', '', 'Fix evidence'), this.reviewChip(ev.status, ev.status));
+      box.append(ehead, mk('div', '', ev.summary));
+      const bits: string[] = [];
+      if (ev.commits.length) bits.push(`commits: ${ev.commits.join(', ')}`);
+      if (ev.prs.length) bits.push(`PRs: ${ev.prs.map((n) => `#${n}`).join(', ')}`);
+      if (ev.testsChanged) bits.push('tests changed');
+      if (ev.checksPassed) bits.push('checks passed');
+      if (bits.length) box.append(mk('div', 'gh-review-meta', bits.join(' | ')));
+      if (ev.fixedFindings.length) {
+        const ul = mk('ul', 'gh-evidence-list');
+        for (const f of ev.fixedFindings) ul.append(mk('li', '', f));
+        box.append(ul);
+      }
+      this.issueDetailEl.append(box);
+    }
     for (const c of issue.comments) {
       const box = mk('div', 'gh-comment');
       box.append(mk('div', 'gh-comment-head', `${c.author} commented ${formatWhen(c.at)}`), mk('div', 'gh-comment-body', c.body));
@@ -2180,6 +3080,10 @@ export class NotepadTab implements NotepadController {
       const merge = mk('button', 'tb-btn primary', 'Merge pull request');
       merge.id = 'gh-pr-merge';
       merge.type = 'button';
+      if (pr.mergeGate && !pr.mergeGate.ready) {
+        merge.disabled = true;
+        merge.title = pr.mergeGate.blockers.join('; ');
+      }
       merge.addEventListener('click', () => void this.prAction(pr.number, 'merge'));
       head.append(merge);
     }
@@ -2200,15 +3104,33 @@ export class NotepadTab implements NotepadController {
     head.append(spacer, back);
     this.prDetailEl.append(head);
     this.prDetailEl.append(mk('div', 'gh-detail-meta', `user wants to merge ${pr.head} into ${pr.base} | opened ${formatWhen(pr.createdAt)}${pr.mergedAt ? ` | merged ${formatWhen(pr.mergedAt)}` : ''}`));
+    if (pr.linkedIssues && pr.linkedIssues.length) this.prDetailEl.append(mk('div', 'gh-detail-meta', `linked issues: ${pr.linkedIssues.map((n) => `#${n}`).join(', ')}`));
     this.prDetailEl.append(mk('div', 'gh-body', pr.body || '(no description)'));
+    if (pr.mergeGate) {
+      const gate = mk('div', `gh-merge-gate ${pr.mergeGate.ready ? 'ready' : 'blocked'}`);
+      const ghead = mk('div', 'gh-review-row');
+      ghead.append(mk('strong', '', `Merge gate: ${pr.mergeGate.ready ? 'ready' : 'blocked'}`));
+      if (pr.mergeGate.ready) ghead.append(this.reviewChip('verified', 'ready'));
+      else ghead.append(this.reviewChip('regressed', 'blocked'));
+      gate.append(ghead);
+      if (pr.mergeGate.blockers.length) {
+        const ul = mk('ul', 'gh-evidence-list');
+        for (const b of pr.mergeGate.blockers) ul.append(mk('li', '', b));
+        gate.append(ul);
+      }
+      if (pr.mergeGate.notes.length) gate.append(mk('div', 'gh-review-meta', `Notes: ${pr.mergeGate.notes.join('; ')}`));
+      this.prDetailEl.append(gate);
+    }
     this.prDetailEl.append(mk('div', 'gh-detail-meta', `${plural(pr.files, 'file')} changed, +${pr.added} -${pr.removed}`));
     const changes = mk('div', 'gh-changes');
     for (const ch of pr.changes) {
       const row = mk('div', 'gh-change-row');
       row.append(mk('span', 'gh-change-path', `${ch.status === 'added' ? 'A' : ch.status === 'deleted' ? 'D' : 'M'} ${ch.path}`), mk('span', 'gh-add', `+${ch.added}`), mk('span', 'gh-del', `-${ch.removed}`));
+      this.appendPathReviewChips(row, pr.review, ch.path);
       changes.append(row);
     }
     this.prDetailEl.append(changes);
+    this.renderReviewBrief(this.prDetailEl, pr.review ?? null);
     for (const c of pr.comments) {
       const box = mk('div', 'gh-comment');
       box.append(mk('div', 'gh-comment-head', `${c.author} commented ${formatWhen(c.at)}`), mk('div', 'gh-comment-body', c.body));
@@ -2783,6 +3705,7 @@ export class NotepadTab implements NotepadController {
     this.msg('');
     this.updatePosText(1, 1);
     this.updateEnc();
+    this.clearInlineDiagnostics();
     this.previewOpen = false;
     this.previewEl.hidden = true;
     this.previewToggleBtn.textContent = 'Preview';

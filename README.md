@@ -58,6 +58,34 @@ is uploaded, and the app keeps working offline after the first visit.
     go-to-line (`Ctrl+F`, `Ctrl+H`, `Ctrl+G`). The footer shows language, cursor position, encoding
     and line endings; unsaved changes are guarded when switching files, repositories or closing
     the tab. The old `notepad` command still opens the modal overlay editor.
+  - **IDE Review / Insights** - a new **Review** section in the IDE runs a deterministic offline rule
+    scanner against the working tree, a selected file, a branch vs main, the latest commit or the
+    latest pull request. Findings carry rule IDs, severity, confidence, path:line, redacted evidence
+    and a suggestion (secrets, eval/dynamic code, shell/SQL injection, unsafe HTML, weak crypto,
+    insecure HTTP, merge markers, invalid JSON, unbalanced brackets, swallowed errors, loose
+    equality, leftover debug output, loose type escapes, TODO markers, long functions, deep
+    nesting, duplicate blocks, large files). Findings have stable fingerprints (line-independent)
+    so scans report **new / fixed / still present / improved / worsened** and a deterministic risk
+    score. Each finding can be opened at its line, suppressed with a local reason (shown via
+    **Suppressed** and restorable with Unsuppress), or turned into an issue that stores the
+    finding origin. Issues show **Fix evidence** (open / verified / likely / unverified /
+    regressed): linked commit messages such as `Fix ... (#1)` or `Closes #1`, removed findings,
+    regression tests changed and passing Checks runs are combined into a concrete evidence
+    summary. Commit detail and pull request detail show a compact review brief (risk, counts,
+    fixed/new findings and linked issue evidence). The Summariser's checkpoint summary now also
+    includes a **Review scan** section comparing before/after findings and risk. Since v1.0.15 the
+    scanner adds semantic-lite rules (broken relative imports, unawaited promises, unguarded
+    null/undefined lookups, unreachable code, missing returns, unclosed resources, await in
+    loops), cross-file change insights (line stats, added/removed API exports, files importing
+    changed modules, routes, environment variables, manifest/lockfile notes), commit-range
+    comparison (`from..to`), review history/trends in `ide.state.v1`, a **strong** evidence level
+    for closed issues with concrete proof but no test/check, and a PR **merge gate** that blocks
+    merging new/worsened error findings and regressed linked issues. Finding types show as
+    inline editor diagnostics: gutter markers, a diagnostics bar with Prev/Next (F8 / Shift+F8),
+    Issue, Suppress and Open review (Ctrl+Shift+R rescans the Review tab); the pre-commit scan
+    confirms before committing new review errors; the Review tab has severity/status/text
+    filters, paging, history/insight summaries, select-all bulk actions (create issues, suppress,
+    copy Markdown), and commit/PR/issue views annotate per-file new/fixed findings.
   - **Media player** - a custom player for audio, video and images from the vault. The library
     filters by All / Audio / Video / Images and can play, append or shuffle the visible files into
     a queue (per-file `+`, reorder, remove, clear, save as playlist). Transport: Prev / Play-Pause
@@ -87,14 +115,15 @@ is uploaded, and the app keeps working offline after the first visit.
     128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
-  - **Saved builds and `change version`** - the previous release is saved as build **v1.0.2**
-    (git tag `v1.0.2`, commit `75518bd`) and this release is saved as build **v1.0.6**; `builds`
-    lists the saved builds and the active one. `change version vx.x.x` switches the active build
-    to one of the saved builds (for example `change version v1.0.2` or `change version v1.0.6`);
-    an unknown/unsaved version is refused with the saved list. The active build identity is used by
-    `version`, `env`, `sysinfo`, `check`, `bios` and the boot banner, and persists across reloads;
-    the bundled code is always the v1.0.6 app, so switching to v1.0.2 reports the saved v1.0.2
-    build identity only.
+  - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
+    (git tag `v1.0.2`, commit `75518bd`), **v1.0.6** and **v1.0.8**, and this release is saved as
+    build **v1.0.15**; `builds` lists the saved builds and the active one. `change version vx.x.x`
+    switches the active build to one of the saved builds (for example `change version v1.0.2`,
+    `change version v1.0.6`, `change version v1.0.8` or `change version v1.0.15`); an
+    unknown/unsaved version is refused with the saved list. The active build identity is used by
+    `version`, `env`, `sysinfo`, `check`, `bios` and the boot banner, and persists across
+    reloads; the bundled code is always the v1.0.15 app, so switching to an older saved build
+    reports that saved build identity only.
   - The same tools can be opened from the command line with
     `launch newtab notepad`, `launch newtab media player` or `launch newtab summariser`.
 - **Independent verify worker, BIOS and recovery box:** `verify` runs in a small separate worker
@@ -157,8 +186,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 155 Vitest unit tests in 17 files (parser, calc, diff engine + v3 analysis, IDE + builds + virtual tree, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
-npm run e2e        # 53 Playwright tests in real Chrome against a fresh build + preview (about 8 minutes)
+npm test           # 164 Vitest unit tests in 18 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
+npm run e2e        # 55 Playwright tests in 18 specs in real Chrome against a fresh build + preview (about 8 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -188,16 +217,16 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | File | Gzip | Limit |
 |---|---|---|
 | `assets/index-*.js` (main entry) | 126.5 KB | 130 KB |
-| `assets/core.worker-*.js` | 37.3 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
+| `assets/core.worker-*.js` | 37.4 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
 | lazy `assets/cmd-*.js` chunks | largest 10.2 KB (`cmd-media-tab`) | 15 KB each |
 | `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.1 KB | 15 KB |
 | `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.2 KB (+ 1.6 KB CSS) | 15 KB |
 | `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.8 KB | 15 KB |
-| `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.3 KB | 15 KB |
+| `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.5 KB | 15 KB |
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.2 KB | 15 KB |
-| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, batches, undo, commits, issues, PRs, checks) | 10.5 KB | 15 KB |
-| `assets/xz-engine-*.js` (deterministic Summariser v3 engine, lazy on first `summary`/`prompt`/`commit`) | 60.9 KB | not a `cmd-*` chunk (shared by prompt/summary/commit) |
-| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 3.7 KB CSS) | 41.6 / 30.2 KB | lazy IDE only |
+| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, review scanner, batches, undo, commits, issues, PRs, checks) | 14.9 KB | 15 KB |
+| `assets/xz-engine-*.js` (deterministic Summariser v3 engine + review scanner, lazy on first `summary`/`prompt`/`commit`/`review`) | 68.5 KB | not a `cmd-*` chunk (shared by prompt/summary/commit/review) |
+| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 4.3 KB CSS) | 41.5 / 37.1 KB | lazy IDE only |
 | `assets/xz-lang-*.js` (one lazy chunk per grammar, fetched on demand) | e.g. python 4.2 KB, typescript 16.3 KB | not precached |
 | `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 18.3 KB | 20 KB (guard added here) |
 | `index.html` (inline CSS, splash markup; IDE markup lives in the lazy chunk) | 5.3 KB | 8 KB |

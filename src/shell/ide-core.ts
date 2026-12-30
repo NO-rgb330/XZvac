@@ -35,7 +35,13 @@ import type {
   IdeVisibility,
   IdeWorkflowResult,
   IdeWorkflowRun,
+  IdeIssueEvidence,
+  IdeReviewResult,
+  IdeReviewScope,
+  IdeSuppression,
+  IdeReviewHistoryEntry,
 } from './protocol';
+import type { ReviewCounts, ReviewFinding } from '../engine/review';
 
 const HOME = '/home/user';
 const REPOS_DIR = '/home/user/repos';
@@ -99,6 +105,8 @@ interface IdeRepoRecord {
   starred: boolean;
   topics: string[];
   website: string;
+  suppressions: IdeSuppression[];
+  reviewHistory?: IdeReviewHistoryEntry[];
   /** Cached file/byte counts tied to a VFS revision (persisted to avoid repo walks). */
   index?: { revision: number; files: number; bytes: number };
 }
@@ -191,6 +199,8 @@ function newRepoRecord(id: string, name: string, createdAt: number, description 
     starred: false,
     topics: [],
     website: '',
+    suppressions: [],
+    reviewHistory: [],
   };
 }
 
@@ -217,6 +227,14 @@ async function loadStore(vfs: Vfs): Promise<IdeStore> {
     const beforeBranch = repo.currentBranch;
     ensureMain(repo);
     if (beforeBranch !== repo.currentBranch) changed = true;
+    if (!Array.isArray(repo.suppressions)) {
+      repo.suppressions = [];
+      changed = true;
+    }
+    if (!Array.isArray(repo.reviewHistory)) {
+      repo.reviewHistory = [];
+      changed = true;
+    }
   }
   // Smart file system: folders under /home/user/repos become repositories,
   // and repositories whose folders disappeared are dropped.
@@ -745,6 +763,624 @@ function attachMeta(res: IdeResult, repo: IdeRepoRecord, section: MetaSection): 
       break;
   }
   return res;
+}
+
+// ------------------------------------------------------------------ review scanner (v1.0.8)
+
+const REVIEW_TEXT_LIMIT = 256 * 1024;
+const REVIEW_MAX_FILES = 400;
+const REVIEW_MAX_TOTAL = 4_000_000;
+const REVIEW_COMMIT_DIFF_LIMIT = 60;
+
+interface ReviewFileSet {
+  files: Array<{ path: string; text: string }>;
+  limits: string[];
+  scanned: number;
+}
+
+const workingScanCache = new Map<string, { key: string; value: { findings: ReviewFinding[]; limits: string[]; scanned: number; files: Array<{ path: string; text: string }> } }>();
+const commitFixedCache = new Map<string, ReviewFinding[]>();
+const fileFindingsCache = new Map<string, ReviewFinding[]>();
+const FILE_FINDINGS_CACHE_MAX = 2500;
+
+function reviewTextKey(path: string, text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return `${path}:${text.length}:${(h >>> 0).toString(36)}`;
+}
+
+async function scanFilesCachedWithReview(files: Array<{ path: string; text: string }>): Promise<ReviewFinding[]> {
+  const rv = await import('../engine/review');
+  const out: ReviewFinding[] = [];
+  for (const f of files) {
+    const key = reviewTextKey(f.path, f.text);
+    let found = fileFindingsCache.get(key);
+    if (!found) {
+      found = rv.scanReviewFile(f.path, f.text);
+      fileFindingsCache.set(key, found);
+      if (fileFindingsCache.size > FILE_FINDINGS_CACHE_MAX) {
+        const first = fileFindingsCache.keys().next().value;
+        if (first !== undefined) fileFindingsCache.delete(first);
+      }
+    }
+    out.push(...found);
+  }
+  out.push(...rv.scanImportIssues(files));
+  out.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.rule.localeCompare(b.rule));
+  return out;
+}
+
+function clearReviewCaches(repoId?: string): void {
+  for (const k of [...workingScanCache.keys()]) if (!repoId || k.startsWith(`${repoId}:`)) workingScanCache.delete(k);
+  for (const k of [...commitFixedCache.keys()]) if (!repoId || k.startsWith(`${repoId}:`)) commitFixedCache.delete(k);
+}
+
+function isReviewTestPath(path: string): boolean {
+  return /(^|\/)(tests?|__tests__|spec)\//i.test(path) || /\.(?:test|spec)\.[a-z0-9]+$/i.test(path);
+}
+
+async function readTextFilesForReview(vfs: Vfs, repo: IdeRepoRecord): Promise<ReviewFileSet> {
+  const limits: string[] = [];
+  const files: Array<{ path: string; text: string }> = [];
+  const all = repoFiles(vfs, repo).sort((a, b) => a.rel.localeCompare(b.rel));
+  let scanned = 0;
+  let total = 0;
+  let skipped = 0;
+  for (const { node, rel } of all) {
+    if (files.length >= REVIEW_MAX_FILES) {
+      if (!limits.includes(`only the first ${REVIEW_MAX_FILES} files were scanned`)) limits.push(`only the first ${REVIEW_MAX_FILES} files were scanned`);
+      skipped++;
+      break;
+    }
+    if (node.size > REVIEW_TEXT_LIMIT || !textLike(node, rel)) {
+      skipped++;
+      continue;
+    }
+    if (total + node.size > REVIEW_MAX_TOTAL) {
+      if (!limits.includes(`scan stopped after ${REVIEW_MAX_TOTAL} characters`)) limits.push(`scan stopped after ${REVIEW_MAX_TOTAL} characters`);
+      skipped++;
+      continue;
+    }
+    try {
+      const { text } = await readTextPrefix(vfs, node, REVIEW_TEXT_LIMIT);
+      total += text.length;
+      scanned++;
+      files.push({ path: rel, text });
+    } catch {
+      skipped++;
+    }
+  }
+  if (skipped && !limits.length) limits.push(`${skipped} file${skipped === 1 ? '' : 's'} skipped (large or binary)`);
+  return { files, limits, scanned };
+}
+
+function readSnapshotFilesForReview(snapshot: Record<string, IdeFileSnap>): ReviewFileSet {
+  const limits: string[] = [];
+  const files: Array<{ path: string; text: string }> = [];
+  const paths = Object.keys(snapshot).sort();
+  let total = 0;
+  let skipped = 0;
+  for (const path of paths) {
+    if (files.length >= REVIEW_MAX_FILES) {
+      if (!limits.includes(`only the first ${REVIEW_MAX_FILES} snapshot files were scanned`)) limits.push(`only the first ${REVIEW_MAX_FILES} snapshot files were scanned`);
+      skipped++;
+      continue;
+    }
+    const snap = snapshot[path];
+    if (!snap || snap.text === undefined || snap.truncated) {
+      skipped++;
+      continue;
+    }
+    if (total + snap.text.length > REVIEW_MAX_TOTAL) {
+      if (!limits.includes(`snapshot scan stopped after ${REVIEW_MAX_TOTAL} characters`)) limits.push(`snapshot scan stopped after ${REVIEW_MAX_TOTAL} characters`);
+      skipped++;
+      continue;
+    }
+    total += snap.text.length;
+    files.push({ path, text: snap.text });
+  }
+  if (skipped && !limits.length) limits.push(`${skipped} snapshot file${skipped === 1 ? '' : 's'} not archived (large or binary)`);
+  return { files, limits, scanned: files.length };
+}
+
+function readCommitDiffFilesForReview(record: IdeCommitRecord): {
+  before: Array<{ path: string; text: string }>;
+  after: Array<{ path: string; text: string }>;
+  limits: string[];
+  scanned: number;
+} {
+  const limits: string[] = [];
+  const before: Array<{ path: string; text: string }> = [];
+  const after: Array<{ path: string; text: string }> = [];
+  const diffs = record.diffs.slice(0, REVIEW_COMMIT_DIFF_LIMIT);
+  if (record.diffs.length > diffs.length) limits.push(`only the first ${REVIEW_COMMIT_DIFF_LIMIT} changed files were scanned`);
+  let skipped = 0;
+  for (const d of diffs) {
+    if (d.truncated) {
+      skipped++;
+      if (!limits.includes('some diff previews were truncated')) limits.push('some diff previews were truncated');
+    }
+    if (d.status !== 'added' && d.before !== undefined) before.push({ path: d.path, text: d.before });
+    if (d.status !== 'deleted' && d.after !== undefined) after.push({ path: d.path, text: d.after });
+  }
+  if (skipped === 0 && limits.length === 0 && record.files > diffs.length) limits.push(`${record.files - diffs.length} changed file(s) had no archived diff preview`);
+  return { before, after, limits, scanned: diffs.length };
+}
+
+async function scanFilesWithReview(files: Array<{ path: string; text: string }>): Promise<ReviewFinding[]> {
+  const rv = await import('../engine/review');
+  return rv.scanReviewFiles(files);
+}
+
+async function scanWorkingRepo(
+  vfs: Vfs,
+  repo: IdeRepoRecord,
+): Promise<{ findings: ReviewFinding[]; limits: string[]; scanned: number; files: Array<{ path: string; text: string }> }> {
+  const key = `${repo.id}:${vfs.revision}:${repo.name}`;
+  const hit = workingScanCache.get(key);
+  if (hit) return hit.value;
+  const read = await readTextFilesForReview(vfs, repo);
+  const findings = await scanFilesCachedWithReview(read.files);
+  const value = { findings, limits: read.limits, scanned: read.scanned, files: read.files };
+  workingScanCache.set(key, { key, value });
+  if (workingScanCache.size > 10) {
+    const first = workingScanCache.keys().next().value;
+    if (first !== undefined) workingScanCache.delete(first);
+  }
+  return value;
+}
+
+async function commitFixedFindings(repo: IdeRepoRecord, record: IdeCommitRecord): Promise<ReviewFinding[]> {
+  const key = `${repo.id}:${repo.name}:${record.id}`;
+  const hit = commitFixedCache.get(key);
+  if (hit) return hit;
+  const rv = await import('../engine/review');
+  const packed = readCommitDiffFilesForReview(record);
+  void rv;
+  const beforeFindings = await scanFilesCachedWithReview(packed.before);
+  const afterFindings = await scanFilesCachedWithReview(packed.after);
+  const diff = rv.diffReviewFindings(beforeFindings, afterFindings);
+  const fixed = diff.findings.filter((f) => f.status === 'fixed');
+  commitFixedCache.set(key, fixed);
+  if (commitFixedCache.size > 80) {
+    const first = commitFixedCache.keys().next().value;
+    if (first !== undefined) commitFixedCache.delete(first);
+  }
+  return fixed;
+}
+
+async function computeIssueEvidence(vfs: Vfs, repo: IdeRepoRecord, issue: IdeIssue): Promise<IdeIssueEvidence> {
+  const rv = await import('../engine/review');
+  const mentionCommits = repo.commits.filter((c) => rv.parseMentionLinks(c.message).includes(issue.number));
+  const fixCommits = repo.commits.filter((c) => rv.parseFixLinks(c.message).includes(issue.number));
+  const linkedPrs = repo.prs.filter((p) => rv.parseMentionLinks(`${p.title}\n${p.body}`).includes(issue.number));
+  const working = await scanWorkingRepo(vfs, repo);
+  const workingFp = new Set(working.findings.map((f) => f.fingerprint));
+  const origin = issue.origin;
+  const originPresent = origin ? workingFp.has(origin.fingerprint) : false;
+  let fixedFindings: string[] = [];
+  let originFixedInCommit = false;
+  for (const c of fixCommits) {
+    const fixed = await commitFixedFindings(repo, c);
+    fixedFindings.push(...fixed.map((f) => `${f.rule} at ${f.path}:${f.line} - ${f.message}`));
+    if (origin && fixed.some((f) => f.fingerprint === origin.fingerprint)) originFixedInCommit = true;
+  }
+  fixedFindings = [...new Set(fixedFindings)].slice(0, 8);
+  const testsChanged = fixCommits.some((c) => c.changes.some((ch) => isReviewTestPath(ch.path)));
+  const checksPassed = repo.runs.some((r) => r.conclusion === 'success' && r.at >= (fixCommits[0]?.at ?? issue.createdAt));
+  const linkedCommits = [...new Set([...fixCommits, ...mentionCommits])].sort((a, b) => a.at - b.at).map((c) => c.id);
+  const prs = [...new Set(linkedPrs.map((p) => p.number))].sort((a, b) => a - b);
+  const mergedPr = linkedPrs.some((p) => p.state === 'merged');
+  let status: IdeIssueEvidence['status'];
+  let summary: string;
+  if (issue.state === 'open') {
+    if (origin && originFixedInCommit) {
+      status = 'open';
+      summary = `Open, but linked commit ${fixCommits[0]?.id ?? ''} removed the ${origin.rule} finding at ${origin.path}. Close the issue when ready.`;
+    } else if (fixCommits.length) {
+      status = 'open';
+      summary = `Open; linked fix commit ${fixCommits[0]!.id} is present.`;
+    } else {
+      status = 'open';
+      summary = origin && !originPresent ? `Open; the ${origin.rule} finding is currently absent from the working tree.` : 'Open; no fix evidence linked yet.';
+    }
+  } else if (origin && originPresent) {
+    if (originFixedInCommit) {
+      status = 'regressed';
+      summary = `Regressed: ${origin.rule} finding is present again at ${origin.path} after being fixed in ${fixCommits[0]?.id ?? 'a linked commit'}.`;
+    } else {
+      status = 'unverified';
+      summary = `Closed, but the ${origin.rule} finding is still present at ${origin.path}:${origin.line}.`;
+    }
+  } else {
+    const originResolved = !!origin && !originPresent;
+    const strong = origin
+      ? originResolved || originFixedInCommit
+      : fixCommits.length > 0 || mergedPr || testsChanged;
+    if (strong) {
+      const verifiedBy = testsChanged || checksPassed;
+      if (verifiedBy) {
+        status = 'verified';
+        const proof = [testsChanged ? 'tests changed' : '', checksPassed ? 'Checks passed' : ''].filter(Boolean).join(', ');
+        summary = origin
+          ? `Verified fix: ${origin.rule} at ${origin.path} is gone${originFixedInCommit ? ` (removed in ${fixCommits[0]?.id})` : ''}; ${proof}.`
+          : `Verified fix: ${fixCommits.length ? `linked commit ${fixCommits[0]!.id}` : mergedPr ? `merged PR #${linkedPrs.find((p) => p.state === 'merged')!.number}` : 'linked references'}; ${proof}.`;
+      } else if (origin ? originFixedInCommit || fixCommits.length > 0 : fixCommits.length > 0 || mergedPr || fixedFindings.length > 0) {
+        status = 'strong';
+        summary = origin
+          ? `Strong fix: ${origin.rule} at ${origin.path} is gone${originFixedInCommit ? ` (removed in ${fixCommits[0]?.id})` : ''}; add a test or run Checks to verify.`
+          : `Strong fix: ${fixCommits.length ? `linked commit ${fixCommits[0]!.id}` : mergedPr ? `merged PR #${linkedPrs.find((p) => p.state === 'merged')!.number}` : 'linked references detected'}; no test/check proof recorded yet.`;
+      } else {
+        status = 'likely';
+        summary = origin
+          ? `Likely fixed: ${origin.rule} at ${origin.path} is no longer present in the working tree; add a test or link a fix commit to verify.`
+          : 'Likely fixed: linked test changes found without a linked fix commit; no test/check proof recorded yet.';
+      }
+    } else {
+      status = 'unverified';
+      summary = 'Closed without code/scan/test evidence linking the fix.';
+    }
+  }
+  return { status, summary, commits: linkedCommits, prs, fixedFindings, testsChanged, checksPassed };
+}
+
+async function issuesWithEvidence(vfs: Vfs, store: IdeStore, repo: IdeRepoRecord): Promise<IdeIssue[]> {
+  void store;
+  const out: IdeIssue[] = [];
+  for (const issue of [...repo.issues].reverse()) {
+    const copy: IdeIssue = { ...issue, evidence: await computeIssueEvidence(vfs, repo, issue) };
+    out.push(copy);
+  }
+  return out;
+}
+
+function recountReview(findings: ReviewFinding[]): ReviewCounts {
+  const counts: ReviewCounts = { new: 0, fixed: 0, still: 0, improved: 0, worsened: 0, current: 0, errors: 0, warnings: 0, notes: 0, suppressed: 0, total: findings.length };
+  for (const f of findings) {
+    if (f.suppressed) {
+      counts.suppressed++;
+      continue;
+    }
+    switch (f.status) {
+      case 'new':
+        counts.new++;
+        break;
+      case 'fixed':
+        counts.fixed++;
+        break;
+      case 'still':
+        counts.still++;
+        break;
+      case 'improved':
+        counts.improved++;
+        break;
+      case 'worsened':
+        counts.worsened++;
+        break;
+      case 'current':
+        counts.current++;
+        break;
+      default:
+        break;
+    }
+    if (f.status !== 'fixed') {
+      if (f.severity === 'error') counts.errors++;
+      else if (f.severity === 'warn') counts.warnings++;
+      else counts.notes++;
+    }
+  }
+  return counts;
+}
+
+function branchContainingCommit(repo: IdeRepoRecord, commitId: string): { branch: IdeBranchRecord; chain: IdeCommitRecord[] } | null {
+  for (const branch of Object.values(repo.branches)) {
+    if (!branch.head) continue;
+    const chain: IdeCommitRecord[] = [];
+    let cur: string | null = branch.head;
+    let guard = 0;
+    while (cur && guard++ <= MAX_COMMITS + 2) {
+      const rec = repo.commits.find((c) => c.id === cur);
+      if (!rec) break;
+      chain.push(rec);
+      if (rec.id === commitId) return { branch, chain };
+      cur = rec.parent;
+    }
+  }
+  return null;
+}
+
+function snapshotAtCommitFiles(repo: IdeRepoRecord, commitId: string, limits: string[]): Array<{ path: string; text: string }> {
+  const found = branchContainingCommit(repo, commitId);
+  if (!found) fail(`Commit ${commitId} is not in a branch history.`);
+  const snap: Record<string, string> = {};
+  let skipped = 0;
+  for (const [path, s] of Object.entries(found.branch.snapshot ?? {})) {
+    if (s.text !== undefined && !s.truncated) snap[path] = s.text;
+    else skipped++;
+  }
+  if (skipped) limits.push(`${skipped} snapshot file${skipped === 1 ? '' : 's'} not archived (large or binary)`);
+  for (const rec of found.chain) {
+    if (rec.id === commitId) break;
+    for (const d of rec.diffs) {
+      if (d.status === 'added') delete snap[d.path];
+      else if (d.before !== undefined && !d.truncated) snap[d.path] = d.before;
+      else limits.push(`diff preview for ${d.path} at ${rec.id} was truncated`);
+    }
+  }
+  const files: Array<{ path: string; text: string }> = [];
+  let total = 0;
+  for (const path of Object.keys(snap).sort()) {
+    if (files.length >= REVIEW_MAX_FILES) {
+      if (!limits.includes(`only the first ${REVIEW_MAX_FILES} snapshot files were scanned`)) limits.push(`only the first ${REVIEW_MAX_FILES} snapshot files were scanned`);
+      break;
+    }
+    const text = snap[path]!;
+    if (total + text.length > REVIEW_MAX_TOTAL) {
+      if (!limits.includes(`snapshot scan stopped after ${REVIEW_MAX_TOTAL} characters`)) limits.push(`snapshot scan stopped after ${REVIEW_MAX_TOTAL} characters`);
+      break;
+    }
+    total += text.length;
+    files.push({ path, text });
+  }
+  return files;
+}
+
+async function buildReviewResult(
+  vfs: Vfs,
+  store: IdeStore,
+  repo: IdeRepoRecord,
+  scope: IdeReviewScope,
+  opts: { path?: string; commitId?: string; prNumber?: number; from?: string; to?: string } = {},
+): Promise<IdeReviewResult> {
+  const rv = await import('../engine/review');
+  ensureMain(repo);
+  const limits: string[] = [];
+  let label = 'Working tree';
+  let baselineLabel = '';
+  let emptyBaseline = false;
+  let scannedFiles = 0;
+  let beforeFiles: Array<{ path: string; text: string }> = [];
+  let afterFiles: Array<{ path: string; text: string }> = [];
+  let precomputedAfter: ReviewFinding[] | null = null;
+  let commitFilter: string | null = null;
+  let prFilter: number | null = null;
+  if (scope === 'working') {
+    label = 'Working tree';
+    const branch = repo.branches[repo.currentBranch]!;
+    if (!branch.head) {
+      emptyBaseline = true;
+      baselineLabel = 'No commits yet';
+    } else {
+      baselineLabel = `Last commit ${branch.head}`;
+      const snap = readSnapshotFilesForReview(branch.snapshot ?? {});
+      beforeFiles = snap.files;
+      limits.push(...snap.limits);
+    }
+    const working = await scanWorkingRepo(vfs, repo);
+    precomputedAfter = working.findings;
+    afterFiles = working.files;
+    limits.push(...working.limits);
+    scannedFiles = working.scanned;
+  } else if (scope === 'branch') {
+    const main = repo.branches.main;
+    const cur = repo.branches[repo.currentBranch];
+    if (!cur) fail(`No branch called '${repo.currentBranch}'.`);
+    if (!main) fail("This repository has no 'main' branch to compare with.");
+    if (repo.currentBranch === 'main') fail("You're on 'main'. Switch to a feature branch to compare it with main.");
+    label = `Branch ${cur.name} vs main`;
+    baselineLabel = 'main';
+    const base = readSnapshotFilesForReview(main.snapshot ?? {});
+    const head = readSnapshotFilesForReview(cur.snapshot ?? {});
+    beforeFiles = base.files;
+    afterFiles = head.files;
+    limits.push(...base.limits, ...head.limits);
+    scannedFiles = head.scanned;
+  } else if (scope === 'file') {
+    const rel = cleanRel(opts.path ?? '');
+    if (!rel) fail('Select a file in the tree first (or open it), then scan the file.');
+    assertHomeReserved(repo, rel);
+    label = `File ${rel}`;
+    const branch = repo.branches[repo.currentBranch]!;
+    const snap = branch.snapshot?.[rel];
+    if (snap && snap.text !== undefined && !snap.truncated) beforeFiles = [{ path: rel, text: snap.text }];
+    if (!branch.head) {
+      emptyBaseline = true;
+      baselineLabel = 'No commits yet';
+    } else baselineLabel = `Last commit ${branch.head}`;
+    const node = vfs.tree.lookup(fullRepoPath(repo, rel));
+    if (node && node.type === 'file' && node.size <= REVIEW_TEXT_LIMIT) {
+      try {
+        const read = await readTextPrefix(vfs, node, REVIEW_TEXT_LIMIT);
+        afterFiles = [{ path: rel, text: read.text }];
+        scannedFiles = 1;
+      } catch {
+        /* leave empty */
+      }
+    } else if (!node && !snap) {
+      fail(`No file called '${rel}'.`);
+    }
+  } else if (scope === 'commit') {
+    const wantedCommit = opts.commitId || repo.branches[repo.currentBranch]?.head || '';
+    if (!wantedCommit) fail('No commits yet. Create a commit first.');
+    const record = repo.commits.find((c) => c.id === wantedCommit);
+    if (!record) fail(`No commit called '${wantedCommit}'.`);
+    commitFilter = record.id;
+    label = `Commit ${record.id}`;
+    baselineLabel = `Parent of ${record.id}`;
+    const packed = readCommitDiffFilesForReview(record);
+    beforeFiles = packed.before;
+    afterFiles = packed.after;
+    limits.push(...packed.limits);
+    scannedFiles = packed.scanned;
+  } else if (scope === 'range') {
+    const toId = opts.to || repo.branches[repo.currentBranch]?.head || '';
+    if (!toId) fail('No commits yet. Create a commit first.');
+    const toRec = repo.commits.find((c) => c.id === toId);
+    if (!toRec) fail(`No commit called '${toId}'.`);
+    const fromId = opts.from || toRec.parent || '';
+    if (!fromId) {
+      emptyBaseline = true;
+      baselineLabel = 'empty';
+    } else {
+      if (!repo.commits.some((c) => c.id === fromId)) fail(`No commit called '${fromId}'.`);
+      beforeFiles = snapshotAtCommitFiles(repo, fromId, limits);
+      baselineLabel = `commit ${fromId}`;
+    }
+    afterFiles = snapshotAtCommitFiles(repo, toId, limits);
+    label = `Range ${fromId ? fromId.slice(0, 7) : 'empty'}..${toId.slice(0, 7)}`;
+    scannedFiles = afterFiles.length;
+  } else {
+    const wantedPr = opts.prNumber ?? repo.prs[repo.prs.length - 1]?.number;
+    if (wantedPr === undefined) fail('No pull requests in this repository yet.');
+    const pr = repo.prs.find((x) => x.number === wantedPr);
+    if (!pr) fail(`No pull request #${wantedPr}.`);
+    prFilter = pr.number;
+    const base = repo.branches[pr.base];
+    const head = repo.branches[pr.head];
+    if (!base) fail(`The base branch '${pr.base}' no longer exists.`);
+    if (!head) fail(`The head branch '${pr.head}' no longer exists.`);
+    label = `Pull request #${pr.number}`;
+    baselineLabel = `Base ${pr.base}`;
+    const b = readSnapshotFilesForReview(base.snapshot ?? {});
+    const h = readSnapshotFilesForReview(head.snapshot ?? {});
+    beforeFiles = b.files;
+    afterFiles = h.files;
+    limits.push(...b.limits, ...h.limits);
+    scannedFiles = h.scanned;
+  }
+  const beforeFindings = await scanFilesCachedWithReview(beforeFiles);
+  const afterFindings = precomputedAfter ?? (await scanFilesCachedWithReview(afterFiles));
+  const diff = rv.diffReviewFindings(beforeFindings, afterFindings, { emptyBaseline });
+  const insights = rv.analyzeReviewChange(beforeFiles, afterFiles);
+  const suppressions = repo.suppressions ?? [];
+  const supMap = new Map(suppressions.map((x) => [x.fingerprint, x]));
+  const findings: ReviewFinding[] = diff.findings.map((f) => (supMap.has(f.fingerprint) ? { ...f, suppressed: true } : f));
+  const counts = recountReview(findings);
+  const risk = rv.reviewRisk(findings);
+  const issueFixes: IdeReviewResult['issueFixes'] = [];
+  for (const issue of [...repo.issues].reverse()) {
+    const evidence = await computeIssueEvidence(vfs, repo, issue);
+    if (commitFilter) {
+      if (!evidence.commits.includes(commitFilter)) continue;
+    } else if (prFilter !== null) {
+      if (!evidence.prs.includes(prFilter)) continue;
+    } else if (evidence.status === 'open' && evidence.commits.length === 0 && evidence.prs.length === 0) {
+      continue;
+    }
+    issueFixes.push({ issue: issue.number, title: issue.title, state: issue.state, evidence });
+  }
+  return {
+    repoId: repo.id,
+    scope,
+    label,
+    baselineLabel,
+    approximate: limits.length > 0,
+    limits: [...new Set(limits)],
+    findings,
+    counts,
+    risk,
+    suppressions,
+    issueFixes,
+    scannedFiles,
+    insights,
+    history: [...(repo.reviewHistory ?? [])],
+  };
+}
+
+function mergeGateFor(review: IdeReviewResult): { ready: boolean; blockers: string[]; notes: string[] } {
+  const blockers: string[] = [];
+  const notes: string[] = [];
+  const newErrors = review.findings.filter((f) => !f.suppressed && (f.status === 'new' || f.status === 'worsened') && f.severity === 'error');
+  for (const f of newErrors.slice(0, 6)) blockers.push(`${f.status === 'worsened' ? 'Worsened' : 'New'} error ${f.rule} at ${f.path}:${f.line}`);
+  if (newErrors.length > 6) blockers.push(`...and ${newErrors.length - 6} more new errors`);
+  const regressed = review.issueFixes.filter((i) => i.evidence.status === 'regressed');
+  for (const r of regressed.slice(0, 4)) blockers.push(`Issue #${r.issue} regressed: ${r.title}`);
+  const newWarnings = review.findings.filter((f) => !f.suppressed && (f.status === 'new' || f.status === 'worsened') && f.severity === 'warn').length;
+  if (newWarnings) notes.push(`${newWarnings} new warning${newWarnings === 1 ? '' : 's'}`);
+  for (const n of review.insights.manifestNotes) notes.push(n);
+  if (review.insights.testsChanged.length === 0 && review.counts.new + review.counts.fixed > 0) notes.push('no test files changed');
+  return { ready: blockers.length === 0, blockers: blockers.slice(0, 10), notes: notes.slice(0, 8) };
+}
+
+async function prsWithReview(vfs: Vfs, store: IdeStore, repo: IdeRepoRecord): Promise<IdePullRequest[]> {
+  const rv = await import('../engine/review');
+  const out: IdePullRequest[] = [];
+  for (const pr of [...repo.prs].reverse()) {
+    const copy: IdePullRequest = { ...pr };
+    const linked = [...new Set([...rv.parseMentionLinks(`${pr.title}\n${pr.body}`)])].sort((a, b) => a - b);
+    if (linked.length) copy.linkedIssues = linked;
+    if (repo.branches[pr.base] && repo.branches[pr.head]) {
+      try {
+        copy.review = await buildReviewResult(vfs, store, repo, 'pr', { prNumber: pr.number });
+        copy.mergeGate = mergeGateFor(copy.review);
+      } catch {
+        /* keep the PR usable if its branches disappeared */
+      }
+    }
+    out.push(copy);
+  }
+  return out;
+}
+
+async function attachIssuesMeta(vfs: Vfs, store: IdeStore, res: IdeResult, repo: IdeRepoRecord): Promise<IdeResult> {
+  res.issues = await issuesWithEvidence(vfs, store, repo);
+  return res;
+}
+
+async function attachPrsMeta(vfs: Vfs, store: IdeStore, res: IdeResult, repo: IdeRepoRecord): Promise<IdeResult> {
+  res.prs = await prsWithReview(vfs, store, repo);
+  return res;
+}
+
+async function handleReview(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'review' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const review = await buildReviewResult(vfs, store, repo, req.scope, {
+    ...(req.path !== undefined ? { path: req.path } : {}),
+    ...(req.commitId !== undefined ? { commitId: req.commitId } : {}),
+    ...(req.prNumber !== undefined ? { prNumber: req.prNumber } : {}),
+    ...(req.from !== undefined ? { from: req.from } : {}),
+    ...(req.to !== undefined ? { to: req.to } : {}),
+  });
+  const hist = repo.reviewHistory ?? (repo.reviewHistory = []);
+  hist.push({
+    at: now(),
+    scope: req.scope,
+    label: review.label,
+    new: review.counts.new,
+    fixed: review.counts.fixed,
+    still: review.counts.still,
+    errors: review.counts.errors,
+    warnings: review.counts.warnings,
+    worsened: review.counts.worsened,
+    riskScore: review.risk.score,
+    grade: review.risk.grade,
+  });
+  if (hist.length > 30) hist.splice(0, hist.length - 30);
+  repo.updatedAt = now();
+  await saveStore(vfs, store, repo);
+  review.history = [...hist];
+  return { ok: true, review };
+}
+
+async function handleSuppress(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'suppressFinding' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const reason = (req.reason ?? '').trim().slice(0, 200) || 'Suppressed in the IDE';
+  if (!repo.suppressions.some((x) => x.fingerprint === req.fingerprint)) {
+    repo.suppressions.push({ fingerprint: req.fingerprint, rule: req.rule, path: req.path, reason, at: now() });
+  }
+  repo.updatedAt = now();
+  await saveStore(vfs, store, repo);
+  return resultFor(vfs, store, repo.id, `Suppressed ${req.rule} in ${req.path}.`);
+}
+
+async function handleUnsuppress(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'unsuppressFinding' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const before = repo.suppressions.length;
+  repo.suppressions = repo.suppressions.filter((x) => x.fingerprint !== req.fingerprint);
+  if (repo.suppressions.length === before) fail('That suppression was not found.');
+  repo.updatedAt = now();
+  await saveStore(vfs, store, repo);
+  return resultFor(vfs, store, repo.id, 'Finding unsuppressed.');
 }
 
 // ------------------------------------------------------------------ checks
@@ -1276,6 +1912,7 @@ async function handleDeleteRepo(vfs: Vfs, store: IdeStore, req: Extract<IdeReque
   if (node) await vfs.apply(vfs.deleteOps(node));
   delete store.repos[repo.id];
   undoStacks.delete(repo.id);
+  clearReviewCaches(repo.id);
   await saveStore(vfs, store, repo);
   await vfs.flush().catch(() => undefined);
   return resultFor(vfs, store, undefined, `Deleted repository '${repo.name}'.`);
@@ -1410,6 +2047,8 @@ async function handleDeletePath(vfs: Vfs, store: IdeStore, req: Extract<IdeReque
 async function handleMeta(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'meta' }>): Promise<IdeResult> {
   const repo = needRepo(store, req.repoId);
   const res: IdeResult = { ok: true };
+  if (req.section === 'issues') return await attachIssuesMeta(vfs, store, res, repo);
+  if (req.section === 'prs') return await attachPrsMeta(vfs, store, res, repo);
   return attachMeta(res, repo, req.section);
 }
 
@@ -1434,6 +2073,7 @@ async function handleCommitDetail(vfs: Vfs, store: IdeStore, req: Extract<IdeReq
   const detail: IdeCommitDetail = { commit: stripCommit(record), diffs: record.diffs };
   const result = await resultFor(vfs, store, repo.id);
   result.commitDetail = detail;
+  result.review = await buildReviewResult(vfs, store, repo, 'commit', { commitId: record.id });
   return result;
 }
 
@@ -1475,10 +2115,18 @@ async function handleIssueCreate(vfs: Vfs, store: IdeStore, req: Extract<IdeRequ
     updatedAt: t,
     comments: [],
   };
+  if (req.origin) {
+    issue.origin = {
+      fingerprint: String(req.origin.fingerprint).slice(0, 80),
+      rule: String(req.origin.rule).slice(0, 60),
+      path: String(req.origin.path).slice(0, 300),
+      line: Math.max(1, Number(req.origin.line) || 1),
+    };
+  }
   repo.issues.push(issue);
   repo.updatedAt = t;
   await saveStore(vfs, store, repo);
-  return attachMeta(await resultFor(vfs, store, repo.id, `Opened issue #${issue.number}: ${title}`), repo, 'issues');
+  return await attachIssuesMeta(vfs, store, await resultFor(vfs, store, repo.id, `Opened issue #${issue.number}: ${title}`), repo);
 }
 
 async function handleIssueComment(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'issueComment' }>): Promise<IdeResult> {
@@ -1489,7 +2137,7 @@ async function handleIssueComment(vfs: Vfs, store: IdeStore, req: Extract<IdeReq
   issue.updatedAt = now();
   repo.updatedAt = issue.updatedAt;
   await saveStore(vfs, store, repo);
-  return attachMeta(await resultFor(vfs, store, repo.id, `Commented on issue #${issue.number}.`), repo, 'issues');
+  return await attachIssuesMeta(vfs, store, await resultFor(vfs, store, repo.id, `Commented on issue #${issue.number}.`), repo);
 }
 
 async function handleIssueState(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'issueState' }>): Promise<IdeResult> {
@@ -1500,7 +2148,7 @@ async function handleIssueState(vfs: Vfs, store: IdeStore, req: Extract<IdeReque
   issue.updatedAt = now();
   repo.updatedAt = issue.updatedAt;
   await saveStore(vfs, store, repo);
-  return attachMeta(await resultFor(vfs, store, repo.id, `${req.state === 'closed' ? 'Closed' : 'Reopened'} issue #${issue.number}.`), repo, 'issues');
+  return await attachIssuesMeta(vfs, store, await resultFor(vfs, store, repo.id, `${req.state === 'closed' ? 'Closed' : 'Reopened'} issue #${issue.number}.`), repo);
 }
 
 async function handlePrCreate(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'prCreate' }>): Promise<IdeResult> {
@@ -1534,7 +2182,7 @@ async function handlePrCreate(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest
   repo.prs.push(pr);
   repo.updatedAt = t;
   await saveStore(vfs, store, repo);
-  return attachMeta(await resultFor(vfs, store, repo.id, `Opened pull request #${pr.number}: ${title}`), repo, 'prs');
+  return await attachPrsMeta(vfs, store, await resultFor(vfs, store, repo.id, `Opened pull request #${pr.number}: ${title}`), repo);
 }
 
 async function handlePrComment(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'prComment' }>): Promise<IdeResult> {
@@ -1545,7 +2193,7 @@ async function handlePrComment(vfs: Vfs, store: IdeStore, req: Extract<IdeReques
   pr.updatedAt = now();
   repo.updatedAt = pr.updatedAt;
   await saveStore(vfs, store, repo);
-  return attachMeta(await resultFor(vfs, store, repo.id, `Commented on pull request #${pr.number}.`), repo, 'prs');
+  return await attachPrsMeta(vfs, store, await resultFor(vfs, store, repo.id, `Commented on pull request #${pr.number}.`), repo);
 }
 
 async function handlePrAction(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'prAction' }>): Promise<IdeResult> {
@@ -1559,6 +2207,9 @@ async function handlePrAction(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest
     const head = repo.branches[pr.head];
     if (!base) fail(`The base branch '${pr.base}' no longer exists.`);
     if (!head) fail(`The head branch '${pr.head}' no longer exists.`);
+    const mergeReview = await buildReviewResult(vfs, store, repo, 'pr', { prNumber: pr.number });
+    const gate = mergeGateFor(mergeReview);
+    if (!gate.ready) fail(`Pull request #${pr.number} cannot be merged: ${gate.blockers.join('; ')}.`);
     const diff = diffSnapshots(base.snapshot ?? {}, head.snapshot ?? {});
     const message = `Merge pull request #${pr.number} from ${pr.head} into ${pr.base}`;
     addCommit(repo, base.name, message, base.head, diff, cloneJson(head.snapshot ?? {}));
@@ -1571,7 +2222,7 @@ async function handlePrAction(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest
     pr.changes = diff.changes;
     repo.updatedAt = t;
     await saveStore(vfs, store, repo);
-    return attachMeta(await resultFor(vfs, store, repo.id, `Merged pull request #${pr.number} into '${pr.base}'.`), repo, 'prs');
+    return await attachPrsMeta(vfs, store, await resultFor(vfs, store, repo.id, `Merged pull request #${pr.number} into '${pr.base}'.`), repo);
   }
   if (req.action === 'close') {
     if (pr.state !== 'open') fail(`Pull request #${pr.number} is not open.`);
@@ -1579,14 +2230,14 @@ async function handlePrAction(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest
     pr.updatedAt = t;
     repo.updatedAt = t;
     await saveStore(vfs, store, repo);
-    return attachMeta(await resultFor(vfs, store, repo.id, `Closed pull request #${pr.number}.`), repo, 'prs');
+    return await attachPrsMeta(vfs, store, await resultFor(vfs, store, repo.id, `Closed pull request #${pr.number}.`), repo);
   }
   if (pr.state !== 'closed') fail(`Pull request #${pr.number} is not closed.`);
   pr.state = 'open';
   pr.updatedAt = t;
   repo.updatedAt = t;
   await saveStore(vfs, store, repo);
-  return attachMeta(await resultFor(vfs, store, repo.id, `Reopened pull request #${pr.number}.`), repo, 'prs');
+  return await attachPrsMeta(vfs, store, await resultFor(vfs, store, repo.id, `Reopened pull request #${pr.number}.`), repo);
 }
 
 async function handleReleaseCreate(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'releaseCreate' }>): Promise<IdeResult> {
@@ -1699,6 +2350,12 @@ export async function ideAction(vfs: Vfs | null, req: IdeRequest): Promise<IdeRe
           return await handleReleaseCreate(vfs, store, req);
         case 'runChecks':
           return await handleRunChecks(vfs, store, req);
+        case 'review':
+          return await handleReview(vfs, store, req);
+        case 'suppressFinding':
+          return await handleSuppress(vfs, store, req);
+        case 'unsuppressFinding':
+          return await handleUnsuppress(vfs, store, req);
         default:
           return { ok: false, error: 'Unknown IDE request.' };
       }

@@ -1,5 +1,6 @@
 import type { BiosRequest, BiosResult, CheckResult, VerifyReport } from './verify-format';
 import type { FileReport } from '../engine/types';
+import type { ReviewChangeInsights, ReviewCounts, ReviewFinding } from '../engine/review';
 
 export interface ClientInfo {
   chrome: string;
@@ -205,6 +206,8 @@ export interface IdeIssue {
   createdAt: number;
   updatedAt: number;
   comments: IdeIssueComment[];
+  origin?: { fingerprint: string; rule: string; path: string; line: number };
+  evidence?: IdeIssueEvidence;
 }
 
 export interface IdePullRequest {
@@ -223,6 +226,9 @@ export interface IdePullRequest {
   added: number;
   removed: number;
   changes: IdeCommitChange[];
+  linkedIssues?: number[];
+  review?: IdeReviewResult;
+  mergeGate?: { ready: boolean; blockers: string[]; notes: string[] };
 }
 
 export interface IdeRelease {
@@ -260,6 +266,57 @@ export interface IdeRepoView {
   canRedo: boolean;
   undoLabel?: string;
   redoLabel?: string;
+}
+
+export type IdeReviewScope = 'working' | 'branch' | 'file' | 'commit' | 'pr' | 'range';
+
+export interface IdeSuppression {
+  fingerprint: string;
+  rule: string;
+  path: string;
+  reason: string;
+  at: number;
+}
+
+export interface IdeIssueEvidence {
+  status: 'open' | 'verified' | 'strong' | 'likely' | 'unverified' | 'regressed';
+  summary: string;
+  commits: string[];
+  prs: number[];
+  fixedFindings: string[];
+  testsChanged: boolean;
+  checksPassed: boolean;
+}
+
+export interface IdeReviewHistoryEntry {
+  at: number;
+  scope: IdeReviewScope;
+  label: string;
+  new: number;
+  fixed: number;
+  still: number;
+  errors: number;
+  warnings: number;
+  worsened: number;
+  riskScore: number;
+  grade: 'low' | 'medium' | 'high' | 'critical';
+}
+
+export interface IdeReviewResult {
+  repoId: string;
+  scope: IdeReviewScope;
+  label: string;
+  baselineLabel: string;
+  approximate: boolean;
+  limits: string[];
+  findings: ReviewFinding[];
+  counts: ReviewCounts;
+  risk: { score: number; grade: 'low' | 'medium' | 'high' | 'critical'; factors: string[] };
+  suppressions: IdeSuppression[];
+  issueFixes: Array<{ issue: number; title: string; state: 'open' | 'closed'; evidence: IdeIssueEvidence }>;
+  scannedFiles: number;
+  insights: ReviewChangeInsights;
+  history: IdeReviewHistoryEntry[];
 }
 
 export interface IdeBuildInfo {
@@ -303,14 +360,17 @@ export type IdeRequest =
   | { type: 'commitDetail'; repoId: string; commitId: string }
   | { type: 'branchCreate'; repoId: string; name: string }
   | { type: 'branchSwitch'; repoId: string; name: string }
-  | { type: 'issueCreate'; repoId: string; title: string; body: string; labels: string[] }
+  | { type: 'issueCreate'; repoId: string; title: string; body: string; labels: string[]; origin?: { fingerprint: string; rule: string; path: string; line: number } }
   | { type: 'issueComment'; repoId: string; number: number; body: string }
   | { type: 'issueState'; repoId: string; number: number; state: 'open' | 'closed' }
   | { type: 'prCreate'; repoId: string; title: string; body: string; head: string; base: string }
   | { type: 'prComment'; repoId: string; number: number; body: string }
   | { type: 'prAction'; repoId: string; number: number; action: 'merge' | 'close' | 'reopen' }
   | { type: 'releaseCreate'; repoId: string; tag: string; title: string; body: string; commitId?: string }
-  | { type: 'runChecks'; repoId: string };
+  | { type: 'runChecks'; repoId: string }
+  | { type: 'review'; repoId: string; scope: IdeReviewScope; path?: string; commitId?: string; prNumber?: number; from?: string; to?: string }
+  | { type: 'suppressFinding'; repoId: string; fingerprint: string; rule: string; path: string; reason: string }
+  | { type: 'unsuppressFinding'; repoId: string; fingerprint: string };
 
 export interface IdeResult {
   ok: boolean;
@@ -329,6 +389,7 @@ export interface IdeResult {
   tree?: IdeTreeView;
   repo?: IdeRepoView;
   commitDetail?: IdeCommitDetail;
+  review?: IdeReviewResult;
 }
 
 export interface TabMediaFile {

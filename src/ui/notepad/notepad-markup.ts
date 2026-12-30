@@ -47,6 +47,7 @@ export const NOTEPAD_HTML = `
       <button type="button" class="gh-nav-btn" data-gh-tab="commits" role="tab" aria-selected="false">Commits <span id="gh-commits-count" class="gh-pill">0</span></button>
       <button type="button" class="gh-nav-btn" data-gh-tab="actions" role="tab" aria-selected="false">Actions <span id="gh-actions-count" class="gh-pill">0</span></button>
       <button type="button" class="gh-nav-btn" data-gh-tab="releases" role="tab" aria-selected="false">Releases <span id="gh-releases-count" class="gh-pill">0</span></button>
+<button type="button" class="gh-nav-btn" data-gh-tab="review" role="tab" aria-selected="false">Review <span id="gh-review-count" class="gh-pill">-</span></button>
     </nav>
     <div class="gh-views">
       <section id="gh-view-code" class="gh-view active" role="tabpanel" aria-label="Code">
@@ -80,6 +81,7 @@ export const NOTEPAD_HTML = `
               <div id="nt-findbar" class="nt-findbar" hidden>
                 <input id="nt-find" type="text" spellcheck="false" autocomplete="off" aria-label="Find" placeholder="Find"><input id="nt-replace" type="text" spellcheck="false" autocomplete="off" aria-label="Replace with" placeholder="Replace with"><button id="nt-find-case" type="button" aria-pressed="false" title="Match case">Aa</button><button id="nt-find-prev" type="button" title="Previous match">Prev</button><button id="nt-find-next" type="button" title="Next match">Next</button><button id="nt-replace-one" type="button">Replace</button><button id="nt-replace-all" type="button">All</button><span class="spacer"></span><input id="nt-goto" class="nt-goto" type="text" spellcheck="false" autocomplete="off" aria-label="Go to line" placeholder="Line"><button id="nt-goto-btn" type="button">Go</button><span id="nt-find-count" class="nt-find-count"></span><button id="nt-find-close" type="button" aria-label="Close find bar" title="Close find bar">x</button>
               </div>
+              <div id="nt-diagnostics" class="nt-diagnostics" hidden><span id="nt-diag-text" class="nt-diag-text"></span><span class="spacer"></span><button id="nt-diag-prev" type="button" title="Previous finding (Shift+F8)">Prev</button><button id="nt-diag-next" type="button" title="Next finding (F8)">Next</button><button id="nt-diag-issue" type="button">Issue</button><button id="nt-diag-suppress" type="button">Suppress</button><button id="nt-diag-review" type="button">Review</button></div>
               <div id="nt-editor" class="nt-editor">
                 <div id="nt-gutter" class="nt-gutter" aria-hidden="true"></div>
                 <div id="nt-stage">
@@ -141,6 +143,35 @@ export const NOTEPAD_HTML = `
         <div class="gh-view-head"><strong>Releases</strong><span class="spacer"></span><button id="gh-new-release" class="tb-btn primary" type="button">New release</button></div>
         <div id="gh-release-list" class="gh-list"></div>
         <div id="gh-release-detail" class="gh-detail" hidden></div>
+      </section>
+      <section id="gh-view-review" class="gh-view" role="tabpanel" aria-label="Review" hidden>
+        <div class="gh-view-head">
+          <strong>Review</strong>
+          <select id="gh-review-scope" class="gh-select" aria-label="Review scope">
+            <option value="working">Working tree vs last commit</option>
+            <option value="branch">Branch vs main</option>
+            <option value="file">Selected file</option>
+            <option value="commit">Latest commit</option>
+            <option value="pr">Latest pull request</option>
+            <option value="range">Commit range</option>
+          </select>
+          <button id="gh-review-scan" class="tb-btn primary" type="button">Scan</button>
+          <span class="spacer"></span>
+          <label class="gh-review-toggle"><input id="gh-review-show-suppressed" type="checkbox"> Suppressed</label>
+        </div>
+        <div class="gh-review-filters">
+          <select id="gh-review-sev" class="gh-select" aria-label="Filter by severity"><option value="all">All severities</option><option value="error">Errors</option><option value="warn">Warnings</option><option value="note">Notes</option></select>
+          <select id="gh-review-status" class="gh-select" aria-label="Filter by status"><option value="all">All statuses</option><option value="new">New</option><option value="fixed">Fixed</option><option value="still">Still present</option><option value="improved">Improved</option><option value="worsened">Worsened</option><option value="current">Current</option></select>
+          <input id="gh-review-filter" class="gh-filter" type="search" placeholder="Filter rule, path or text..." aria-label="Filter findings" spellcheck="false" autocomplete="off">
+          <select id="gh-review-from" class="gh-select" aria-label="Range from commit" hidden></select>
+          <select id="gh-review-to" class="gh-select" aria-label="Range to commit" hidden></select>
+          <span class="spacer"></span>
+          <span id="gh-review-page" class="gh-muted"></span>
+        </div>
+        <div id="gh-review-summary" class="gh-review-summary"></div>
+        <div id="gh-review-bulk" class="gh-review-bulk" hidden></div>
+        <div id="gh-review-fixes" class="gh-review-fixes"></div>
+        <div id="gh-review-list" class="gh-list"></div>
       </section>
     </div>
   </main>

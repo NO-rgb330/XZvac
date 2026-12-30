@@ -11,15 +11,21 @@ import {
 } from '../../src/shell/builds';
 
 describe('saved builds', () => {
-  it('includes the saved v1.0.2 build and the v1.0.6 build', () => {
+  it('includes the saved v1.0.2, v1.0.6, v1.0.8 and v1.0.15 builds', () => {
     const versions = SAVED_BUILDS.map((b) => b.version);
     expect(versions).toContain('1.0.2');
     expect(versions).toContain('1.0.6');
+    expect(versions).toContain('1.0.8');
+    expect(versions).toContain('1.0.15');
     expect(versions).toContain(bundledVersion());
     expect(findBuild('v1.0.2')?.commit).toBe('75518bd');
     expect(findBuild('1.0.6')?.label).toBe('v1.0.6');
+    expect(findBuild('1.0.8')?.label).toBe('v1.0.8');
+    expect(findBuild('1.0.15')?.label).toBe('v1.0.15');
     expect(savedBuildList()).toContain('v1.0.2');
     expect(savedBuildList()).toContain('v1.0.6');
+    expect(savedBuildList()).toContain('v1.0.8');
+    expect(savedBuildList()).toContain('v1.0.15');
   });
 
   it('normalises versions and rejects malformed input', () => {
@@ -34,10 +40,10 @@ describe('saved builds', () => {
   });
 
   it('resolves the active build from settings and falls back to the bundled version', () => {
-    expect(resolveActiveVersion('1.0.2', '1.0.6')).toBe('1.0.2');
-    expect(resolveActiveVersion('v1.0.6', '1.0.6')).toBe('1.0.6');
-    expect(resolveActiveVersion('9.9.9', '1.0.6')).toBe('1.0.6');
-    expect(resolveActiveVersion(undefined, '1.0.6')).toBe('1.0.6');
+    expect(resolveActiveVersion('1.0.2', '1.0.15')).toBe('1.0.2');
+    expect(resolveActiveVersion('v1.0.15', '1.0.15')).toBe('1.0.15');
+    expect(resolveActiveVersion('9.9.9', '1.0.15')).toBe('1.0.15');
+    expect(resolveActiveVersion(undefined, '1.0.15')).toBe('1.0.15');
     const vfs = {
       settings: { [BUILD_SETTING]: '1.0.2' } as Record<string, unknown>,
       getSetting<T>(key: string, fallback: T): T {

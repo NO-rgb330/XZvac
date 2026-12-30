@@ -29,6 +29,7 @@ import { isTestPath } from '../engine/symbols';
 import { analyzeWorkspace } from '../engine/analysis';
 import type { WorkspaceAnalysis, WorkspaceAnalysisInput } from '../engine/model';
 import { intentMix, renderReviewFocus } from '../engine/signals';
+import { diffReviewFindings, reviewRisk, scanReviewFiles } from '../engine/review';
 
 const HOME = '/home/user';
 const TEXT_LIMIT = 2 * 1024 * 1024;
@@ -815,6 +816,24 @@ export async function tabSummaryDetailed(
       for (const i of allIssues.slice(0, 20)) lines.push(`  ${i.path || '(workspace)'}${i.line ? `:${i.line}` : ''}  ${i.rule}  ${i.message}`);
       if (allIssues.length > 20) lines.push(`  ...and ${allIssues.length - 20} more.`);
     } else lines.push('  none found by the simple rule check');
+    {
+      const reviewBefore = Object.entries(data.texts)
+        .filter(([, t]) => t.oldText)
+        .map(([path, t]) => ({ path, text: t.oldText }));
+      const reviewAfter = Object.entries(data.texts)
+        .filter(([, t]) => t.newText)
+        .map(([path, t]) => ({ path, text: t.newText }));
+      const reviewDiff = diffReviewFindings(scanReviewFiles(reviewBefore), scanReviewFiles(reviewAfter), { emptyBaseline: !data.hasCheckpoint });
+      const reviewRiskInfo = reviewRisk(reviewDiff.findings);
+      lines.push('', `Review scan (deterministic rules; risk ${reviewRiskInfo.score}/100 ${reviewRiskInfo.grade})`);
+      lines.push(`  ${reviewDiff.counts.new} new, ${reviewDiff.counts.fixed} fixed, ${reviewDiff.counts.still} still present, ${reviewDiff.counts.improved} improved, ${reviewDiff.counts.worsened} worsened`);
+      const importantReview = reviewDiff.findings.filter((f) => f.status === 'fixed' || f.status === 'worsened' || f.status === 'new' || f.severity === 'error').slice(0, 12);
+      for (const f of importantReview) {
+        lines.push(`  [${(f.status ?? 'still').toUpperCase()}] ${f.path}:${f.line} ${f.rule} (${f.severity}) - ${f.message}`);
+      }
+      if (!importantReview.length) lines.push('  no new high-signal review findings');
+      if (reviewDiff.findings.length > importantReview.length) lines.push(`  ...and ${reviewDiff.findings.length - importantReview.length} more review findings.`);
+    }
     const facts = reports.map((r) => r.facts).filter((f): f is FileFacts => !!f);
     const cls = classifyFiles(facts);
     const plan = analysis?.commit;

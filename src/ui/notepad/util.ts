@@ -138,22 +138,49 @@ export function matchesQuery(text: string, query: string, caseSensitive: boolean
 }
 
 /** Gutter shared by both editor modes. */
+export interface GutterMarker {
+  severity: 'error' | 'warn' | 'note';
+  count: number;
+  title: string;
+}
+
 export class Gutter {
   private readonly inner: HTMLDivElement;
   private lastKey = '';
+  private markers = new Map<number, GutterMarker>();
+  private onLineClick: ((line1: number) => void) | null = null;
 
   constructor(private readonly el: HTMLElement) {
     this.el.replaceChildren();
     this.inner = document.createElement('div');
     this.inner.className = 'nt-gutter-inner';
     this.el.append(this.inner);
+    this.inner.addEventListener('click', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('.nt-ln');
+      const line = Number(target?.dataset.line ?? 0);
+      if (line > 0) this.onLineClick?.(line);
+    });
+  }
+
+  setMarkers(markers: Map<number, GutterMarker>): void {
+    this.markers = markers;
+    this.lastKey = '';
+  }
+
+  setOnLineClick(cb: ((line1: number) => void) | null): void {
+    this.onLineClick = cb;
   }
 
   render(startLine: number, count: number, firstY: number, totalLines: number, currentLine: number): void {
     const digits = Math.max(3, String(totalLines).length);
     const width = `calc(${digits}ch + 16px)`;
     if (this.el.style.width !== width) this.el.style.width = width;
-    const key = `${startLine}:${count}:${firstY}:${currentLine}:${totalLines}`;
+    let markerSig = '';
+    for (let i = 0; i < count; i++) {
+      const m = this.markers.get(startLine + i + 1);
+      if (m) markerSig += `${i}:${m.severity}:${m.count};`;
+    }
+    const key = `${startLine}:${count}:${firstY}:${currentLine}:${totalLines}:${markerSig}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
     this.inner.style.top = `${firstY}px`;
@@ -161,7 +188,10 @@ export class Gutter {
     for (let i = 0; i < count; i++) {
       const line = startLine + i;
       const d = document.createElement('div');
-      d.className = line === currentLine ? 'nt-ln nt-ln-active' : 'nt-ln';
+      const marker = this.markers.get(line + 1);
+      d.className = `nt-ln${line === currentLine ? ' nt-ln-active' : ''}${marker ? ` nt-ln-${marker.severity}` : ''}`;
+      if (marker) d.title = marker.title;
+      d.dataset.line = String(line + 1);
       d.textContent = String(line + 1);
       frag.append(d);
     }

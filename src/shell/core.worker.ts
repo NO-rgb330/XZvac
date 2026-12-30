@@ -19,7 +19,7 @@ import { SYS_IDS, ROOT_ID } from '../vfs/types';
 import { textCache } from '../vfs/textcache';
 import { BUILD_SETTING, resolveActiveVersion } from './builds';
 
-const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.6';
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.15';
 const HISTORY_MAX = 1000;
 
 let main: MainApi | null = null;

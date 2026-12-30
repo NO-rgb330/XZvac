@@ -47,15 +47,31 @@ export async function altScreen(page: Page): Promise<boolean> {
   return page.evaluate(() => window.__xzvac!.alt());
 }
 
+/** Make sure keyboard input goes to the terminal, even after a dialog or file picker. */
+export async function focusTerminal(page: Page): Promise<void> {
+  const ta = page.locator('.xterm-helper-textarea');
+  if ((await ta.count()) > 0) await ta.first().focus();
+}
+
+/** Wait until the renderer has painted text queued by the line editor. */
+async function flushFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
+}
+
 /** Type a command, press Enter and wait until the prompt is idle again. */
 export async function run(page: Page, cmd: string, timeout = 90_000): Promise<void> {
   await waitIdle(page);
+  await focusTerminal(page);
   await page.keyboard.type(cmd, { delay: 1 });
   await page.keyboard.press('Enter');
   // Give the terminal a moment to submit the line before checking idle state;
   // under load the worker wake-up can take longer than one frame.
   await page.waitForTimeout(120);
   await waitIdle(page, timeout);
+  // Let queued output and the redrawn prompt reach the xterm buffer before reading it.
+  await flushFrames(page);
 }
 
 /**
@@ -81,6 +97,7 @@ export async function runOut(page: Page, cmd: string, timeout = 90_000): Promise
 /** Start a command that stays busy (screen, prompt or picker) without waiting for idle. */
 export async function startCommand(page: Page, cmd: string): Promise<void> {
   await waitIdle(page);
+  await focusTerminal(page);
   await page.keyboard.type(cmd, { delay: 1 });
   await page.keyboard.press('Enter');
   await page.waitForTimeout(120);
@@ -138,12 +155,16 @@ export async function importFiles(page: Page, files: FilePayload[]): Promise<str
   await enableUploads(page);
   const before = await bufferText(page);
   const chooser = page.waitForEvent('filechooser', { timeout: 10_000 });
+  await waitIdle(page);
+  await focusTerminal(page);
   await page.keyboard.type('import', { delay: 1 });
   await page.keyboard.press('Enter');
   const fc = await chooser;
   await fc.setFiles(files);
   await page.waitForTimeout(150);
   await waitIdle(page);
+  await focusTerminal(page);
+  await flushFrames(page);
   const after = await bufferText(page);
   return appended(before, after);
 }

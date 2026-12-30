@@ -27,10 +27,22 @@ export const SAVED_BUILDS: SavedBuild[] = [
     date: '2026-12-30',
     notes: 'GitHub-style multi-repository IDE and Notepad, saved builds and change version command.',
   },
+  {
+    version: '1.0.8',
+    label: 'v1.0.8',
+    date: '2026-12-30',
+    notes: 'Deterministic Review and Insights inside the IDE: rule scanner, issue fix evidence, lazy metadata, virtual tree, undo/redo and performance work.',
+  },
+  {
+    version: '1.0.15',
+    label: 'v1.0.15',
+    date: '2026-12-30',
+    notes: 'Inline diagnostics, pre-commit review gate, review filters/bulk actions/history/range, semantic-lite rules, PR merge gate and Summariser review integration.',
+  },
 ];
 
 export function bundledVersion(): string {
-  return typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.6';
+  return typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.15';
 }
 
 /** Accept v1.2.3 or 1.2.3 and return the canonical three-part version, or null. */
