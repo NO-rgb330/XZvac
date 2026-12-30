@@ -85,6 +85,8 @@ Type `help <command>` in XZvac for details.
 | `rotate` |  | Media | Rotates an image by 90, 180 or 270 degrees | `rotate <image> <degrees>` | lazy chunk |
 | `thumbnail` |  | Media | Creates a thumbnail JPEG using the image worker pool | `thumbnail <image> [--size 256]` | lazy chunk |
 | `bench` |  | System | Measures real disk, image, cat, tree, memory, boot and diff-engine speed | `bench write --files 50 --size 5MB` | lazy chunk |
+| `builds` |  | System | Lists saved builds and the active version | `builds` | lazy chunk |
+| `change` |  | System | Changes a setting, like the active build version | `change version vx.x.x` | lazy chunk |
 | `env` |  | System | Shows HOME, USER, PWD and version | `env` | lazy chunk |
 | `log` |  | System | Shows the on-device system log | `log [--tail 50] [--level warn] [--commits]` | lazy chunk |
 | `mount` |  | System | Shows the storage backends in use | `mount` | lazy chunk |

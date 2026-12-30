@@ -20,7 +20,7 @@ test('the merged service worker takes control, keeps isolation and serves the ap
   await page.waitForFunction(() => window.__xzvac?.ready?.() === true, undefined, { timeout: 45_000 });
   await waitIdle(page);
   const text = await bufferText(page);
-  expect(text).toContain('XZvac [Version 1.0.2]');
+  expect(text).toContain('XZvac [Version 1.0.6]');
   expect(text).toMatch(/C:\\home\\user>/);
   expect(await page.evaluate(() => self.crossOriginIsolated)).toBe(true);
   await context.setOffline(false);

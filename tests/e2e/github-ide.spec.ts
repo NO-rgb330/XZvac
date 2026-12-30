@@ -1,0 +1,227 @@
+import { expect, test } from '@playwright/test';
+import { boot, bufferText, run, runOut, textFile } from './helpers';
+
+test('GitHub-style IDE: repositories, folders, commits, branches, PRs, issues, actions, releases and settings', async ({ page }) => {
+  test.setTimeout(240_000);
+  page.on('dialog', (d) => void d.accept());
+  await boot(page);
+  await run(page, 'launch newtab notepad');
+  await expect(page.locator('#tab-notepad')).toBeVisible();
+  await expect(page.locator('#gh-repo-list .gh-repo-item')).toHaveCount(1);
+  await expect(page.locator('#gh-repo-count')).toHaveText('1 / 1000');
+  await expect(page.locator('#gh-repo-name')).toHaveText('home');
+  await expect(page.locator('#gh-view-code')).toBeVisible();
+
+  // Create a repository with a README.
+  await page.click('#gh-new-repo');
+  await expect(page.locator('#gh-modal')).toBeVisible();
+  await page.fill('#gh-dlg-name', 'my-app');
+  await page.fill('#gh-dlg-description', 'First repo');
+  await page.selectOption('#gh-dlg-visibility', 'public');
+  await page.check('#gh-dlg-readme');
+  await page.click('#gh-modal-ok');
+  await expect(page.locator('#gh-modal')).toBeHidden();
+  await expect(page.locator('#gh-repo-name')).toHaveText('my-app');
+  await expect(page.locator('#gh-repo-count')).toHaveText('2 / 1000');
+  await expect(page.locator('#gh-repo-list')).toContainText('my-app');
+  await expect(page.locator('#gh-visibility')).toHaveText('Public');
+  await expect(page.locator('#nt-files')).toContainText('README.md');
+  // The README rendered on the repository home.
+  await expect(page.locator('#gh-readme h1')).toHaveText('my-app');
+  await expect(page.locator('#gh-home-desc')).toHaveText('First repo');
+
+  // Opening a file shows the editor.
+  await page.locator('#nt-files .tool-item', { hasText: 'README.md' }).click();
+  await expect(page.locator('#nt-name')).toHaveValue('README.md');
+  await expect(page.locator('#nt-state')).toHaveText('Saved');
+  await page.click('#gh-editor-close');
+  await expect(page.locator('#gh-repo-home')).toBeVisible();
+
+  // Make a folder and create a Python file inside it.
+  await page.click('#gh-new-folder');
+  await page.fill('#gh-dlg-name', 'src');
+  await page.click('#gh-modal-ok');
+  await expect(page.locator('#gh-modal')).toBeHidden();
+  await expect(page.locator('#nt-files .gh-dir')).toContainText(['src']);
+  await page.click('#nt-new');
+  await page.locator('#nt-name').fill('main.py');
+  await page.locator('#nt-text').click();
+  await page.keyboard.type('def run():\n    print("hello")\n', { delay: 1 });
+  await page.click('#nt-save');
+  await expect(page.locator('#nt-msg')).toContainText('Saved main.py');
+  await expect(page.locator('#nt-state')).toHaveText('Saved');
+  await expect(page.locator('#gh-crumb')).toContainText('my-app / src/main.py');
+  await expect(page.locator('#nt-files .tool-item', { hasText: 'main.py' }).locator('.nt-file-lang')).toHaveText('Python');
+
+  // Upload a file into the selected folder.
+  await page.locator('#gh-upload-input').setInputFiles([textFile('helper.txt', 'x = 1\n')]);
+  await expect(page.locator('#nt-msg')).toContainText('Imported 1 file');
+  await expect(page.locator('#nt-files .tool-item', { hasText: 'helper.txt' })).toBeVisible();
+
+  // Commit the working tree.
+  await page.selectOption('#gh-branch', 'main');
+  await page.fill('#gh-commit-msg', 'Add main.py');
+  await page.click('#gh-commit-btn');
+  await expect(page.locator('#nt-msg')).toContainText('Committed');
+  await expect(page.locator('.gh-nav-btn[data-gh-tab="commits"] .gh-pill')).toHaveText('2');
+
+  // Commits tab lists commits and opens a commit detail with files and stats.
+  await page.click('.gh-nav-btn[data-gh-tab="commits"]');
+  await expect(page.locator('#gh-commit-list')).toContainText('Initial commit');
+  await expect(page.locator('#gh-commit-list')).toContainText('Add main.py');
+  await page.locator('#gh-commit-list .gh-item', { hasText: 'Add main.py' }).click();
+  await expect(page.locator('#gh-commit-detail')).toContainText('src/main.py');
+  await expect(page.locator('#gh-commit-detail')).toContainText('+ def run():');
+  await expect(page.locator('#gh-commit-detail')).toContainText('src/helper.txt');
+
+  // Create a branch, change the file, commit and open a pull request.
+  await page.click('.gh-nav-btn[data-gh-tab="code"]');
+  await page.click('#gh-new-branch');
+  await page.fill('#gh-dlg-name', 'feature/greet');
+  await page.click('#gh-modal-ok');
+  await expect(page.locator('#gh-branch')).toHaveValue('feature/greet');
+  await page.locator('#nt-files .tool-item', { hasText: 'main.py' }).click();
+  await page.locator('#nt-text').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('print("branch")\n', { delay: 1 });
+  await page.fill('#gh-commit-msg', 'Branch change');
+  await page.click('#gh-commit-btn');
+  await expect(page.locator('#nt-msg')).toContainText('Committed');
+  await expect(page.locator('#nt-msg')).toContainText('feature/greet');
+
+  await page.click('.gh-nav-btn[data-gh-tab="prs"]');
+  await page.click('#gh-new-pr');
+  await page.fill('#gh-dlg-title', 'Ship feature');
+  await page.fill('#gh-dlg-body', 'Adds branch output');
+  // The modal defaults to the current branch as head and main as base.
+  await expect(page.locator('#gh-dlg-head')).toHaveValue('feature/greet');
+  await expect(page.locator('#gh-dlg-base')).toHaveValue('main');
+  await page.click('#gh-modal-ok');
+  await expect(page.locator('#gh-pr-detail')).toContainText('#1 Ship feature');
+  await expect(page.locator('#gh-pr-detail')).toContainText('feature/greet into main');
+  await expect(page.locator('#gh-pr-detail')).toContainText('src/main.py');
+  await expect(page.locator('#gh-pr-detail')).toContainText('+1');
+  await page.click('#gh-pr-merge');
+  await expect(page.locator('#gh-pr-detail')).toContainText('Merged');
+  await page.selectOption('#gh-pr-filter', 'merged');
+  await expect(page.locator('#gh-pr-list')).toContainText('Merged');
+  await page.click('.gh-nav-btn[data-gh-tab="commits"]');
+  await expect(page.locator('#gh-commit-list')).toContainText('Merge pull request #1 from feature/greet into main');
+
+  // Issues: create, comment, close and filter.
+  await page.click('.gh-nav-btn[data-gh-tab="issues"]');
+  await page.click('#gh-new-issue');
+  await page.fill('#gh-dlg-title', 'Bug in run()');
+  await page.fill('#gh-dlg-body', 'It prints hello');
+  await page.fill('#gh-dlg-labels', 'bug');
+  await page.click('#gh-modal-ok');
+  await expect(page.locator('#gh-issue-detail')).toContainText('#1 Bug in run()');
+  await expect(page.locator('#gh-issue-detail')).toContainText('labels: bug');
+  await page.fill('#gh-issue-comment', 'Fixed soon');
+  await page.click('#gh-issue-comment-btn');
+  await expect(page.locator('#gh-issue-detail')).toContainText('Fixed soon');
+  await page.click('#gh-issue-toggle');
+  await expect(page.locator('#gh-issue-detail')).toContainText('Closed');
+  await page.selectOption('#gh-issue-filter', 'closed');
+  await expect(page.locator('#gh-issue-list')).toContainText('#1 Bug in run()');
+  await expect(page.locator('#gh-issues-count')).toHaveText('0');
+
+  // Actions: run the local Checks workflow.
+  await page.click('.gh-nav-btn[data-gh-tab="actions"]');
+  await page.click('#gh-run-checks');
+  await expect(page.locator('#gh-run-list')).toContainText('Checks #1');
+  await expect(page.locator('#gh-run-detail')).toContainText('README present');
+  await expect(page.locator('#gh-run-detail')).toContainText('No obvious secrets');
+  await expect(page.locator('#gh-run-detail')).toContainText('PASS');
+
+  // Releases.
+  await page.click('.gh-nav-btn[data-gh-tab="releases"]');
+  await page.click('#gh-new-release');
+  await page.fill('#gh-dlg-tag', 'v0.1.0');
+  await page.fill('#gh-dlg-title', 'First release');
+  await page.fill('#gh-dlg-body', 'Initial version');
+  await page.click('#gh-modal-ok');
+  await expect(page.locator('#gh-release-list')).toContainText('v0.1.0');
+  await expect(page.locator('#gh-release-detail')).toContainText('First release');
+  await expect(page.locator('#gh-release-detail')).toContainText('Initial version');
+
+  // Settings: rename, description, duplicate and delete.
+  await page.click('.gh-nav-btn[data-gh-tab="settings"]');
+  await expect(page.locator('#gh-set-name')).toHaveValue('my-app');
+  await page.fill('#gh-set-name', 'renamed-app');
+  await page.fill('#gh-set-desc', 'Updated description');
+  await page.click('#gh-set-save');
+  await expect(page.locator('#gh-settings-msg')).toHaveText('Repository settings updated.');
+  await expect(page.locator('#gh-repo-name')).toHaveText('renamed-app');
+  await expect(page.locator('#gh-repo-desc')).toHaveText('Updated description');
+  await expect(page.locator('#gh-repo-list')).toContainText('renamed-app');
+
+  await page.click('#gh-set-duplicate');
+  await page.fill('#gh-dlg-name', 'renamed-copy');
+  await page.click('#gh-modal-ok');
+  await expect(page.locator('#gh-modal')).toBeHidden();
+  await expect(page.locator('#gh-repo-name')).toHaveText('renamed-copy');
+  await expect(page.locator('#gh-repo-count')).toHaveText('3 / 1000');
+  await page.click('.gh-nav-btn[data-gh-tab="settings"]');
+  await page.click('#gh-set-delete');
+  await expect(page.locator('#gh-repo-name')).toHaveText('home');
+  await expect(page.locator('#gh-repo-count')).toHaveText('2 / 1000');
+
+  // The renamed repository's files still live in the normal VFS.
+  await page.click('#tab-btn-cmd');
+  await page.locator('#term').click({ position: { x: 200, y: 200 } });
+  const out = await runOut(page, 'type repos/renamed-app/src/main.py');
+  expect(out).toContain('def run():');
+  expect(out).toContain('print("branch")');
+
+  // Folders created in /home/user/repos through the command line are adopted as repositories.
+  await run(page, 'md repos/adopted');
+  await page.click('.tab[data-tab="notepad"] .tab-main');
+  await page.waitForSelector('#tab-notepad:not([hidden])');
+  await page.click('#gh-refresh');
+  await expect(page.locator('#gh-repo-list')).toContainText('adopted');
+  await expect(page.locator('#gh-repo-count')).toHaveText('3 / 1000');
+});
+
+test('saved builds and change version switch between v1.0.2 and v1.0.6', async ({ page }) => {
+  test.setTimeout(150_000);
+  await boot(page);
+  const version = await runOut(page, 'version');
+  expect(version).toContain('XZvac [Version 1.0.6]');
+  expect(version).toContain('saved build v1.0.6');
+  const builds = await runOut(page, 'builds');
+  expect(builds).toContain('Saved builds (2):');
+  expect(builds).toContain('v1.0.2');
+  expect(builds).toContain('v1.0.6');
+  expect(builds).toContain('Active build: v1.0.6');
+
+  const bad = await runOut(page, 'change version v9.9.9');
+  expect(bad).toContain('v9.9.9 is not a saved build');
+  expect(bad).toContain('v1.0.2, v1.0.6');
+  const wrong = await runOut(page, 'change something');
+  expect(wrong).toContain("Unknown change setting 'something'");
+
+  const changed = await runOut(page, 'change version v1.0.2');
+  expect(changed).toContain('Version changed to v1.0.2 (saved build).');
+  expect(await runOut(page, 'version')).toContain('XZvac [Version 1.0.2]');
+  expect(await runOut(page, 'env')).toContain('XZVAC_VERSION=1.0.2');
+  expect(await runOut(page, 'sysinfo')).toContain('1.0.2');
+  expect(await runOut(page, 'bios --quick')).toContain('XZvac BIOS v1.0.2');
+  const already = await runOut(page, 'change version 1.0.2');
+  expect(already).toContain('Version is already v1.0.2');
+  expect(await runOut(page, 'builds')).toContain('Active build: v1.0.2');
+  expect(await runOut(page, 'builds')).toContain('Bundled code: v1.0.6 (showing saved build identity only)');
+
+  // The choice survives a reload: boot banner and version report the saved build.
+  await page.reload();
+  await page.waitForFunction(() => window.__xzvac?.ready?.() === true, undefined, { timeout: 45_000 });
+  await expect.poll(async () => bufferText(page), { timeout: 10_000 }).toContain('XZvac [Version 1.0.2]');
+  expect(await runOut(page, 'version')).toContain('XZvac [Version 1.0.2]');
+
+  const back = await runOut(page, 'change version v1.0.6');
+  expect(back).toContain('Version changed to v1.0.6 (saved build).');
+  expect(await runOut(page, 'version')).toContain('XZvac [Version 1.0.6]');
+  const usage = await runOut(page, 'change');
+  expect(usage).toContain('Active build: v1.0.6');
+  expect(usage).toContain('Use: change version vx.x.x');
+});

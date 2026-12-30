@@ -39,7 +39,6 @@ import {
   uploadsEnabled,
 } from './ui/upload-gate';
 
-const version = __VERSION__;
 /** Set when a fatal startup message replaces the splash, so the intro timer never hides it. */
 let fatalSplash = false;
 /** Lets the outermost catch open the recovery box even when main() throws early. */
@@ -1022,7 +1021,7 @@ async function main(): Promise<void> {
   await core.api.resize(term.cols, term.rows);
 
   // The banner and prompt are printed under the splash.
-  writer.write(`XZvac [Version ${version}]\n`);
+  writer.write(`XZvac [Version ${report.version}]\n`);
   if (report.recovered > 0) {
     writer.write(`Recovered ${report.recovered} file${report.recovered === 1 ? '' : 's'} from an interrupted session.\n`);
   }

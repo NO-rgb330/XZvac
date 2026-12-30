@@ -114,6 +114,7 @@ export async function tabWriteText(
   text: string,
   eol: '\n' | '\r\n',
   bom: boolean,
+  dirPath?: string,
 ): Promise<TabWriteText> {
   if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
   const safeEol: '\n' | '\r\n' = eol === '\r\n' ? '\r\n' : '\n';
@@ -143,10 +144,20 @@ export async function tabWriteText(
     }
     const home = homeDir(vfs);
     if (!home) return { ok: false, error: 'The home folder is missing.' };
-    if (vfs.tree.lookup(`${HOME_DIR}/${clean}`)) {
+    let targetDir = home;
+    if (dirPath) {
+      if (typeof dirPath !== 'string' || !dirPath.startsWith(HOME_DIR) || dirPath.includes('..') || dirPath.includes('\\') || dirPath.includes('\0')) {
+        return { ok: false, error: 'That folder is outside your home folder.' };
+      }
+      const dirNode = dirPath === HOME_DIR ? home : vfs.tree.lookup(dirPath);
+      if (!dirNode) return { ok: false, error: `No folder called '${dirPath.replace(/^\/home\/user\/?/, '')}'.` };
+      if (dirNode.type !== 'dir') return { ok: false, error: `'${dirNode.name}' is a file, not a folder.` };
+      targetDir = dirNode;
+    }
+    if (vfs.tree.childByName(targetDir.id, clean)) {
       return { ok: false, error: `A file called '${clean}' already exists. Open it from the list instead.` };
     }
-    const created = await vfs.writeNewFile({ dirId: home.id, name: clean, source: blob, mime: 'text/plain' });
+    const created = await vfs.writeNewFile({ dirId: targetDir.id, name: clean, source: blob, mime: 'text/plain' });
     await vfs.flush().catch(() => undefined);
     return { ok: true, path: vfs.tree.pathOf(created.id), name: created.name, size: created.size };
   } catch (e) {

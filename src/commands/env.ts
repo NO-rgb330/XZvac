@@ -1,9 +1,10 @@
 import type { Ctx } from '../shell/context';
 import { toDisplay } from '../shell/paths';
+import { activeVersion } from '../shell/builds';
 
 export default {
   async run(ctx: Ctx): Promise<number> {
-    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
+    const v = activeVersion(ctx.vfs);
     const rows: Array<[string, string]> = [
       ['HOME', toDisplay('/home/user')],
       ['USER', 'user'],

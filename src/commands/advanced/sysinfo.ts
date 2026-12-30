@@ -2,6 +2,7 @@ import type { Ctx } from '../../shell/context';
 import { formatBytes, formatMs } from '../../shell/format';
 import { toDisplay } from '../../shell/paths';
 import { perf } from '../../shell/perf';
+import { activeVersion } from '../../shell/builds';
 
 export default {
   async run(ctx: Ctx): Promise<number> {
@@ -10,7 +11,7 @@ export default {
     const q = ctx.vfs.quota;
     await q.refresh();
     const counts = ctx.vfs.tree.counts();
-    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
+    const v = activeVersion(ctx.vfs);
     const hash = typeof __BUILD_HASH__ !== 'undefined' ? __BUILD_HASH__ : 'dev';
     const date = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '';
     const isolated = typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated;

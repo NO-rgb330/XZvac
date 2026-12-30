@@ -1,5 +1,6 @@
 import type { Ctx } from '../shell/context';
 import { formatBytes } from '../shell/format';
+import { activeVersion } from '../shell/builds';
 import { CliError, XzError } from '../shell/errors';
 import { methodFor, writeZip, type ZipInput, type ZipSink } from '../lib/zip';
 import { SYS_IDS, type Inode } from '../vfs/types';
@@ -174,7 +175,7 @@ export async function buildUserBackup(ctx: Ctx): Promise<ZipBuildResult> {
   const manifest: BackupManifest = {
     format: 'xzvac-backup',
     version: 1,
-    app: `XZvac ${typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2'}`,
+    app: `XZvac ${activeVersion(ctx.vfs)}`,
     createdAt: new Date().toISOString(),
     root: 'home/user',
     files: files.map((f) => ({ path: f.name, size: f.node.size, mime: f.node.mime, modifiedAt: f.node.modifiedAt })),
@@ -247,7 +248,7 @@ export async function buildFullBackup(ctx: Ctx): Promise<ZipBuildResult> {
   const manifest = {
     format: 'xzvac-full-backup',
     version: 1,
-    app: `XZvac ${typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2'}`,
+    app: `XZvac ${activeVersion(ctx.vfs)}`,
     createdAt,
     files: manifestFiles,
     extraBlobs,

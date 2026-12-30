@@ -97,6 +97,221 @@ export type TabWriteText =
   | { ok: true; path: string; name: string; size: number }
   | { ok: false; error: string };
 
+// ---------------------------------------------------------------- GitHub-style IDE
+
+export type IdeVisibility = 'public' | 'private';
+
+export interface IdeRepoSummary {
+  id: string;
+  name: string;
+  description: string;
+  visibility: IdeVisibility;
+  isDefault: boolean;
+  starred: boolean;
+  topics: string[];
+  website: string;
+  branch: string;
+  branchCount: number;
+  fileCount: number;
+  bytes: number;
+  commitCount: number;
+  openIssues: number;
+  openPrs: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface IdeTreeNode {
+  path: string;
+  name: string;
+  type: 'dir' | 'file';
+  depth: number;
+  size: number;
+  modifiedAt: number;
+  language?: string;
+  languageLabel?: string;
+}
+
+export interface IdeLanguageStat {
+  id: string;
+  label: string;
+  files: number;
+  bytes: number;
+}
+
+export interface IdeTreeView {
+  repoId: string;
+  branch: string;
+  nodes: IdeTreeNode[];
+  totalFiles: number;
+  totalBytes: number;
+  languages: IdeLanguageStat[];
+  readme?: { path: string; text: string; truncated: boolean };
+  truncated: boolean;
+}
+
+export interface IdeCommitChange {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  added: number;
+  removed: number;
+  truncated?: boolean;
+}
+
+export interface IdeCommitSummary {
+  id: string;
+  branch: string;
+  message: string;
+  at: number;
+  author: string;
+  parent: string | null;
+  files: number;
+  added: number;
+  removed: number;
+  changes: IdeCommitChange[];
+}
+
+export interface IdeCommitDiff {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  added: number;
+  removed: number;
+  before?: string;
+  after?: string;
+  truncated?: boolean;
+}
+
+export interface IdeCommitDetail {
+  commit: IdeCommitSummary;
+  diffs: IdeCommitDiff[];
+}
+
+export interface IdeIssueComment {
+  id: string;
+  author: string;
+  body: string;
+  at: number;
+}
+
+export interface IdeIssue {
+  number: number;
+  title: string;
+  body: string;
+  state: 'open' | 'closed';
+  labels: string[];
+  author: string;
+  createdAt: number;
+  updatedAt: number;
+  comments: IdeIssueComment[];
+}
+
+export interface IdePullRequest {
+  number: number;
+  title: string;
+  body: string;
+  state: 'open' | 'merged' | 'closed';
+  head: string;
+  base: string;
+  author: string;
+  createdAt: number;
+  updatedAt: number;
+  mergedAt?: number;
+  comments: IdeIssueComment[];
+  files: number;
+  added: number;
+  removed: number;
+  changes: IdeCommitChange[];
+}
+
+export interface IdeRelease {
+  id: string;
+  tag: string;
+  title: string;
+  body: string;
+  at: number;
+  author: string;
+  commitId: string | null;
+}
+
+export interface IdeWorkflowResult {
+  name: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface IdeWorkflowRun {
+  id: string;
+  number: number;
+  title: string;
+  at: number;
+  conclusion: 'success' | 'failure' | 'warning';
+  results: IdeWorkflowResult[];
+}
+
+export interface IdeRepoView {
+  repo: IdeRepoSummary;
+  currentBranch: string;
+  branches: Array<{ name: string; head: string | null; createdAt: number }>;
+  commits: IdeCommitSummary[];
+  issues: IdeIssue[];
+  prs: IdePullRequest[];
+  releases: IdeRelease[];
+  runs: IdeWorkflowRun[];
+  readmePath?: string;
+}
+
+export interface IdeBuildInfo {
+  version: string;
+  label: string;
+  date: string;
+  notes: string;
+  commit?: string;
+  active: boolean;
+  bundled: boolean;
+}
+
+export interface IdeStateView {
+  repos: IdeRepoSummary[];
+  activeVersion: string;
+  bundledVersion: string;
+  limit: number;
+  builds: IdeBuildInfo[];
+}
+
+export type IdeRequest =
+  | { type: 'state' }
+  | { type: 'tree'; repoId: string }
+  | { type: 'repoView'; repoId: string }
+  | { type: 'createRepo'; input: { name: string; description?: string; visibility?: IdeVisibility; initReadme?: boolean; topics?: string[] } }
+  | { type: 'updateRepo'; repoId: string; patch: { name?: string; description?: string; visibility?: IdeVisibility; topics?: string[]; website?: string; starred?: boolean } }
+  | { type: 'deleteRepo'; repoId: string }
+  | { type: 'duplicateRepo'; repoId: string; name: string }
+  | { type: 'mkdir'; repoId: string; dir: string; name: string }
+  | { type: 'renamePath'; repoId: string; path: string; newName: string }
+  | { type: 'deletePath'; repoId: string; path: string }
+  | { type: 'commit'; repoId: string; message: string }
+  | { type: 'commitDetail'; repoId: string; commitId: string }
+  | { type: 'branchCreate'; repoId: string; name: string }
+  | { type: 'branchSwitch'; repoId: string; name: string }
+  | { type: 'issueCreate'; repoId: string; title: string; body: string; labels: string[] }
+  | { type: 'issueComment'; repoId: string; number: number; body: string }
+  | { type: 'issueState'; repoId: string; number: number; state: 'open' | 'closed' }
+  | { type: 'prCreate'; repoId: string; title: string; body: string; head: string; base: string }
+  | { type: 'prComment'; repoId: string; number: number; body: string }
+  | { type: 'prAction'; repoId: string; number: number; action: 'merge' | 'close' | 'reopen' }
+  | { type: 'releaseCreate'; repoId: string; tag: string; title: string; body: string; commitId?: string }
+  | { type: 'runChecks'; repoId: string };
+
+export interface IdeResult {
+  ok: boolean;
+  error?: string;
+  notice?: string;
+  state?: IdeStateView;
+  tree?: IdeTreeView;
+  repo?: IdeRepoView;
+  commitDetail?: IdeCommitDetail;
+}
+
 export interface TabMediaFile {
   path: string;
   name: string;
@@ -227,7 +442,7 @@ export interface CoreApi {
   exec(line: string): Promise<{ code: number; cwd: string }>;
   cancel(): void;
   complete(line: string, cursor: number): Promise<string[]>;
-  importFiles(items: Array<File | ImportItem>, targetDir?: string): Promise<ImportReport>;
+  importFiles(items: Array<File | ImportItem>, targetDir?: string, allowWhenUploadsOff?: boolean): Promise<ImportReport>;
   resize(cols: number, rows: number): void;
   getHistory(): Promise<string[]>;
   releaseIdle(): Promise<void>;
@@ -238,7 +453,9 @@ export interface CoreApi {
   // Tool tab helpers (Notepad, Media player, Summariser). Paths are virtual paths under /home/user.
   tabListText(): Promise<TabTextFile[]>;
   tabReadText(path: string): Promise<TabReadText>;
-  tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean): Promise<TabWriteText>;
+  tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean, dirPath?: string): Promise<TabWriteText>;
+  /** GitHub-style multi-repository IDE operations (repos, folders, commits, issues, PRs, releases, checks). */
+  tabIde(req: IdeRequest): Promise<IdeResult>;
   tabListMedia(): Promise<TabMediaFile[]>;
   tabOpenMedia(path: string): Promise<TabOpenMedia>;
   tabSummary(baseSnapshotId?: string): Promise<TabSummaryResult>;

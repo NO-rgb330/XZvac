@@ -16,20 +16,33 @@ is uploaded, and the app keeps working offline after the first visit.
   **Summariser**, and the `[uploads on]` badge. The `+` button sits 18 px apart from the
   Command Prompt tab so it is not cramped against it.
 - **Tabs:**
-  - **Notepad (IDE)** - lists text files under `C:\home\user` with relative path, size and
-    detected language. The smart file system classifies each file from its extension, well-known
-    filename or content sample (shebang, HTML/JSON/CSS/Python/JS/TS/Rust/Go/... shapes; 75
-    languages, plain text fallback) and only loads the matching Shiki grammar on demand. Syntax
-    highlighting runs locally and offline through the **Oniguruma WASM** engine; the Shiki
+  - **Notepad (IDE)** - a GitHub-style, multi-repository workspace built into the tab. Up to
+    **1000 repositories** can be created (the default `home` repository maps to `C:\home\user`, and
+    other repositories are folders under `C:\home\user\repos\<name>`; folders created there from
+    the command line are adopted automatically). The left sidebar searches repositories and lists
+    saved builds; the repository header shows name, visibility, description, star, branch selector
+    and Add file / Add folder / Upload buttons. Sections are **Code** (file tree with nested
+    folders, New file, New folder, Rename, Delete, Refresh, file filter, README preview, About
+    panel with languages and recent commits), **Issues** (open/closed filters, labels, comments,
+    close/reopen), **Pull requests** (branch head -> base, changed files and stats, comments,
+    merge/close/reopen), **Commits** (history with per-file stats and archived before/after diff
+    previews), **Actions** (local Checks workflow: README, conflict markers, secrets, TODO markers,
+    large files, files scanned), **Releases** (tags, notes, target commit) and **Settings**
+    (rename, description, visibility, topics, website, duplicate repository, delete repository).
+    Saving is still direct to the VFS (`Ctrl+S`), and **Commit changes** records the working
+    tree on the current branch; branches can be created/switched and merged through pull requests.
+    The smart file system classifies each file from its extension, well-known filename or content
+    sample (75 languages, plain text fallback) and loads only the matching Shiki grammar on demand.
+    Syntax highlighting runs locally and offline through the **Oniguruma WASM** engine; the Shiki
     runtime, engine and each grammar are lazy chunks, no grammar is precached, and fetched
     grammars are runtime-cached by the service worker. Files up to 2 MB use the native textarea
     overlay editor; larger files (up to 64 MB) switch to a virtualised line editor built for
     20-35 MB documents: only the visible window is tokenised and rendered, with a scaled sizer
     for deep scroll ranges, horizontal chunking for very long lines, selection/caret overlays,
     undo/redo, clipboard, word/line/page movement, `Tab`/`Shift+Tab` indent, find/replace and
-    go-to-line (`Ctrl+F`, `Ctrl+H`, `Ctrl+G`). `Ctrl+S` saves both modes, new files are created
-    from the name box, the footer shows language, cursor position, encoding and line endings,
-    and unsaved changes are guarded when switching files or closing the tab.
+    go-to-line (`Ctrl+F`, `Ctrl+H`, `Ctrl+G`). The footer shows language, cursor position, encoding
+    and line endings; unsaved changes are guarded when switching files, repositories or closing
+    the tab. The old `notepad` command still opens the modal overlay editor.
   - **Media player** - a custom player for audio, video and images from the vault. The library
     filters by All / Audio / Video / Images and can play, append or shuffle the visible files into
     a queue (per-file `+`, reorder, remove, clear, save as playlist). Transport: Prev / Play-Pause
@@ -59,6 +72,14 @@ is uploaded, and the app keeps working offline after the first visit.
     128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
+  - **Saved builds and `change version`** - the previous release is saved as build **v1.0.2**
+    (git tag `v1.0.2`, commit `75518bd`) and this release is saved as build **v1.0.6**; `builds`
+    lists the saved builds and the active one. `change version vx.x.x` switches the active build
+    to one of the saved builds (for example `change version v1.0.2` or `change version v1.0.6`);
+    an unknown/unsaved version is refused with the saved list. The active build identity is used by
+    `version`, `env`, `sysinfo`, `check`, `bios` and the boot banner, and persists across reloads;
+    the bundled code is always the v1.0.6 app, so switching to v1.0.2 reports the saved v1.0.2
+    build identity only.
   - The same tools can be opened from the command line with
     `launch newtab notepad`, `launch newtab media player` or `launch newtab summariser`.
 - **Independent verify worker, BIOS and recovery box:** `verify` runs in a small separate worker
@@ -121,8 +142,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 144 Vitest unit tests (parser, calc, diff engine + v3 analysis, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
-npm run e2e        # 49 Playwright tests in real Chrome against a fresh build + preview (about 7 minutes)
+npm test           # 152 Vitest unit tests in 16 files (parser, calc, diff engine + v3 analysis, IDE + builds, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
+npm run e2e        # 51 Playwright tests in real Chrome against a fresh build + preview (about 7 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -152,18 +173,19 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | File | Gzip | Limit |
 |---|---|---|
 | `assets/index-*.js` (main entry) | 126.5 KB | 130 KB |
-| `assets/core.worker-*.js` | 36.6 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
+| `assets/core.worker-*.js` | 37.2 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
 | lazy `assets/cmd-*.js` chunks | largest 10.2 KB (`cmd-media-tab`) | 15 KB each |
 | `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.1 KB | 15 KB |
 | `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.2 KB (+ 1.6 KB CSS) | 15 KB |
 | `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.8 KB | 15 KB |
 | `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.3 KB | 15 KB |
-| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.1 KB | 15 KB |
+| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.2 KB | 15 KB |
+| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, commits, issues, PRs, checks) | 7.8 KB | 15 KB |
 | `assets/xz-engine-*.js` (deterministic Summariser v3 engine, lazy on first `summary`/`prompt`/`commit`) | 60.9 KB | not a `cmd-*` chunk (shared by prompt/summary/commit) |
-| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 1.0 KB CSS) | 41.6 / 13.6 KB | lazy Notepad only |
+| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 3.4 KB CSS) | 41.6 / 26.8 KB | lazy Notepad only |
 | `assets/xz-lang-*.js` (one lazy chunk per grammar, fetched on demand) | e.g. python 4.2 KB, typescript 16.3 KB | not precached |
 | `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 18.3 KB | 20 KB (guard added here) |
-| `index.html` (inline CSS, splash markup) | 5.9 KB | 8 KB |
+| `index.html` (inline CSS, splash markup; Notepad markup lives in the lazy chunk) | 5.3 KB | 8 KB |
 | `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
 
 The build and the CI workflow run `npm run size`; it exits non-zero when a limit is exceeded.

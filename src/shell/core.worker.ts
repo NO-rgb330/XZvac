@@ -17,8 +17,9 @@ import { Vfs, blobRefs } from '../vfs/vfs';
 import type { Op, StoredSnapshot } from '../vfs/types';
 import { SYS_IDS, ROOT_ID } from '../vfs/types';
 import { textCache } from '../vfs/textcache';
+import { BUILD_SETTING, resolveActiveVersion } from './builds';
 
-const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.6';
 const HISTORY_MAX = 1000;
 
 let main: MainApi | null = null;
@@ -268,7 +269,7 @@ async function boot(mainApi: MainApi): Promise<BootReport> {
 
   scheduleOrphanScan(12_000);
   return {
-    version: VERSION,
+    version: resolveActiveVersion(vfs.getSetting<string>(BUILD_SETTING, ''), VERSION),
     recovered: vfs.recovered,
     warnings,
     splash: (await vfs.getSetting<string>('splash', 'on')) !== 'off',
@@ -411,12 +412,13 @@ const api: CoreApi = {
       return [];
     }
   },
-  async importFiles(items: Array<File | ImportItem>, targetDir?: string): Promise<ImportReport> {
+  async importFiles(items: Array<File | ImportItem>, targetDir?: string, allowWhenUploadsOff?: boolean): Promise<ImportReport> {
     const sources: ImportSource[] = items.map((it) =>
       it instanceof File ? { file: it } : it.path !== undefined ? { file: it.file, path: it.path } : { file: it.file },
     );
     const synthetic: Ctx = {
       ...baseForExec,
+      state: allowWhenUploadsOff ? { ...baseForExec.state, uploadsOn: true } : baseForExec.state,
       name: 'import',
       args: { flags: {}, rest: [] },
       rawTokens: [],
@@ -469,8 +471,11 @@ const api: CoreApi = {
   async tabReadText(path: string) {
     return (await import('./tabs-core')).tabReadText(vfs, path);
   },
-  async tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean) {
-    return (await import('./tabs-core')).tabWriteText(vfs, path, name, text, eol, bom);
+  async tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean, dirPath?: string) {
+    return (await import('./tabs-core')).tabWriteText(vfs, path, name, text, eol, bom, dirPath);
+  },
+  async tabIde(req) {
+    return (await import('./ide-core')).ideAction(vfs, req);
   },
   async tabListMedia() {
     return (await import('./tabs-core')).tabListMedia(vfs);

@@ -140,11 +140,6 @@
     .tb-btn:disabled, .mini:disabled { opacity:.45; }
     .tool-head { display:flex; align-items:center; gap:10px; flex:none; min-height:38px; padding:5px 10px; background:#101010; border-bottom:1px solid #2a2a2a; }
     .tool-foot { display:flex; align-items:center; gap:16px; flex:none; overflow:hidden; white-space:nowrap; padding:5px 10px; background:#101010; border-top:1px solid #2a2a2a; color:#9a9a9a; font:16px/1.1 var(--vga); }
-    #nt-text { flex:1; min-height:0; resize:none; border:0; outline:0; background:#0c0c0c; color:#cccccc; padding:8px 10px; font:16px/1.25 var(--vga); tab-size:4; white-space:pre; overflow:auto; caret-color:#ffffff; }
-    #nt-text[readonly] { color:#9a9a9a; }
-    .nt-name { width:320px; max-width:40vw; padding:4px 8px; border:1px solid #444444; background:#0c0c0c; color:#eeeeee; font:16px/1.1 var(--vga); }
-    .nt-name[readonly] { border-color:transparent; background:transparent; padding-left:0; }
-    .nt-state { color:#8f8f8f; font:16px/1 var(--vga); white-space:nowrap; }
     .tool-msg.err { color:#ff8f8f; }
     .sm-title { color:#eeeeee; }
     .sm-meta { color:#8f8f8f; white-space:nowrap; }
@@ -227,55 +222,7 @@
         </div>
       </section>
 
-      <section id="tab-notepad" class="tab-panel tool-panel" role="tabpanel" aria-label="Notepad" hidden>
-        <div class="tool-wrap">
-          <aside class="tool-side">
-            <div class="tool-side-head"><span>Text files</span><button id="nt-new" class="mini" type="button">New</button></div>
-            <div id="nt-files" class="tool-list" role="listbox" aria-label="Text files"></div>
-            <div id="nt-empty" class="tool-empty">No text files yet. Import one, or click New to write one.</div>
-          </aside>
-          <div class="tool-main">
-            <div class="tool-head">
-              <input id="nt-name" class="nt-name" type="text" spellcheck="false" autocomplete="off" aria-label="File name" value="untitled.txt">
-              <span id="nt-state" class="nt-state">New file</span>
-              <span class="spacer"></span>
-              <button id="nt-find-toggle" class="tb-btn" type="button" title="Find and replace (Ctrl+F)">Find</button>
-              <button id="nt-save" class="tb-btn primary" type="button">Save</button>
-              <button id="nt-reload" class="tb-btn" type="button" title="Reopen the file from XZvac, discarding edits">Reload</button>
-            </div>
-            <div id="nt-findbar" class="nt-findbar" hidden>
-              <input id="nt-find" type="text" spellcheck="false" autocomplete="off" aria-label="Find" placeholder="Find">
-              <input id="nt-replace" type="text" spellcheck="false" autocomplete="off" aria-label="Replace with" placeholder="Replace with">
-              <button id="nt-find-case" type="button" aria-pressed="false" title="Match case">Aa</button>
-              <button id="nt-find-prev" type="button" title="Previous match">Prev</button>
-              <button id="nt-find-next" type="button" title="Next match">Next</button>
-              <button id="nt-replace-one" type="button">Replace</button>
-              <button id="nt-replace-all" type="button">All</button>
-              <span class="spacer"></span>
-              <input id="nt-goto" class="nt-goto" type="text" spellcheck="false" autocomplete="off" aria-label="Go to line" placeholder="Line">
-              <button id="nt-goto-btn" type="button">Go</button>
-              <span id="nt-find-count" class="nt-find-count"></span>
-              <button id="nt-find-close" type="button" aria-label="Close find bar" title="Close find bar">x</button>
-            </div>
-            <div id="nt-editor" class="nt-editor">
-              <div id="nt-gutter" class="nt-gutter" aria-hidden="true"></div>
-              <div id="nt-stage">
-                <textarea id="nt-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="Notepad text"></textarea>
-                <pre id="nt-hl" aria-hidden="true"></pre>
-                <div id="nt-large" hidden>
-                  <div id="nt-large-view" tabindex="-1" role="textbox" aria-label="Notepad text (large file)" aria-multiline="true">
-                    <div id="nt-large-sizer" class="nt-large-sizer"></div>
-                    <div id="nt-large-rows" class="nt-large-rows"></div>
-                    <div id="nt-large-sels" class="nt-large-sels"></div>
-                    <div id="nt-large-caret" class="nt-large-caret"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="tool-foot"><span id="nt-msg" class="tool-msg"></span><span class="spacer"></span><span id="nt-lang">Plain text</span><span id="nt-pos">Ln 1, Col 1</span><span id="nt-enc">UTF-8</span><span id="nt-eol">LF</span></div>
-          </div>
-        </div>
-      </section>
+      <section id="tab-notepad" class="tab-panel tool-panel" role="tabpanel" aria-label="Notepad IDE" hidden></section>
 
       <section id="tab-media" class="tab-panel tool-panel" role="tabpanel" aria-label="Media player" hidden></section>
 

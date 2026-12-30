@@ -5,6 +5,7 @@ import { formatCheckLines, summarize } from '../shell/verify-format';
 import { isLockedPath, SYS_IDS } from '../vfs/types';
 import { resolve } from '../shell/paths';
 import { validName } from '../vfs/names';
+import { activeVersion } from '../shell/builds';
 
 /** Write a text file into the VFS, replacing an existing file in place. Used for logs and reports. */
 export async function writeVfsText(ctx: Ctx, path: string, text: string, mime = 'application/json'): Promise<void> {
@@ -32,7 +33,7 @@ export function checkReport(results: CheckResult[], version: string): Record<str
 }
 
 export async function saveCheckReport(ctx: Ctx, results: CheckResult[]): Promise<void> {
-  const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
+  const version = activeVersion(ctx.vfs);
   const text = JSON.stringify(checkReport(results, version), null, 2) + '\n';
   const logs = ctx.vfs.tree.get(SYS_IDS.logs) ?? ctx.vfs.tree.lookup('/system/logs');
   const path = logs ? `${ctx.vfs.tree.pathOf(logs.id)}/syscheck.json` : '/system/logs/syscheck.json';
@@ -51,7 +52,7 @@ export default {
       throw new CliError(`The verify worker could not run the checks: ${(e as Error)?.message ?? String(e)}`);
     }
     const sum = summarize(results);
-    const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
+    const version = activeVersion(ctx.vfs);
     const jsonText = JSON.stringify(checkReport(results, version), null, 2) + '\n';
 
     try {

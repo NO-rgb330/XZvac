@@ -52,7 +52,9 @@ export async function run(page: Page, cmd: string, timeout = 90_000): Promise<vo
   await waitIdle(page);
   await page.keyboard.type(cmd, { delay: 1 });
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(60);
+  // Give the terminal a moment to submit the line before checking idle state;
+  // under load the worker wake-up can take longer than one frame.
+  await page.waitForTimeout(120);
   await waitIdle(page, timeout);
 }
 

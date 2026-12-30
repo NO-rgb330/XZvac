@@ -817,6 +817,92 @@ highlighting and a smart file system). Version bumped to 1.0.2.
   find jumping to the new line; and offline reload after one online Shiki load still highlights
   Python. Unit suite is 144 tests / 14 files.
 
+## v1.0.6: GitHub-style IDE Notepad, saved builds and `change version`
+
+The v1.0.2 release was first saved as a build (git tag `v1.0.2` on commit `75518bd`, also
+recorded in `src/shell/builds.ts`); the next build worked on here is **v1.0.6**.
+
+- **Saved builds and version switching:** `src/shell/builds.ts` is the saved-build catalogue:
+  `v1.0.2` (`75518bd`, "IDE Notepad with Shiki Oniguruma highlighting and deterministic
+  Summariser v3") and `v1.0.6` (this build). The active build is persisted in VFS setting
+  `build.activeVersion`; an unknown value falls back to the bundled `__VERSION__`. New commands:
+  `builds` lists saved builds with the active marker, bundled code version and notes; `change
+  version vx.x.x` (accepts `v1.0.2` or `1.0.2`) switches to one of the saved builds, refusing
+  unsaved versions with the saved list and reporting already-active builds. `version`, `env`,
+  `sysinfo`, `check`, `bios` (including `bios --quick` via the request's `version`), backup
+  manifests and the boot banner read the active build; `main.ts` uses `report.version` from the
+  worker boot report. The bundled code stays v1.0.6: choosing v1.0.2 switches the reported saved
+  build identity only (the IDE shows a `Bundled code v1.0.6 (showing saved build identity only)`
+  note in `builds`). Package/lockfile/fallback version bumped to 1.0.6.
+- **GitHub-style multi-repository IDE:** the Notepad tab is now a flat, square, IBM-VGA
+  GitHub-like workspace themed for XZvac. **Repositories:** up to **1000** total including the
+  default `home` repository (`/home/user`); each new repository is a folder under
+  `/home/user/repos/<name>` (folders created there from the command line are auto-adopted on
+  sync, and removed folders drop out of the repo list). The sidebar lists repositories with
+  file/issue counts and a search box, plus the Saved builds list and active version badge. A
+  `Repositories` header/`New repository` modal creates a repo with name, description, visibility
+  (public/private badge, local only), topics and an optional initialized `README.md` + `Initial
+  commit`; the 1000 cap is enforced with `repoLimitReached` and a clear "Repository limit
+  reached (1000 repositories)" error. All metadata is stored in VFS setting `ide.state.v1`.
+- **Repository sections (everything GitHub-like, tailored to the local app):**
+  - **Code:** repository header (owner/name, visibility, description, star toggle, branch
+    selector, New branch, Add file/Add folder/Upload), nav counts, file tree with nested folders
+    (collapsible, `.gh-dir` rows; files keep `.tool-item` + `.nt-file-lang` for existing
+    selectors), folder selection for new-file target, New file/New folder/Rename/Delete/Refresh,
+    file filter, Upload (explicit hidden file input; imports into the selected folder via
+    `core.importFiles(..., true)` so the IDE upload button works without the terminal
+    `fileupload true` gate, while the terminal `import` command still requires it), README
+    preview on the repo home (structured, safe DOM rendering, no raw HTML) and an About panel
+    (description, topics, files/branches/commits/size, language percentages, recent commits).
+  - **Editor:** unchanged lazy Shiki/Oniguruma highlighting and small/large editors, now framed
+    by editor breadcrumb, file name, state, Find, Save, Reload, Close and a commit box
+    (branch + message + **Commit changes**; saves a dirty buffer first, then commits the repo).
+    Legacy IDs/messages/behaviour (`#nt-*`, Ctrl+S, find/replace/go-to, `Saved <name>`, state
+    labels, duplicate-name error, unsaved-close confirm, `promptState()`) are preserved.
+  - **Commits:** each commit captures the repository text files (text up to 64 KB per file in the
+    branch snapshot; larger/binary files store size/mtime with `truncated`), compares against the
+    branch head snapshot, computes per-file line add/remove stats (LCS for small diffs, multiset
+    fallback for huge files) and stores archived before/after previews clipped to 16 KB (60
+    diffs max per commit). Commit history is capped at 50 commits per repo (oldest dropped);
+    the Commits view lists commits and shows changed files, stats and before/after diff previews.
+  - **Branches / pull requests:** branches are real branch records with their own head commit and
+    snapshot; creating a branch copies the current branch head/snapshot and switches to it.
+    Working files are shared between branches in this local IDE (switching a branch changes the
+    commit target and history view, not the VFS files); a branch commit records the diff against
+    that branch's head snapshot. Pull requests compare head vs base branch snapshots, store
+    changed files/stats, support comments, merge (creates a merge commit on the base branch and
+    moves the base head/snapshot to the head snapshot), close and reopen.
+  - **Issues:** open/closed/all filter, create with title/body/labels (`bug`, `enhancement`,
+    `question`, `documentation`, `good first issue`), detail view with body, comments, close and
+    reopen.
+  - **Actions:** local deterministic **Checks** workflow scans text files (up to 200 files /
+    256 KB each) and reports README present, merge conflict markers, obvious secret assignments,
+    TODO/FIXME/HACK markers, files over 5 MB and files scanned; runs are stored with
+    pass/warn/fail results and a conclusion.
+  - **Releases:** create tagged releases (tag unique, optional title/notes, target commit from
+    current branch history or latest), list and inspect them.
+  - **Settings:** rename (moves the folder and updates the active id plus any open file path),
+    description, visibility, topics, website, duplicate repository (copies files and metadata,
+    respecting the cap and confirming unsaved changes) and delete repository (confirm dialog;
+    removes folder + metadata; the default `home` repo cannot be renamed or deleted).
+- **Backend and chunks:** all IDE operations go through one `CoreApi.tabIde(req)` union call;
+  `core.worker.ts` lazily imports `src/shell/ide-core.ts` (`cmd-ide-core` chunk, 7.8 KB gzip,
+  well inside the 15 KB `cmd-*` budget) so the core worker stays at 37.2 KB / 40 KB. The frontend
+  is still in the lazy `xz-notepad` chunk; its static markup was moved from `index.html` into
+  `src/ui/notepad/notepad-markup.ts` and injected when the lazy Notepad chunk loads, bringing
+  `index.html` down to 5.3 KB gzip (under 8 KB) and keeping boot free of editor/Shiki/grammar
+  chunks. `xz-notepad` is 26.8 KB gzip (+3.4 KB CSS), `xz-shiki` 41.6 KB gzip; grammar chunks
+  remain on-demand and outside the precache.
+- **Tests:** new `tests/unit/builds.test.ts` (saved catalogue, version normalisation, active
+  fallback) and `tests/unit/ide-core.test.ts` (repo/branch validation, 1000 cap boundary, line
+  diff stats, snapshot diffs, diff clipping) bring the unit suite to **152 tests / 16 files**.
+  New `tests/e2e/github-ide.spec.ts` covers repository creation with README, folders, new file
+  save, upload, commit history + detail diff, branch/commit/PR merge, issues + comments +
+  close/filter, Actions checks, releases, settings rename/duplicate/delete, VFS visibility of the
+  renamed repo, command-line folder adoption, and saved builds (`change version v1.0.2` ->
+  `version`/`env`/`sysinfo`/`bios --quick`/reload persistence -> back to `v1.0.6`, invalid
+  versions and usage). Full e2e suite is **51 tests / 15 specs**.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

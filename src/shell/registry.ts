@@ -302,6 +302,18 @@ export const manifest: Meta[] = [
     load: statik(version),
   },
   {
+    name: 'builds', tier: 'beginner', group: 'System', listed: false,
+    summary: 'Lists saved builds and the active version', usage: 'builds',
+    note: 'Saved builds are released XZvac versions you can switch to with change version.',
+    load: () => import('../commands/builds'),
+  },
+  {
+    name: 'change', tier: 'beginner', group: 'System', listed: false,
+    summary: 'Changes a setting, like the active build version', usage: 'change version vx.x.x',
+    note: 'change version switches between saved builds, for example: change version v1.0.2.',
+    load: () => import('../commands/change'),
+  },
+  {
     name: 'date', tier: 'beginner', group: 'Terminal', listed: false,
     summary: 'Prints the local date and time', usage: 'date', load: statik(date),
   },

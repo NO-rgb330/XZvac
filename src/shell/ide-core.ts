@@ -1,0 +1,1182 @@
+/**
+ * GitHub-style multi-repository IDE backend. Everything lives in the local VFS:
+ * repositories are folders under /home/user/repos (plus the default 'home'
+ * repository at /home/user), and metadata (branches, commits, issues, pull
+ * requests, releases, workflow runs) is stored in one VFS setting.
+ */
+import type { Vfs } from '../vfs/vfs';
+import type { Inode } from '../vfs/types';
+import { validName } from '../vfs/names';
+import { detectLanguage, languageLabel } from '../lib/languages';
+import {
+  BUILD_SETTING,
+  SAVED_BUILDS,
+  bundledVersion,
+  resolveActiveVersion,
+} from './builds';
+import type {
+  IdeBuildInfo,
+  IdeCommitChange,
+  IdeCommitDetail,
+  IdeCommitDiff,
+  IdeCommitSummary,
+  IdeIssue,
+  IdeIssueComment,
+  IdeLanguageStat,
+  IdePullRequest,
+  IdeRelease,
+  IdeRepoSummary,
+  IdeRepoView,
+  IdeRequest,
+  IdeResult,
+  IdeStateView,
+  IdeTreeNode,
+  IdeTreeView,
+  IdeVisibility,
+  IdeWorkflowResult,
+  IdeWorkflowRun,
+} from './protocol';
+
+const HOME = '/home/user';
+const REPOS_DIR = '/home/user/repos';
+const HOME_REPO_ID = 'home';
+const STORE_KEY = 'ide.state.v1';
+export const MAX_REPOS = 1000;
+export function repoLimitReached(count: number): boolean {
+  return count >= MAX_REPOS;
+}
+const MAX_COMMITS = 50;
+const SNAPSHOT_FILE_LIMIT = 64 * 1024;
+const DIFF_TEXT_LIMIT = 16000;
+const MAX_STORED_DIFFS = 60;
+const README_LIMIT = 256 * 1024;
+const TREE_NODE_LIMIT = 3000;
+const CHECK_FILE_LIMIT = 256 * 1024;
+const CHECK_MAX_FILES = 200;
+const ALLOWED_LABELS = ['bug', 'enhancement', 'question', 'documentation', 'good first issue'];
+
+const TEXT_LIKE_EXT =
+  /\.(txt|text|md|markdown|json|jsonc|csv|tsv|log|ini|cfg|conf|yml|yaml|toml|xml|html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|c|h|cc|cpp|hpp|java|kt|swift|php|sh|bash|zsh|bat|cmd|ps1|sql|svg|vue|svelte|graphql|gql|lua|pl|dart|scala|clj|ex|exs|erl|hs|ml|zig|nim|v|d|r|m|mm|cs|fs|vb|asm|s)$/i;
+const TEXT_LIKE_NAME = /^(readme|license|notice|changelog|dockerfile|makefile|procfile|gemfile|rakefile|justfile)(\.|$)/i;
+const TEXT_LIKE_MIME = /^(text\/|application\/(json|xml|javascript|x-sh|toml|yaml|x-yaml|sql))/i;
+
+interface IdeFileSnap {
+  size: number;
+  modifiedAt: number;
+  text?: string;
+  truncated?: boolean;
+}
+
+interface IdeCommitRecord extends IdeCommitSummary {
+  diffs: IdeCommitDiff[];
+}
+
+interface IdeBranchRecord {
+  name: string;
+  createdAt: number;
+  head: string | null;
+  snapshot: Record<string, IdeFileSnap>;
+}
+
+interface IdeRepoRecord {
+  id: string;
+  name: string;
+  description: string;
+  visibility: IdeVisibility;
+  createdAt: number;
+  updatedAt: number;
+  currentBranch: string;
+  branches: Record<string, IdeBranchRecord>;
+  commits: IdeCommitRecord[];
+  issues: IdeIssue[];
+  prs: IdePullRequest[];
+  releases: IdeRelease[];
+  runs: IdeWorkflowRun[];
+  nextIssue: number;
+  nextPr: number;
+  nextRun: number;
+  nextRelease: number;
+  starred: boolean;
+  topics: string[];
+  website: string;
+}
+
+interface IdeStore {
+  version: 1;
+  repos: Record<string, IdeRepoRecord>;
+}
+
+// ------------------------------------------------------------------ helpers
+
+function fail(message: string): never {
+  throw new Error(message);
+}
+
+function now(): number {
+  return Date.now();
+}
+
+function hexId(len: number): string {
+  const bytes = new Uint8Array(Math.ceil(len / 2));
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out.slice(0, len);
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function repoIdForName(name: string): string {
+  const id = name.toLowerCase();
+  return id === HOME_REPO_ID ? 'repo-home' : id;
+}
+
+function repoRoot(repo: IdeRepoRecord): string {
+  return repo.id === HOME_REPO_ID ? HOME : `${REPOS_DIR}/${repo.name}`;
+}
+
+function newBranch(name: string): IdeBranchRecord {
+  return { name, createdAt: now(), head: null, snapshot: {} };
+}
+
+function newRepoRecord(id: string, name: string, createdAt: number, description = '', visibility: IdeVisibility = 'private'): IdeRepoRecord {
+  return {
+    id,
+    name,
+    description,
+    visibility,
+    createdAt,
+    updatedAt: createdAt,
+    currentBranch: 'main',
+    branches: { main: newBranch('main') },
+    commits: [],
+    issues: [],
+    prs: [],
+    releases: [],
+    runs: [],
+    nextIssue: 1,
+    nextPr: 1,
+    nextRun: 1,
+    nextRelease: 1,
+    starred: false,
+    topics: [],
+    website: '',
+  };
+}
+
+function ensureMain(repo: IdeRepoRecord): void {
+  if (!repo.branches.main) {
+    repo.branches.main = newBranch('main');
+    repo.currentBranch = 'main';
+  }
+  if (!repo.branches[repo.currentBranch]) repo.currentBranch = 'main';
+}
+
+async function loadStore(vfs: Vfs): Promise<IdeStore> {
+  let store = vfs.getSetting<IdeStore | null>(STORE_KEY, null);
+  if (!store || store.version !== 1 || typeof store.repos !== 'object' || store.repos === null) {
+    store = { version: 1, repos: {} };
+  }
+  let changed = false;
+  if (!store.repos[HOME_REPO_ID]) {
+    const home = newRepoRecord(HOME_REPO_ID, 'home', (vfs.tree.lookup(HOME)?.createdAt ?? now()), 'Default repository for files in your home folder.');
+    store.repos[HOME_REPO_ID] = home;
+    changed = true;
+  }
+  for (const repo of Object.values(store.repos)) {
+    const beforeBranch = repo.currentBranch;
+    ensureMain(repo);
+    if (beforeBranch !== repo.currentBranch) changed = true;
+  }
+  // Smart file system: folders under /home/user/repos become repositories,
+  // and repositories whose folders disappeared are dropped.
+  const reposDir = vfs.tree.lookup(REPOS_DIR);
+  if (reposDir && reposDir.type === 'dir') {
+    for (const child of vfs.tree.children(reposDir.id)) {
+      if (child.type !== 'dir') continue;
+      const id = repoIdForName(child.name);
+      const existing = store.repos[id];
+      if (existing) {
+        if (existing.name !== child.name) {
+          existing.name = child.name;
+          changed = true;
+        }
+        continue;
+      }
+      if (repoLimitReached(Object.keys(store.repos).length)) continue;
+      store.repos[id] = newRepoRecord(id, child.name, child.createdAt);
+      changed = true;
+    }
+  }
+  for (const [id, repo] of Object.entries(store.repos)) {
+    if (id === HOME_REPO_ID) continue;
+    const node = vfs.tree.lookup(`${REPOS_DIR}/${repo.name}`);
+    if (!node || node.type !== 'dir') {
+      delete store.repos[id];
+      changed = true;
+    }
+  }
+  if (changed) await vfs.setSetting(STORE_KEY, store);
+  return store;
+}
+
+async function saveStore(vfs: Vfs, store: IdeStore): Promise<void> {
+  await vfs.setSetting(STORE_KEY, store);
+}
+
+function needRepo(store: IdeStore, id: string): IdeRepoRecord {
+  const repo = store.repos[id];
+  if (!repo) fail(`No repository called '${id}'.`);
+  return repo;
+}
+
+function validateRepoName(raw: string): string {
+  const name = (raw ?? '').trim();
+  if (!name) fail('Type a repository name.');
+  if (name.length > 64) fail('Keep the repository name under 64 characters.');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.endsWith('.') || name.includes('..')) {
+    fail('Use letters, numbers, hyphens, underscores and dots for a repository name (start with a letter or number).');
+  }
+  if (name.toLowerCase() === HOME_REPO_ID) fail("The name 'home' is reserved for the default repository.");
+  return name;
+}
+
+function validateNewName(raw: string, what: string): string {
+  const name = (raw ?? '').trim();
+  if (!name) fail(`Type a ${what} name.`);
+  if (!validName(name) || name === '.' || name === '..') {
+    fail(`That ${what} name can't be used. Avoid \\ / : * ? " < > | and keep it under 255 characters.`);
+  }
+  return name;
+}
+
+function validateBranchName(raw: string): string {
+  const name = (raw ?? '').trim();
+  if (!name) fail('Type a branch name.');
+  if (name.length > 64 || !/^[A-Za-z0-9._/-]+$/.test(name) || name.startsWith('/') || name.endsWith('/') || name.includes('//') || name.includes('..') || name.endsWith('.') || name.startsWith('-')) {
+    fail("That branch name can't be used. Use letters, numbers, dots, dashes, underscores or slashes.");
+  }
+  if (name === 'HEAD') fail("'HEAD' is reserved.");
+  return name;
+}
+
+function cleanRel(raw: string): string {
+  const rel = (raw ?? '').replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!rel) return '';
+  if (rel.includes('\\') || rel.includes('\0')) fail('That path is not valid here.');
+  const parts = rel.split('/');
+  for (const p of parts) {
+    if (!p || p === '.' || p === '..') fail('That path is not valid here.');
+  }
+  return parts.join('/');
+}
+
+function fullRepoPath(repo: IdeRepoRecord, rel: string): string {
+  return rel ? `${repoRoot(repo)}/${rel}` : repoRoot(repo);
+}
+
+function assertHomeReserved(repo: IdeRepoRecord, rel: string): void {
+  if (repo.id !== HOME_REPO_ID) return;
+  const first = rel.split('/')[0]?.toLowerCase();
+  if (first === 'repos') fail("'repos' is managed by the IDE and cannot be changed from the default repository.");
+}
+
+function textLike(node: Inode, path: string): boolean {
+  if (TEXT_LIKE_EXT.test(path) || TEXT_LIKE_NAME.test(node.name) || TEXT_LIKE_MIME.test(node.mime || '')) return true;
+  const lang = detectLanguage(node.name);
+  return lang.id !== 'text';
+}
+
+async function readTextPrefix(vfs: Vfs, node: Inode, maxChars: number): Promise<{ text: string; truncated: boolean }> {
+  if (node.size === 0 || !node.blobId) return { text: '', truncated: false };
+  const file = await vfs.openBlob(node);
+  const slice = node.size > maxChars ? file.slice(0, maxChars) : file;
+  const buf = await slice.arrayBuffer();
+  let text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  return { text, truncated: node.size > maxChars };
+}
+
+interface RepoFile {
+  node: Inode;
+  rel: string;
+}
+
+function repoFiles(vfs: Vfs, repo: IdeRepoRecord): RepoFile[] {
+  const root = vfs.tree.lookup(repoRoot(repo));
+  if (!root || root.type !== 'dir') return [];
+  const out: RepoFile[] = [];
+  const visit = (dir: Inode, prefix: string): void => {
+    for (const child of vfs.tree.children(dir.id)) {
+      if (repo.id === HOME_REPO_ID && !prefix && child.name.toLowerCase() === 'repos') continue;
+      const rel = prefix ? `${prefix}/${child.name}` : child.name;
+      if (child.type === 'dir') visit(child, rel);
+      else out.push({ node: child, rel });
+    }
+  };
+  visit(root, '');
+  return out;
+}
+
+function splitTextLines(text: string): string[] {
+  if (!text) return [];
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+
+function lineDiffStats(a: string, b: string): { added: number; removed: number } {
+  if (a === b) return { added: 0, removed: 0 };
+  const A = splitTextLines(a);
+  const B = splitTextLines(b);
+  if (A.length === 0) return { added: B.length, removed: 0 };
+  if (B.length === 0) return { added: 0, removed: A.length };
+  if (A.length * B.length <= 4_000_000) {
+    let prev = new Int32Array(B.length + 1);
+    let cur = new Int32Array(B.length + 1);
+    for (let i = 1; i <= A.length; i++) {
+      const ai = A[i - 1];
+      cur[0] = 0;
+      for (let j = 1; j <= B.length; j++) {
+        cur[j] = ai === B[j - 1] ? prev[j - 1]! + 1 : Math.max(prev[j]!, cur[j - 1]!);
+      }
+      const tmp = prev;
+      prev = cur;
+      cur = tmp;
+    }
+    const lcs = prev[B.length]!;
+    return { added: B.length - lcs, removed: A.length - lcs };
+  }
+  const counts = new Map<string, number>();
+  for (const line of A) counts.set(line, (counts.get(line) ?? 0) + 1);
+  let common = 0;
+  for (const line of B) {
+    const c = counts.get(line);
+    if (c) {
+      common++;
+      counts.set(line, c - 1);
+    }
+  }
+  return { added: B.length - common, removed: A.length - common };
+}
+
+function clipDiff(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  return text.length > DIFF_TEXT_LIMIT ? text.slice(0, DIFF_TEXT_LIMIT) : text;
+}
+
+async function captureSnapshot(vfs: Vfs, repo: IdeRepoRecord): Promise<Record<string, IdeFileSnap>> {
+  const snapshot: Record<string, IdeFileSnap> = {};
+  for (const { node, rel } of repoFiles(vfs, repo)) {
+    const base = { size: node.size, modifiedAt: node.modifiedAt };
+    if (node.size <= SNAPSHOT_FILE_LIMIT && textLike(node, rel)) {
+      try {
+        const { text } = await readTextPrefix(vfs, node, SNAPSHOT_FILE_LIMIT);
+        snapshot[rel] = { ...base, text };
+      } catch {
+        snapshot[rel] = { ...base, truncated: true };
+      }
+    } else {
+      snapshot[rel] = { ...base, truncated: true };
+    }
+  }
+  return snapshot;
+}
+
+function diffSnapshots(
+  before: Record<string, IdeFileSnap>,
+  after: Record<string, IdeFileSnap>,
+): { changes: IdeCommitChange[]; diffs: IdeCommitDiff[]; added: number; removed: number; files: number } {
+  const paths = Array.from(new Set([...Object.keys(before), ...Object.keys(after)])).sort();
+  const changes: IdeCommitChange[] = [];
+  const diffs: IdeCommitDiff[] = [];
+  let added = 0;
+  let removed = 0;
+  for (const path of paths) {
+    const b = before[path];
+    const a = after[path];
+    if (!b && a) {
+      const lines = a.text !== undefined ? splitTextLines(a.text).length : 0;
+      const trunc = a.truncated === true || a.text === undefined || (a.text?.length ?? 0) > DIFF_TEXT_LIMIT;
+      const change: IdeCommitChange = { path, status: 'added', added: lines, removed: 0 };
+      if (trunc) change.truncated = true;
+      changes.push(change);
+      added += lines;
+      const diff: IdeCommitDiff = { path, status: 'added', added: lines, removed: 0 };
+      const afterText = clipDiff(a.text);
+      if (afterText !== undefined) diff.after = afterText;
+      if (trunc || (a.text?.length ?? 0) > DIFF_TEXT_LIMIT) diff.truncated = true;
+      diffs.push(diff);
+    } else if (b && !a) {
+      const lines = b.text !== undefined ? splitTextLines(b.text).length : 0;
+      const trunc = b.truncated === true || b.text === undefined || (b.text?.length ?? 0) > DIFF_TEXT_LIMIT;
+      const change: IdeCommitChange = { path, status: 'deleted', added: 0, removed: lines };
+      if (trunc) change.truncated = true;
+      changes.push(change);
+      removed += lines;
+      const diff: IdeCommitDiff = { path, status: 'deleted', added: 0, removed: lines };
+      const beforeText = clipDiff(b.text);
+      if (beforeText !== undefined) diff.before = beforeText;
+      if (trunc || (b.text?.length ?? 0) > DIFF_TEXT_LIMIT) diff.truncated = true;
+      diffs.push(diff);
+    } else if (b && a) {
+      const bothText = b.text !== undefined && a.text !== undefined;
+      const changed = bothText ? b.text !== a.text : b.size !== a.size || b.modifiedAt !== a.modifiedAt;
+      if (!changed) continue;
+      const stats = bothText ? lineDiffStats(b.text!, a.text!) : { added: 0, removed: 0 };
+      const trunc = b.truncated === true || a.truncated === true || !bothText || (b.text?.length ?? 0) > DIFF_TEXT_LIMIT || (a.text?.length ?? 0) > DIFF_TEXT_LIMIT;
+      const change: IdeCommitChange = { path, status: 'modified', added: stats.added, removed: stats.removed };
+      if (trunc) change.truncated = true;
+      changes.push(change);
+      added += stats.added;
+      removed += stats.removed;
+      const diff: IdeCommitDiff = { path, status: 'modified', added: stats.added, removed: stats.removed };
+      const beforeText = clipDiff(b.text);
+      const afterText = clipDiff(a.text);
+      if (beforeText !== undefined) diff.before = beforeText;
+      if (afterText !== undefined) diff.after = afterText;
+      if (trunc) diff.truncated = true;
+      diffs.push(diff);
+    }
+  }
+  return { changes, diffs, added, removed, files: changes.length };
+}
+
+function nextCommitId(repo: IdeRepoRecord): string {
+  for (let i = 0; i < 20; i++) {
+    const id = hexId(7);
+    if (!repo.commits.some((c) => c.id === id)) return id;
+  }
+  return hexId(12);
+}
+
+function stripCommit(record: IdeCommitRecord): IdeCommitSummary {
+  return {
+    id: record.id,
+    branch: record.branch,
+    message: record.message,
+    at: record.at,
+    author: record.author,
+    parent: record.parent,
+    files: record.files,
+    added: record.added,
+    removed: record.removed,
+    changes: record.changes,
+  };
+}
+
+function addCommit(
+  repo: IdeRepoRecord,
+  branchName: string,
+  message: string,
+  parent: string | null,
+  diff: { changes: IdeCommitChange[]; diffs: IdeCommitDiff[]; added: number; removed: number; files: number },
+  snapshot: Record<string, IdeFileSnap>,
+): IdeCommitRecord {
+  const branch = repo.branches[branchName]!;
+  const at = now();
+  const commit: IdeCommitRecord = {
+    id: nextCommitId(repo),
+    branch: branchName,
+    message,
+    at,
+    author: 'user',
+    parent,
+    files: diff.files,
+    added: diff.added,
+    removed: diff.removed,
+    changes: diff.changes,
+    diffs: diff.diffs.slice(0, MAX_STORED_DIFFS),
+  };
+  repo.commits.push(commit);
+  if (repo.commits.length > MAX_COMMITS) repo.commits.splice(0, repo.commits.length - MAX_COMMITS);
+  branch.head = commit.id;
+  branch.snapshot = snapshot;
+  repo.updatedAt = at;
+  return commit;
+}
+
+function repoSummary(vfs: Vfs, repo: IdeRepoRecord): IdeRepoSummary {
+  const files = repoFiles(vfs, repo);
+  let bytes = 0;
+  for (const f of files) bytes += f.node.size;
+  return {
+    id: repo.id,
+    name: repo.name,
+    description: repo.description,
+    visibility: repo.visibility,
+    isDefault: repo.id === HOME_REPO_ID,
+    starred: repo.starred,
+    topics: [...repo.topics],
+    website: repo.website,
+    branch: repo.currentBranch,
+    branchCount: Object.keys(repo.branches).length,
+    fileCount: files.length,
+    bytes,
+    commitCount: repo.commits.length,
+    openIssues: repo.issues.filter((i) => i.state === 'open').length,
+    openPrs: repo.prs.filter((p) => p.state === 'open').length,
+    createdAt: repo.createdAt,
+    updatedAt: repo.updatedAt,
+  };
+}
+
+function stateView(vfs: Vfs, store: IdeStore): IdeStateView {
+  const repos = Object.values(store.repos)
+    .map((r) => repoSummary(vfs, r))
+    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name));
+  const activeVersion = resolveActiveVersion(vfs.getSetting<string>(BUILD_SETTING, ''));
+  const bundled = bundledVersion();
+  const builds: IdeBuildInfo[] = SAVED_BUILDS.map((b) => {
+    const info: IdeBuildInfo = {
+      version: b.version,
+      label: b.label,
+      date: b.date,
+      notes: b.notes,
+      active: b.version === activeVersion,
+      bundled: b.version === bundled,
+    };
+    if (b.commit) info.commit = b.commit;
+    return info;
+  });
+  return { repos, activeVersion, bundledVersion: bundled, limit: MAX_REPOS, builds };
+}
+
+function treeView(vfs: Vfs, repo: IdeRepoRecord): IdeTreeView {
+  const root = vfs.tree.lookup(repoRoot(repo));
+  const nodes: IdeTreeNode[] = [];
+  let totalFiles = 0;
+  let totalBytes = 0;
+  let truncated = false;
+  const langs = new Map<string, IdeLanguageStat>();
+  if (!root || root.type !== 'dir') {
+    return { repoId: repo.id, branch: repo.currentBranch, nodes, totalFiles, totalBytes, languages: [], truncated };
+  }
+  const visit = (dir: Inode, prefix: string, depth: number): void => {
+    for (const child of vfs.tree.children(dir.id)) {
+      if (repo.id === HOME_REPO_ID && !prefix && child.name.toLowerCase() === 'repos') continue;
+      const rel = prefix ? `${prefix}/${child.name}` : child.name;
+      if (child.type === 'dir') {
+        totalBytes += 0;
+        if (nodes.length < TREE_NODE_LIMIT) nodes.push({ path: rel, name: child.name, type: 'dir', depth, size: 0, modifiedAt: child.modifiedAt });
+        else truncated = true;
+        visit(child, rel, depth + 1);
+      } else {
+        totalFiles++;
+        totalBytes += child.size;
+        const langId = detectLanguage(child.name).id;
+        const stat = langs.get(langId) ?? { id: langId, label: languageLabel(langId), files: 0, bytes: 0 };
+        stat.files++;
+        stat.bytes += child.size;
+        langs.set(langId, stat);
+        if (nodes.length < TREE_NODE_LIMIT) {
+          nodes.push({
+            path: rel,
+            name: child.name,
+            type: 'file',
+            depth,
+            size: child.size,
+            modifiedAt: child.modifiedAt,
+            language: langId,
+            languageLabel: languageLabel(langId),
+          });
+        } else truncated = true;
+      }
+    }
+  };
+  visit(root, '', 0);
+  const view: IdeTreeView = {
+    repoId: repo.id,
+    branch: repo.currentBranch,
+    nodes,
+    totalFiles,
+    totalBytes,
+    languages: Array.from(langs.values()).sort((a, b) => b.bytes - a.bytes),
+    truncated,
+  };
+  return view;
+}
+
+async function treeViewWithReadme(vfs: Vfs, repo: IdeRepoRecord): Promise<IdeTreeView> {
+  const view = treeView(vfs, repo);
+  const root = vfs.tree.lookup(repoRoot(repo));
+  if (!root || root.type !== 'dir') return view;
+  const readme = vfs.tree.children(root.id).find((n) => n.type === 'file' && /^readme(\.(md|txt|markdown))?$/i.test(n.name));
+  if (readme) {
+    try {
+      const read = await readTextPrefix(vfs, readme, README_LIMIT);
+      view.readme = { path: readme.name, text: read.text, truncated: read.truncated || readme.size > README_LIMIT };
+    } catch {
+      /* unreadable README; leave it out */
+    }
+  }
+  return view;
+}
+
+function repoView(vfs: Vfs, repo: IdeRepoRecord): IdeRepoView {
+  const root = vfs.tree.lookup(repoRoot(repo));
+  let readmePath: string | undefined;
+  if (root && root.type === 'dir') {
+    const readme = vfs.tree.children(root.id).find((n) => n.type === 'file' && /^readme(\.(md|txt|markdown))?$/i.test(n.name));
+    if (readme) readmePath = readme.name;
+  }
+  const view: IdeRepoView = {
+    repo: repoSummary(vfs, repo),
+    currentBranch: repo.currentBranch,
+    branches: Object.values(repo.branches)
+      .map((b) => ({ name: b.name, head: b.head, createdAt: b.createdAt }))
+      .sort((a, b) => Number(b.name === 'main') - Number(a.name === 'main') || a.name.localeCompare(b.name)),
+    commits: [...repo.commits].reverse().map(stripCommit),
+    issues: [...repo.issues].reverse(),
+    prs: [...repo.prs].reverse(),
+    releases: [...repo.releases].reverse(),
+    runs: [...repo.runs].reverse(),
+  };
+  if (readmePath) view.readmePath = readmePath;
+  return view;
+}
+
+async function resultFor(vfs: Vfs, store: IdeStore, repoId?: string, notice?: string): Promise<IdeResult> {
+  const result: IdeResult = { ok: true, state: stateView(vfs, store) };
+  if (notice !== undefined) result.notice = notice;
+  const repo = repoId ? store.repos[repoId] : undefined;
+  if (repo) {
+    result.repo = repoView(vfs, repo);
+    result.tree = await treeViewWithReadme(vfs, repo);
+  }
+  return result;
+}
+
+// ------------------------------------------------------------------ checks
+
+async function runRepoChecks(vfs: Vfs, repo: IdeRepoRecord): Promise<{ conclusion: IdeWorkflowRun['conclusion']; results: IdeWorkflowResult[] }> {
+  const files = repoFiles(vfs, repo);
+  const results: IdeWorkflowResult[] = [];
+  const rootReadme = files.find((f) => !f.rel.includes('/') && /^readme(\.(md|txt|markdown))?$/i.test(f.node.name));
+  results.push(
+    rootReadme
+      ? { name: 'README present', status: 'pass', detail: rootReadme.rel }
+      : { name: 'README present', status: 'warn', detail: 'No README file at the repository root.' },
+  );
+  let mergeHits = 0;
+  let secretHits = 0;
+  let todos = 0;
+  let large = 0;
+  let scanned = 0;
+  const secretRe = /(password|passwd|pwd|secret|api[_-]?key|token)\s*[:=]\s*["'][^"'\s]{6,}["']/i;
+  for (const f of files) {
+    if (f.node.size > 5 * 1024 * 1024) {
+      large++;
+      continue;
+    }
+    if (scanned >= CHECK_MAX_FILES || f.node.size > CHECK_FILE_LIMIT || !textLike(f.node, f.rel)) continue;
+    let text: string;
+    try {
+      text = (await readTextPrefix(vfs, f.node, CHECK_FILE_LIMIT)).text;
+    } catch {
+      continue;
+    }
+    scanned++;
+    for (const line of splitTextLines(text)) {
+      if (/^(<{7}|={7}|>{7})(\s|$)/.test(line)) mergeHits++;
+      if (secretRe.test(line)) secretHits++;
+      if (/\b(TODO|FIXME|HACK)\b/.test(line)) todos++;
+    }
+  }
+  results.push(
+    mergeHits
+      ? { name: 'No merge conflict markers', status: 'fail', detail: `${mergeHits} marker line${mergeHits === 1 ? '' : 's'} found.` }
+      : { name: 'No merge conflict markers', status: 'pass', detail: 'None found.' },
+  );
+  results.push(
+    secretHits
+      ? { name: 'No obvious secrets', status: 'fail', detail: `${secretHits} possible secret line${secretHits === 1 ? '' : 's'} found.` }
+      : { name: 'No obvious secrets', status: 'pass', detail: 'No password/key assignments found.' },
+  );
+  results.push({
+    name: 'TODO markers',
+    status: todos > 0 ? 'warn' : 'pass',
+    detail: todos > 0 ? `${todos} TODO/FIXME/HACK marker${todos === 1 ? '' : 's'}.` : 'None found.',
+  });
+  results.push({
+    name: 'Large files',
+    status: large > 0 ? 'warn' : 'pass',
+    detail: large > 0 ? `${large} file${large === 1 ? '' : 's'} over 5 MB.` : 'No files over 5 MB.',
+  });
+  results.push({ name: 'Files scanned', status: 'pass', detail: `${scanned} text file${scanned === 1 ? '' : 's'} checked.` });
+  const conclusion: IdeWorkflowRun['conclusion'] = results.some((r) => r.status === 'fail') ? 'failure' : results.some((r) => r.status === 'warn') ? 'warning' : 'success';
+  return { conclusion, results };
+}
+
+// ------------------------------------------------------------------ handlers
+
+function cleanMessage(raw: string, what = 'commit message', max = 200): string {
+  const msg = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!msg) fail(`Type a ${what}.`);
+  if (msg.length > max) fail(`Keep the ${what} under ${max} characters.`);
+  return msg;
+}
+
+function addComment(list: IdeIssueComment[], body: string): IdeIssueComment {
+  const text = (body ?? '').trim();
+  if (!text) fail('Type a comment first.');
+  if (text.length > 2000) fail('Keep the comment under 2000 characters.');
+  const comment: IdeIssueComment = { id: `c-${hexId(10)}`, author: 'user', body: text, at: now() };
+  list.push(comment);
+  return comment;
+}
+
+async function handleCreateRepo(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'createRepo' }>): Promise<IdeResult> {
+  const name = validateRepoName(req.input.name);
+  if (repoLimitReached(Object.keys(store.repos).length)) {
+    fail(`Repository limit reached (${MAX_REPOS} repositories). Delete a repository before creating another.`);
+  }
+  const id = repoIdForName(name);
+  if (store.repos[id] || vfs.tree.lookup(`${REPOS_DIR}/${name}`)) {
+    fail(`A repository called '${name}' already exists.`);
+  }
+  const desc = (req.input.description ?? '').trim().slice(0, 300);
+  const visibility: IdeVisibility = req.input.visibility === 'public' ? 'public' : 'private';
+  await vfs.mkdirs(`${REPOS_DIR}/${name}`);
+  const createdAt = now();
+  const repo = newRepoRecord(id, name, createdAt, desc, visibility);
+  if (Array.isArray(req.input.topics)) {
+    repo.topics = req.input.topics.map((t) => t.trim().toLowerCase()).filter((t) => /^[a-z0-9][a-z0-9-]{0,23}$/.test(t)).slice(0, 10);
+  }
+  store.repos[id] = repo;
+  if (req.input.initReadme) {
+    const dir = vfs.tree.lookup(`${REPOS_DIR}/${name}`);
+    if (dir && dir.type === 'dir') {
+      const body = `# ${name}\n\n${desc || 'A repository in XZvac.'}\n`;
+      const blob = new Blob([body], { type: 'text/plain' });
+      await vfs.writeNewFile({ dirId: dir.id, name: 'README.md', source: blob, mime: 'text/plain' });
+      const after = await captureSnapshot(vfs, repo);
+      const diff = diffSnapshots({}, after);
+      addCommit(repo, 'main', 'Initial commit', null, diff, after);
+    }
+  }
+  await saveStore(vfs, store);
+  await vfs.flush().catch(() => undefined);
+  return resultFor(vfs, store, id, `Created repository '${name}'.`);
+}
+
+async function handleUpdateRepo(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'updateRepo' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  let targetId = repo.id;
+  const patch = req.patch;
+  if (typeof patch.name === 'string') {
+    const newName = validateRepoName(patch.name);
+    if (newName !== repo.name) {
+      if (repo.id === HOME_REPO_ID) fail("The default 'home' repository cannot be renamed.");
+      const newId = repoIdForName(newName);
+      if (store.repos[newId] && newId !== repo.id) fail(`A repository called '${newName}' already exists.`);
+      if (vfs.tree.lookup(`${REPOS_DIR}/${newName}`)) fail(`A folder called 'repos/${newName}' already exists.`);
+      const rootNode = vfs.tree.lookup(repoRoot(repo));
+      if (!rootNode) fail(`The folder for '${repo.name}' is missing.`);
+      await vfs.apply([{ op: 'put', node: { ...rootNode, name: newName, modifiedAt: now() } }]);
+      if (newId !== repo.id) {
+        delete store.repos[repo.id];
+        repo.id = newId;
+        store.repos[newId] = repo;
+      }
+      repo.name = newName;
+      targetId = newId;
+    }
+  }
+  if (typeof patch.description === 'string') repo.description = patch.description.trim().slice(0, 300);
+  if (patch.visibility === 'public' || patch.visibility === 'private') repo.visibility = patch.visibility;
+  if (Array.isArray(patch.topics)) {
+    repo.topics = patch.topics.map((t) => t.trim().toLowerCase()).filter((t) => /^[a-z0-9][a-z0-9-]{0,23}$/.test(t)).slice(0, 10);
+  }
+  if (typeof patch.website === 'string') repo.website = patch.website.trim().slice(0, 200);
+  if (typeof patch.starred === 'boolean') repo.starred = patch.starred;
+  repo.updatedAt = now();
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, targetId, 'Repository settings updated.');
+}
+
+async function handleDeleteRepo(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'deleteRepo' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  if (repo.id === HOME_REPO_ID) fail("The default 'home' repository cannot be deleted. Delete its files instead.");
+  const node = vfs.tree.lookup(repoRoot(repo));
+  if (node) await vfs.apply(vfs.deleteOps(node));
+  delete store.repos[repo.id];
+  await saveStore(vfs, store);
+  await vfs.flush().catch(() => undefined);
+  return resultFor(vfs, store, undefined, `Deleted repository '${repo.name}'.`);
+}
+
+async function handleDuplicateRepo(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'duplicateRepo' }>): Promise<IdeResult> {
+  const source = needRepo(store, req.repoId);
+  const name = validateRepoName(req.name);
+  if (repoLimitReached(Object.keys(store.repos).length)) {
+    fail(`Repository limit reached (${MAX_REPOS} repositories). Delete a repository before creating another.`);
+  }
+  const id = repoIdForName(name);
+  if (store.repos[id] || vfs.tree.lookup(`${REPOS_DIR}/${name}`)) fail(`A repository called '${name}' already exists.`);
+  await vfs.mkdirs(`${REPOS_DIR}/${name}`);
+  const dirs = new Map<string, string>(); // rel -> inode id
+  const targetRoot = vfs.tree.lookup(`${REPOS_DIR}/${name}`)!;
+  for (const { node, rel } of repoFiles(vfs, source)) {
+    const parts = rel.split('/');
+    const file = parts.pop()!;
+    let parentId = targetRoot.id;
+    let prefix = '';
+    for (const part of parts) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      let dirId = dirs.get(prefix);
+      if (!dirId) {
+        const created = await vfs.mkdirs(`${REPOS_DIR}/${name}/${prefix}`);
+        dirId = created.id;
+        dirs.set(prefix, dirId);
+      }
+      parentId = dirId;
+    }
+    const blob = new Blob([(await vfs.readBytes(node)) as unknown as BlobPart], { type: node.mime || 'application/octet-stream' });
+    await vfs.writeNewFile({ dirId: parentId, name: file, source: blob, mime: node.mime || 'application/octet-stream' });
+  }
+  const copy = cloneJson(source);
+  copy.id = id;
+  copy.name = name;
+  copy.createdAt = now();
+  copy.updatedAt = copy.createdAt;
+  copy.starred = false;
+  store.repos[id] = copy;
+  await saveStore(vfs, store);
+  await vfs.flush().catch(() => undefined);
+  return resultFor(vfs, store, id, `Duplicated '${source.name}' as '${name}'.`);
+}
+
+async function handleMkdir(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'mkdir' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const dir = cleanRel(req.dir);
+  assertHomeReserved(repo, dir);
+  const name = validateNewName(req.name, 'folder');
+  if (!dir && repo.id === HOME_REPO_ID && name.toLowerCase() === 'repos') fail("The name 'repos' is managed by the IDE.");
+  const parentPath = fullRepoPath(repo, dir);
+  const parent = vfs.tree.lookup(parentPath);
+  if (!parent) fail(`No folder called '${dir || '/'}'.`);
+  if (parent.type !== 'dir') fail(`'${dir}' is a file, not a folder.`);
+  if (vfs.tree.childByName(parent.id, name)) fail(`A file or folder called '${name}' already exists here.`);
+  await vfs.mkdirs(`${parentPath}/${name}`);
+  repo.updatedAt = now();
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Created folder '${dir ? `${dir}/` : ''}${name}'.`);
+}
+
+async function handleRenamePath(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'renamePath' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const rel = cleanRel(req.path);
+  if (!rel) fail('The repository root cannot be renamed here. Use repository settings.');
+  assertHomeReserved(repo, rel);
+  const node = vfs.tree.lookup(fullRepoPath(repo, rel));
+  if (!node) fail(`No file or folder called '${rel}'.`);
+  const newName = validateNewName(req.newName, node.type === 'dir' ? 'folder' : 'file');
+  const parentPath = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+  if (!parentPath && repo.id === HOME_REPO_ID && newName.toLowerCase() === 'repos') fail("The name 'repos' is managed by the IDE.");
+  if (newName === node.name) return resultFor(vfs, store, repo.id, 'Nothing to rename.');
+  const parent = vfs.tree.lookup(fullRepoPath(repo, parentPath));
+  if (parent && vfs.tree.childByName(parent.id, newName)) fail(`A file or folder called '${newName}' already exists here.`);
+  await vfs.apply([{ op: 'put', node: { ...node, name: newName, modifiedAt: now() } }]);
+  repo.updatedAt = now();
+  await saveStore(vfs, store);
+  const newRel = parentPath ? `${parentPath}/${newName}` : newName;
+  return resultFor(vfs, store, repo.id, `Renamed '${rel}' to '${newRel}'.`);
+}
+
+async function handleDeletePath(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'deletePath' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const rel = cleanRel(req.path);
+  if (!rel) fail('The repository root cannot be deleted here. Use repository settings.');
+  assertHomeReserved(repo, rel);
+  const node = vfs.tree.lookup(fullRepoPath(repo, rel));
+  if (!node) fail(`No file or folder called '${rel}'.`);
+  await vfs.apply(vfs.deleteOps(node));
+  await vfs.flush().catch(() => undefined);
+  repo.updatedAt = now();
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Deleted '${rel}'.`);
+}
+
+async function handleCommit(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'commit' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const message = cleanMessage(req.message);
+  ensureMain(repo);
+  const branch = repo.branches[repo.currentBranch]!;
+  const before = branch.snapshot ?? {};
+  const after = await captureSnapshot(vfs, repo);
+  const diff = diffSnapshots(before, after);
+  if (!diff.changes.length) fail('Nothing to commit: the working tree is clean.');
+  const commit = addCommit(repo, branch.name, message, branch.head, diff, after);
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Committed ${commit.id} to ${branch.name}: ${message} (${diff.files} file${diff.files === 1 ? '' : 's'}, +${diff.added} -${diff.removed}).`);
+}
+
+async function handleCommitDetail(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'commitDetail' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const record = repo.commits.find((c) => c.id === req.commitId);
+  if (!record) fail(`No commit called '${req.commitId}'.`);
+  const detail: IdeCommitDetail = { commit: stripCommit(record), diffs: record.diffs };
+  const result = await resultFor(vfs, store, repo.id);
+  result.commitDetail = detail;
+  return result;
+}
+
+async function handleBranchCreate(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'branchCreate' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const name = validateBranchName(req.name);
+  if (repo.branches[name]) fail(`A branch called '${name}' already exists.`);
+  const current = repo.branches[repo.currentBranch]!;
+  repo.branches[name] = { name, createdAt: now(), head: current.head, snapshot: cloneJson(current.snapshot ?? {}) };
+  repo.currentBranch = name;
+  repo.updatedAt = now();
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Created branch '${name}' from '${current.name}' and switched to it.`);
+}
+
+async function handleBranchSwitch(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'branchSwitch' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  if (!repo.branches[req.name]) fail(`No branch called '${req.name}'.`);
+  if (repo.currentBranch === req.name) return resultFor(vfs, store, repo.id, `Already on branch '${req.name}'.`);
+  repo.currentBranch = req.name;
+  repo.updatedAt = now();
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Switched to branch '${req.name}'. Working files are shared between branches in this local IDE.`);
+}
+
+async function handleIssueCreate(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'issueCreate' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const title = cleanMessage(req.title, 'issue title', 160);
+  const labels = (req.labels ?? []).filter((l) => ALLOWED_LABELS.includes(l)).slice(0, ALLOWED_LABELS.length);
+  const t = now();
+  const issue: IdeIssue = {
+    number: repo.nextIssue++,
+    title,
+    body: (req.body ?? '').trim().slice(0, 5000),
+    state: 'open',
+    labels,
+    author: 'user',
+    createdAt: t,
+    updatedAt: t,
+    comments: [],
+  };
+  repo.issues.push(issue);
+  repo.updatedAt = t;
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Opened issue #${issue.number}: ${title}`);
+}
+
+async function handleIssueComment(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'issueComment' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const issue = repo.issues.find((i) => i.number === req.number);
+  if (!issue) fail(`No issue #${req.number}.`);
+  addComment(issue.comments, req.body);
+  issue.updatedAt = now();
+  repo.updatedAt = issue.updatedAt;
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Commented on issue #${issue.number}.`);
+}
+
+async function handleIssueState(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'issueState' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const issue = repo.issues.find((i) => i.number === req.number);
+  if (!issue) fail(`No issue #${req.number}.`);
+  issue.state = req.state;
+  issue.updatedAt = now();
+  repo.updatedAt = issue.updatedAt;
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `${req.state === 'closed' ? 'Closed' : 'Reopened'} issue #${issue.number}.`);
+}
+
+async function handlePrCreate(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'prCreate' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const title = cleanMessage(req.title, 'pull request title', 160);
+  const base = repo.branches[req.base];
+  const head = repo.branches[req.head];
+  if (!base) fail(`No branch called '${req.base}'.`);
+  if (!head) fail(`No branch called '${req.head}'.`);
+  if (req.base === req.head) fail('Choose two different branches for a pull request.');
+  if (head.head === base.head) fail(`No commits between '${base.name}' and '${head.name}'. Commit to '${head.name}' first.`);
+  const diff = diffSnapshots(base.snapshot ?? {}, head.snapshot ?? {});
+  if (!diff.changes.length) fail(`No changes to compare between '${base.name}' and '${head.name}'.`);
+  const t = now();
+  const pr: IdePullRequest = {
+    number: repo.nextPr++,
+    title,
+    body: (req.body ?? '').trim().slice(0, 5000),
+    state: 'open',
+    head: head.name,
+    base: base.name,
+    author: 'user',
+    createdAt: t,
+    updatedAt: t,
+    comments: [],
+    files: diff.files,
+    added: diff.added,
+    removed: diff.removed,
+    changes: diff.changes,
+  };
+  repo.prs.push(pr);
+  repo.updatedAt = t;
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Opened pull request #${pr.number}: ${title}`);
+}
+
+async function handlePrComment(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'prComment' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const pr = repo.prs.find((p) => p.number === req.number);
+  if (!pr) fail(`No pull request #${req.number}.`);
+  addComment(pr.comments, req.body);
+  pr.updatedAt = now();
+  repo.updatedAt = pr.updatedAt;
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Commented on pull request #${pr.number}.`);
+}
+
+async function handlePrAction(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'prAction' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const pr = repo.prs.find((p) => p.number === req.number);
+  if (!pr) fail(`No pull request #${req.number}.`);
+  const t = now();
+  if (req.action === 'merge') {
+    if (pr.state !== 'open') fail(`Pull request #${pr.number} is not open.`);
+    const base = repo.branches[pr.base];
+    const head = repo.branches[pr.head];
+    if (!base) fail(`The base branch '${pr.base}' no longer exists.`);
+    if (!head) fail(`The head branch '${pr.head}' no longer exists.`);
+    const diff = diffSnapshots(base.snapshot ?? {}, head.snapshot ?? {});
+    const message = `Merge pull request #${pr.number} from ${pr.head} into ${pr.base}`;
+    addCommit(repo, base.name, message, base.head, diff, cloneJson(head.snapshot ?? {}));
+    pr.state = 'merged';
+    pr.mergedAt = t;
+    pr.updatedAt = t;
+    pr.files = diff.files;
+    pr.added = diff.added;
+    pr.removed = diff.removed;
+    pr.changes = diff.changes;
+    repo.updatedAt = t;
+    await saveStore(vfs, store);
+    return resultFor(vfs, store, repo.id, `Merged pull request #${pr.number} into '${pr.base}'.`);
+  }
+  if (req.action === 'close') {
+    if (pr.state !== 'open') fail(`Pull request #${pr.number} is not open.`);
+    pr.state = 'closed';
+    pr.updatedAt = t;
+    repo.updatedAt = t;
+    await saveStore(vfs, store);
+    return resultFor(vfs, store, repo.id, `Closed pull request #${pr.number}.`);
+  }
+  if (pr.state !== 'closed') fail(`Pull request #${pr.number} is not closed.`);
+  pr.state = 'open';
+  pr.updatedAt = t;
+  repo.updatedAt = t;
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Reopened pull request #${pr.number}.`);
+}
+
+async function handleReleaseCreate(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'releaseCreate' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const tag = (req.tag ?? '').trim();
+  if (!tag) fail('Type a tag for the release.');
+  if (tag.length > 40 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(tag)) fail("That tag can't be used. Use letters, numbers, dots, dashes or underscores.");
+  if (repo.releases.some((r) => r.tag.toLowerCase() === tag.toLowerCase())) fail(`A release for tag '${tag}' already exists.`);
+  const commitId = req.commitId || repo.branches[repo.currentBranch]?.head || null;
+  if (commitId && !repo.commits.some((c) => c.id === commitId)) fail(`No commit called '${commitId}'.`);
+  const release: IdeRelease = {
+    id: `rel-${hexId(10)}`,
+    tag,
+    title: (req.title ?? '').trim().slice(0, 160) || tag,
+    body: (req.body ?? '').trim().slice(0, 5000),
+    at: now(),
+    author: 'user',
+    commitId,
+  };
+  repo.releases.push(release);
+  repo.updatedAt = release.at;
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Published release ${tag}.`);
+}
+
+async function handleRunChecks(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'runChecks' }>): Promise<IdeResult> {
+  const repo = needRepo(store, req.repoId);
+  const checks = await runRepoChecks(vfs, repo);
+  const run: IdeWorkflowRun = {
+    id: `run-${hexId(10)}`,
+    number: repo.nextRun++,
+    title: 'Checks',
+    at: now(),
+    conclusion: checks.conclusion,
+    results: checks.results,
+  };
+  repo.runs.push(run);
+  repo.updatedAt = run.at;
+  await saveStore(vfs, store);
+  return resultFor(vfs, store, repo.id, `Checks #${run.number} completed: ${run.conclusion}.`);
+}
+
+export async function ideAction(vfs: Vfs | null, req: IdeRequest): Promise<IdeResult> {
+  if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
+  try {
+    const store = await loadStore(vfs);
+    switch (req.type) {
+      case 'state':
+        return { ok: true, state: stateView(vfs, store) };
+      case 'tree': {
+        const repo = needRepo(store, req.repoId);
+        return { ok: true, tree: await treeViewWithReadme(vfs, repo), repo: repoView(vfs, repo), state: stateView(vfs, store) };
+      }
+      case 'repoView': {
+        const repo = needRepo(store, req.repoId);
+        return { ok: true, repo: repoView(vfs, store.repos[repo.id]!), state: stateView(vfs, store) };
+      }
+      case 'createRepo':
+        return await handleCreateRepo(vfs, store, req);
+      case 'updateRepo':
+        return await handleUpdateRepo(vfs, store, req);
+      case 'deleteRepo':
+        return await handleDeleteRepo(vfs, store, req);
+      case 'duplicateRepo':
+        return await handleDuplicateRepo(vfs, store, req);
+      case 'mkdir':
+        return await handleMkdir(vfs, store, req);
+      case 'renamePath':
+        return await handleRenamePath(vfs, store, req);
+      case 'deletePath':
+        return await handleDeletePath(vfs, store, req);
+      case 'commit':
+        return await handleCommit(vfs, store, req);
+      case 'commitDetail':
+        return await handleCommitDetail(vfs, store, req);
+      case 'branchCreate':
+        return await handleBranchCreate(vfs, store, req);
+      case 'branchSwitch':
+        return await handleBranchSwitch(vfs, store, req);
+      case 'issueCreate':
+        return await handleIssueCreate(vfs, store, req);
+      case 'issueComment':
+        return await handleIssueComment(vfs, store, req);
+      case 'issueState':
+        return await handleIssueState(vfs, store, req);
+      case 'prCreate':
+        return await handlePrCreate(vfs, store, req);
+      case 'prComment':
+        return await handlePrComment(vfs, store, req);
+      case 'prAction':
+        return await handlePrAction(vfs, store, req);
+      case 'releaseCreate':
+        return await handleReleaseCreate(vfs, store, req);
+      case 'runChecks':
+        return await handleRunChecks(vfs, store, req);
+      default:
+        return { ok: false, error: 'Unknown IDE request.' };
+    }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// Keep helper exported for tests and future UI use.
+export { validateRepoName, validateBranchName, lineDiffStats, diffSnapshots };

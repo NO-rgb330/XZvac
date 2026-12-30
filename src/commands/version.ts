@@ -1,13 +1,15 @@
 import type { Ctx } from '../shell/context';
+import { activeVersion, findBuild } from '../shell/builds';
 
 export default {
   async run(ctx: Ctx): Promise<number> {
-    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
+    const v = activeVersion(ctx.vfs);
+    const saved = findBuild(v);
     const hash = typeof __BUILD_HASH__ !== 'undefined' ? __BUILD_HASH__ : 'dev';
     const date = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '';
     const info = await ctx.ui.clientInfo();
     const rows: Array<[string, string]> = [
-      ['Build', `${hash}${date ? ` (${date})` : ''}`],
+      ['Build', `${hash}${date ? ` (${date})` : ''}${saved ? ` | saved build ${saved.label} (${saved.date})` : ''}`],
       ['xterm.js', '6.0.0'],
       ['Chrome', info.chrome],
       ['Cross-origin isolated', String(typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated)],

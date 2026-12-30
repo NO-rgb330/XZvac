@@ -12,7 +12,7 @@ export type BiosEnv = SetupEnv;
 export async function runBiosFlow(env: BiosEnv, req: BiosRequest): Promise<BiosResult> {
   try {
     if (req.mode === 'quick') {
-      const quick = await quickPostText(env);
+      const quick = await quickPostText(env, req.version);
       return { ok: true, results: quick.results, text: quick.text, saveLog: true };
     }
     const res = await runSetup(env, { theme: req.theme });
