@@ -174,7 +174,7 @@ export async function buildUserBackup(ctx: Ctx): Promise<ZipBuildResult> {
   const manifest: BackupManifest = {
     format: 'xzvac-backup',
     version: 1,
-    app: `XZvac ${typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0'}`,
+    app: `XZvac ${typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2'}`,
     createdAt: new Date().toISOString(),
     root: 'home/user',
     files: files.map((f) => ({ path: f.name, size: f.node.size, mime: f.node.mime, modifiedAt: f.node.modifiedAt })),
@@ -247,7 +247,7 @@ export async function buildFullBackup(ctx: Ctx): Promise<ZipBuildResult> {
   const manifest = {
     format: 'xzvac-full-backup',
     version: 1,
-    app: `XZvac ${typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0'}`,
+    app: `XZvac ${typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2'}`,
     createdAt,
     files: manifestFiles,
     extraBlobs,

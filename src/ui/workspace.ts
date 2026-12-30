@@ -1,6 +1,5 @@
-import type { CoreApi, TabOpenResult, TabSummaryResult, TabTextFile, ToolTabKind } from '../shell/protocol';
-import { formatBytes } from '../shell/format';
-import type { ToolController } from './tool';
+import type { CoreApi, TabOpenResult, TabSummaryResult, ToolTabKind } from '../shell/protocol';
+import type { NotepadController, PromptBufferState, ToolController } from './tool';
 
 function byId<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -35,266 +34,6 @@ export interface Workspace {
   shutdown(): void;
 }
 
-// ---------------------------------------------------------------------------- Notepad tab
-
-class NotepadTab implements ToolController {
-  readonly kind = 'notepad' as const;
-  readonly title = 'Notepad';
-
-  private readonly filesEl = byId('nt-files');
-  private readonly emptyEl = byId('nt-empty');
-  private readonly nameEl = byId<HTMLInputElement>('nt-name');
-  private readonly stateEl = byId('nt-state');
-  private readonly textEl = byId<HTMLTextAreaElement>('nt-text');
-  private readonly saveBtn = byId<HTMLButtonElement>('nt-save');
-  private readonly reloadBtn = byId<HTMLButtonElement>('nt-reload');
-  private readonly newBtn = byId<HTMLButtonElement>('nt-new');
-  private readonly msgEl = byId('nt-msg');
-  private readonly posEl = byId('nt-pos');
-  private readonly encEl = byId('nt-enc');
-  private readonly eolEl = byId('nt-eol');
-
-  private files: TabTextFile[] = [];
-  private doc: { path: string; name: string; eol: '\n' | '\r\n'; bom: boolean; readOnly: boolean } | null = null;
-  private dirty = false;
-  private busy = false;
-
-  constructor(
-    private readonly core: CoreApi,
-    private readonly onDirty: (dirty: boolean) => void,
-  ) {
-    this.saveBtn.addEventListener('click', () => void this.save());
-    this.reloadBtn.addEventListener('click', () => void this.reload());
-    this.newBtn.addEventListener('click', () => this.newFile());
-    this.textEl.addEventListener('input', () => {
-      if (this.doc?.readOnly) return;
-      this.setDirty(true);
-      this.updatePos();
-    });
-    for (const ev of ['keyup', 'click', 'select'] as const) this.textEl.addEventListener(ev, () => this.updatePos());
-    this.textEl.addEventListener('keydown', (e) => this.onKeyDown(e));
-    this.updateState();
-    this.updatePos();
-  }
-
-  private msg(text: string, err = false): void {
-    this.msgEl.textContent = text;
-    this.msgEl.classList.toggle('err', err);
-  }
-
-  private setDirty(v: boolean): void {
-    if (this.dirty === v) return;
-    this.dirty = v;
-    this.onDirty(v);
-    this.updateState();
-  }
-
-  private readOnly(): boolean {
-    return this.doc?.readOnly === true;
-  }
-
-  private updateState(): void {
-    this.stateEl.textContent = this.doc === null ? 'New file' : this.doc.readOnly ? 'Read only' : this.dirty ? 'Modified' : 'Saved';
-    this.nameEl.readOnly = this.doc !== null;
-    this.textEl.readOnly = this.readOnly();
-    this.saveBtn.disabled = this.readOnly() || this.busy;
-  }
-
-  private updatePos(): void {
-    const ta = this.textEl;
-    const before = ta.value.slice(0, ta.selectionStart);
-    const line = before.split('\n').length;
-    const lastNl = before.lastIndexOf('\n');
-    this.posEl.textContent = `Ln ${line}, Col ${before.length - lastNl}`;
-  }
-
-  private updateEnc(): void {
-    this.encEl.textContent = this.doc?.bom ? 'UTF-8 BOM' : 'UTF-8';
-    this.eolEl.textContent = this.doc?.eol === '\r\n' ? 'CRLF' : 'LF';
-  }
-
-  private onKeyDown(e: KeyboardEvent): void {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      e.stopPropagation();
-      void this.save();
-      return;
-    }
-    if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && !this.readOnly()) {
-      e.preventDefault();
-      const ta = this.textEl;
-      ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end');
-      this.setDirty(true);
-      this.updatePos();
-    }
-  }
-
-  private renderList(): void {
-    this.filesEl.replaceChildren();
-    this.emptyEl.hidden = this.files.length > 0;
-    for (const f of this.files) {
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'tool-item';
-      item.setAttribute('role', 'option');
-      item.setAttribute('aria-selected', this.doc?.path === f.path ? 'true' : 'false');
-      if (this.doc?.path === f.path) item.classList.add('active');
-      const name = document.createElement('span');
-      name.textContent = f.name;
-      const rel = f.path.replace(/^\/home\/user\//, '');
-      const sub = document.createElement('small');
-      sub.textContent = `${rel} | ${formatBytes(f.size)}${f.readOnly ? ' | read-only' : ''}`;
-      item.append(name, sub);
-      item.addEventListener('click', () => void this.openFile(f.path));
-      this.filesEl.append(item);
-    }
-  }
-
-  async refreshList(): Promise<void> {
-    try {
-      this.files = await this.core.tabListText();
-    } catch {
-      this.files = [];
-      this.msg('Could not list your text files.', true);
-    }
-    this.renderList();
-  }
-
-  onShow(): void {
-    void this.refreshList();
-    this.updateState();
-  }
-
-  onHide(): void {
-    /* nothing to pause; edits stay in the textarea */
-  }
-
-  private async openFile(path: string): Promise<void> {
-    if (this.busy) return;
-    if (this.dirty && !confirm('Discard the unsaved changes in this tab?')) return;
-    this.busy = true;
-    try {
-      const res = await this.core.tabReadText(path);
-      if (!res.ok) {
-        this.msg(res.error, true);
-        return;
-      }
-      this.doc = { path: res.path, name: res.name, eol: res.eol, bom: res.bom, readOnly: res.readOnly };
-      this.textEl.value = res.text;
-      this.nameEl.value = res.name;
-      this.textEl.scrollTop = 0;
-      this.textEl.setSelectionRange(0, 0);
-      this.setDirty(false);
-      this.updateState();
-      this.updateEnc();
-      this.updatePos();
-      this.renderList();
-      this.msg(res.readOnly ? `Opened ${res.name} (over 2 MB, so it opens read-only).` : `Opened ${res.name} (${formatBytes(res.size)}).`);
-      this.textEl.focus();
-    } catch {
-      this.msg('The file could not be opened.', true);
-    } finally {
-      this.busy = false;
-      this.updateState();
-    }
-  }
-
-  private newFile(): void {
-    if (this.dirty && !confirm('Discard the unsaved changes in this tab?')) return;
-    this.doc = null;
-    this.textEl.value = '';
-    this.nameEl.value = 'untitled.txt';
-    this.setDirty(false);
-    this.updateState();
-    this.updateEnc();
-    this.updatePos();
-    this.renderList();
-    this.msg('New file. Type a name, then Save (Ctrl+S).');
-    this.nameEl.focus();
-    this.nameEl.select();
-  }
-
-  private async reload(): Promise<void> {
-    if (!this.doc) {
-      this.msg('Nothing to reload: this is a new file.');
-      return;
-    }
-    if (this.dirty && !confirm('Reload the file and lose your unsaved changes?')) return;
-    this.setDirty(false);
-    await this.openFile(this.doc.path);
-  }
-
-  private async save(): Promise<void> {
-    if (this.busy) return;
-    if (this.readOnly()) {
-      this.msg('This file is over 2 MB, so it opens read-only.', true);
-      return;
-    }
-    const doc = this.doc;
-    const name = doc ? doc.name : this.nameEl.value.trim();
-    if (!doc && !name) {
-      this.msg('Type a file name first.', true);
-      this.nameEl.focus();
-      return;
-    }
-    const eol = doc?.eol ?? '\n';
-    const bom = doc?.bom ?? false;
-    this.busy = true;
-    this.updateState();
-    try {
-      const res = await this.core.tabWriteText(doc ? doc.path : null, name, this.textEl.value, eol, bom);
-      if (!res.ok) {
-        this.msg(res.error, true);
-        return;
-      }
-      this.doc = { path: res.path, name: res.name, eol, bom, readOnly: false };
-      this.nameEl.value = res.name;
-      this.setDirty(false);
-      this.msg(`Saved ${res.name} (${formatBytes(res.size)}).`);
-      await this.refreshList();
-    } catch {
-      this.msg('The file could not be saved.', true);
-    } finally {
-      this.busy = false;
-      this.updateState();
-      this.updateEnc();
-      this.textEl.focus();
-    }
-  }
-
-  requestClose(): boolean {
-    if (this.dirty && !confirm(`Close Notepad? Unsaved changes to '${this.doc?.name ?? this.nameEl.value}' will be lost.`)) {
-      return false;
-    }
-    this.busy = false;
-    this.doc = null;
-    this.dirty = false;
-    this.onDirty(false);
-    this.textEl.value = '';
-    this.nameEl.value = 'untitled.txt';
-    this.msg('');
-    this.renderList();
-    this.updateState();
-    return true;
-  }
-
-  focus(): void {
-    this.textEl.focus();
-  }
-
-  /** Current buffer for the Context Prompt Builder; null when nothing is open. */
-  promptState(): { path: string; text: string; cursorLine: number } | null {
-    const text = this.textEl.value;
-    if (this.doc === null && !text) return null;
-    const cursorLine = text.slice(0, this.textEl.selectionStart).split('\n').length;
-    return { path: this.doc?.path ?? '', text, cursorLine };
-  }
-
-  shutdown(): void {
-    /* nothing global to release */
-  }
-}
-
 // ---------------------------------------------------------------------------- Summariser tab
 
 class SummariserTab implements ToolController {
@@ -317,7 +56,7 @@ class SummariserTab implements ToolController {
 
   constructor(
     private readonly core: CoreApi,
-    private readonly notepadState: () => { path: string; text: string; cursorLine: number } | null,
+    private readonly notepadState: () => PromptBufferState | null,
   ) {
     this.refreshBtn.addEventListener('click', () => void this.load(false));
     this.refresh2Btn.addEventListener('click', () => void this.load(false));
@@ -487,6 +226,7 @@ class WorkspaceImpl implements Workspace {
     summariser: byId('tab-summariser'),
   };
   private readonly tools: Partial<Record<ToolTabKind, ToolController>>;
+  private notepad: NotepadController | undefined;
   private readonly toolTabEls: Partial<Record<ToolTabKind, HTMLElement>> = {};
   private readonly toolTabButtons: Partial<Record<ToolTabKind, HTMLButtonElement>> = {};
   private order: Array<'cmd' | ToolTabKind> = ['cmd'];
@@ -494,10 +234,8 @@ class WorkspaceImpl implements Workspace {
 
   constructor(private readonly opts: WorkspaceOptions) {
     document.body.dataset.tab = 'cmd';
-    const notepad = new NotepadTab(opts.core, opts.onDirtyChange);
     this.tools = {
-      notepad,
-      summariser: new SummariserTab(opts.core, () => notepad.promptState()),
+      summariser: new SummariserTab(opts.core, () => this.notepad?.promptState() ?? null),
     };
     this.cmdTab.addEventListener('click', () => this.activate('cmd'));
     for (const btn of Array.from(this.menu.querySelectorAll<HTMLButtonElement>('button[data-tab]'))) {
@@ -522,10 +260,19 @@ class WorkspaceImpl implements Workspace {
     }, true);
   }
 
-  /** The media player lives in its own lazy chunk (code + CSS) and loads on first use. */
+  /** Notepad and the media player live in their own lazy chunks (code + CSS) and load on first use. */
   private async ensureTool(kind: ToolTabKind): Promise<ToolController | undefined> {
     const existing = this.tools[kind];
     if (existing) return existing;
+    if (kind === 'notepad') {
+      const { NotepadTab } = await import('./notepad/notepad-tab');
+      const already = this.tools.notepad;
+      if (already) return already;
+      const tool = new NotepadTab(this.opts.core, this.opts.onDirtyChange);
+      this.tools.notepad = tool;
+      this.notepad = tool;
+      return tool;
+    }
     if (kind === 'media') {
       const { MediaTab } = await import('./media-tab');
       const tool = new MediaTab(this.opts.core);

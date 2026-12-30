@@ -15,10 +15,12 @@ import type { Inode } from '../vfs/types';
 import { SYS_IDS } from '../vfs/types';
 import { validName } from '../vfs/names';
 import { loadText } from '../commands/textutil';
+import { detectLanguage } from '../lib/languages';
 
 const HOME_DIR = '/home/user';
-const TAB_TEXT_LIMIT = 8 * 1024 * 1024;
-const TAB_READ_ONLY_OVER = 2 * 1024 * 1024;
+/** The Notepad tab handles big files; cap only at 64 MB to keep memory bounded. */
+const TAB_TEXT_LIMIT = 64 * 1024 * 1024;
+const LANGUAGE_SAMPLE = 8192;
 const TEXT_EXT = /\.(txt|text|md|markdown|json|jsonc|csv|tsv|log|ini|cfg|conf|yml|yaml|toml|xml|html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|c|h|cc|cpp|hpp|java|kt|swift|php|sh|bash|zsh|bat|cmd|ps1|sql|srt|vtt|xzc)$/i;
 const TEXT_MIME = /^(text\/|application\/(json|xml|javascript|x-sh|toml|yaml|x-yaml|sql))/i;
 const AUDIO_EXT = /\.(mp3|wav|wave|ogg|oga|m4a|aac|flac|opus|weba?)$/i;
@@ -76,7 +78,13 @@ export async function tabListText(vfs: Vfs | null): Promise<TabTextFile[]> {
   for (const n of vfs.tree.descendants(home.id)) {
     if (n.type !== 'file') continue;
     if (!TEXT_EXT.test(n.name) && !TEXT_MIME.test(n.mime || '')) continue;
-    out.push({ path: vfs.tree.pathOf(n.id), name: n.name, size: n.size, readOnly: n.size > TAB_READ_ONLY_OVER });
+    out.push({
+      path: vfs.tree.pathOf(n.id),
+      name: n.name,
+      size: n.size,
+      readOnly: false,
+      language: detectLanguage(n.name).id,
+    });
   }
   out.sort((a, b) => a.path.localeCompare(b.path));
   return out.slice(0, 500);
@@ -88,11 +96,12 @@ export async function tabReadText(vfs: Vfs | null, path: string): Promise<TabRea
   if (!node) return { ok: false, error: `No file called '${path.replace(/^\/home\/user\//, '')}'.` };
   if (node.type !== 'file') return { ok: false, error: `'${node.name}' is a folder.` };
   if (node.size > TAB_TEXT_LIMIT) {
-    return { ok: false, error: `'${node.name}' is too big to edit here (over 8 MB). Use 'more ${node.name}' in the command line.` };
+    return { ok: false, error: `'${node.name}' is too big to edit here (over 64 MB). Use 'more ${node.name}' in the command line.` };
   }
   try {
     const tf = await loadText(vfs, node, { maxBytes: TAB_TEXT_LIMIT });
-    return { ok: true, path, name: node.name, text: tf.text, eol: tf.eol, bom: tf.bom, readOnly: node.size > TAB_READ_ONLY_OVER, size: node.size };
+    const language = detectLanguage(node.name, tf.text.slice(0, LANGUAGE_SAMPLE)).id;
+    return { ok: true, path, name: node.name, text: tf.text, eol: tf.eol, bom: tf.bom, readOnly: false, size: node.size, language };
   } catch (e) {
     return { ok: false, error: (e as Error)?.message ?? String(e) };
   }
@@ -120,7 +129,9 @@ export async function tabWriteText(
       const node = tabNode(vfs, path);
       if (!node) return { ok: false, error: `No file called '${path.replace(/^\/home\/user\//, '')}'.` };
       if (node.type !== 'file') return { ok: false, error: `'${node.name}' is a folder.` };
-      if (node.size > TAB_READ_ONLY_OVER) return { ok: false, error: `'${node.name}' is over 2 MB, so it opens read-only.` };
+      if (blob.size > TAB_TEXT_LIMIT) {
+        return { ok: false, error: `'${node.name}' is over 64 MB, so it cannot be saved from the Notepad tab.` };
+      }
       const updated = await vfs.replaceContent(node, blob, { mime: 'text/plain' });
       await vfs.flush().catch(() => undefined);
       return { ok: true, path: vfs.tree.pathOf(updated.id), name: updated.name, size: updated.size };

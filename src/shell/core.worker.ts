@@ -18,7 +18,7 @@ import type { Op, StoredSnapshot } from '../vfs/types';
 import { SYS_IDS, ROOT_ID } from '../vfs/types';
 import { textCache } from '../vfs/textcache';
 
-const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
 const HISTORY_MAX = 1000;
 
 let main: MainApi | null = null;

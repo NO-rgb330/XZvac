@@ -83,12 +83,14 @@ export interface TabTextFile {
   path: string;
   name: string;
   size: number;
-  /** Files over 2 MB open read-only in the tab. */
+  /** Kept for compatibility: Notepad tab files are always editable now. */
   readOnly: boolean;
+  /** Language id detected from the file name/extension (see src/lib/languages.ts). */
+  language: string;
 }
 
 export type TabReadText =
-  | { ok: true; path: string; name: string; text: string; eol: '\n' | '\r\n'; bom: boolean; readOnly: boolean; size: number }
+  | { ok: true; path: string; name: string; text: string; eol: '\n' | '\r\n'; bom: boolean; readOnly: boolean; size: number; language: string }
   | { ok: false; error: string };
 
 export type TabWriteText =
@@ -114,6 +116,24 @@ export interface TabSnapshotInfo {
   files: number;
 }
 
+export interface PromptAnalysisSummary {
+  headline: string;
+  summary: string;
+  riskGrade: 'low' | 'medium' | 'high' | 'critical';
+  riskScore: number;
+  confidence: 'low' | 'medium' | 'high';
+  primaryIntent: string;
+  breaking: boolean;
+  commitSubject: string;
+  commitHeader: string;
+  commitConfidence: 'low' | 'medium' | 'high';
+  commitReasons: string[];
+  reviewFocus: Array<{ priority: 'p0' | 'p1' | 'p2' | 'p3'; path: string; line?: number; title: string; reason: string }>;
+  testCount: number;
+  dependencyCount: number;
+  approximate: boolean;
+}
+
 export interface TabSummaryResult {
   ok: boolean;
   text: string;
@@ -127,6 +147,14 @@ export interface TabSummaryResult {
   issues: string[];
   snapshots: TabSnapshotInfo[];
   at: number;
+  /** Risk grade from the deterministic analysis (when there is something to analyse). */
+  riskGrade?: 'low' | 'medium' | 'high' | 'critical';
+  riskScore?: number;
+  /** Full generated commit message (header + body + footer). */
+  commitMessage?: string;
+  commitHeader?: string;
+  commitConfidence?: 'low' | 'medium' | 'high';
+  breaking?: boolean;
 }
 
 export type TabCommitResult =
@@ -259,6 +287,8 @@ export interface PromptData {
   contextLines: number;
   testChanged: boolean;
   truncated?: string;
+  /** Compact deterministic analysis summary (risk, intent, commit plan, review focus). */
+  analysis?: PromptAnalysisSummary;
 }
 
 export interface PromptBuildOptions {

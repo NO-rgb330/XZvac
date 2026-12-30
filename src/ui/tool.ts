@@ -11,3 +11,15 @@ export interface ToolController {
   focus(): void;
   shutdown(): void;
 }
+
+/** The open Notepad buffer as seen by the Context Prompt Builder. */
+export interface PromptBufferState {
+  path: string;
+  text: string;
+  cursorLine: number;
+}
+
+export interface NotepadController extends ToolController {
+  /** Current buffer; null when nothing is open. */
+  promptState(): PromptBufferState | null;
+}

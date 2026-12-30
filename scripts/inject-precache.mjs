@@ -8,7 +8,9 @@ const walk = (dir) =>
 const files = walk('dist')
   .map((f) => './' + relative('dist', f).replaceAll('\\', '/'))
   // sw.js caches itself too, so the verify worker can read the precache list offline.
-  .filter((f) => !f.endsWith('.map'))
+  // Grammar bundles for syntax highlighting are loaded on demand by the smart file
+  // system and cached at runtime; precaching them would preload every language.
+  .filter((f) => !f.endsWith('.map') && !f.includes('/assets/xz-lang-'))
   .sort();
 
 const swPath = 'dist/sw.js';

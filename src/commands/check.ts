@@ -32,7 +32,7 @@ export function checkReport(results: CheckResult[], version: string): Record<str
 }
 
 export async function saveCheckReport(ctx: Ctx, results: CheckResult[]): Promise<void> {
-  const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
+  const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
   const text = JSON.stringify(checkReport(results, version), null, 2) + '\n';
   const logs = ctx.vfs.tree.get(SYS_IDS.logs) ?? ctx.vfs.tree.lookup('/system/logs');
   const path = logs ? `${ctx.vfs.tree.pathOf(logs.id)}/syscheck.json` : '/system/logs/syscheck.json';
@@ -51,7 +51,7 @@ export default {
       throw new CliError(`The verify worker could not run the checks: ${(e as Error)?.message ?? String(e)}`);
     }
     const sum = summarize(results);
-    const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
+    const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
     const jsonText = JSON.stringify(checkReport(results, version), null, 2) + '\n';
 
     try {

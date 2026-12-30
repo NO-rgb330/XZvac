@@ -111,7 +111,7 @@ test('shows the skull splash, fades in the ANSI Shadow XZvac logo after 2 s, and
 
   expect(await page.evaluate(() => self.crossOriginIsolated)).toBe(true);
   const text = await bufferText(page);
-  expect(text).toContain('XZvac [Version 1.0.0]');
+  expect(text).toContain('XZvac [Version 1.0.2]');
   expect(text).toMatch(/C:\\home\\user>/);
   expect(text.toLowerCase()).not.toContain('welcome');
 
@@ -136,7 +136,7 @@ test('the one-time service-worker isolation reload does not replay the 5 s intro
   // No intro on this pass: the prompt is ready after boot, far sooner than the 5 s reveal.
   expect(elapsed).toBeLessThan(4000);
   await expect(page.locator('#splash')).toBeHidden();
-  await expect.poll(async () => bufferText(page), { timeout: 5000 }).toContain('XZvac [Version 1.0.0]');
+  await expect.poll(async () => bufferText(page), { timeout: 5000 }).toContain('XZvac [Version 1.0.2]');
   await expect.poll(async () => bufferText(page), { timeout: 5000 }).toMatch(/C:\\home\\user>/);
 });
 

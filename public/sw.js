@@ -82,7 +82,7 @@ self.addEventListener('fetch', (event) => {
       if (hit) return isolate(hit);
       try {
         const res = await fetch(req);
-        if (res.ok && url.pathname.includes('/assets/') && !url.pathname.includes('/llm-')) {
+        if (res.ok && (url.pathname.includes('/assets/') || url.pathname.includes('/shiki/')) && !url.pathname.includes('/llm-')) {
           event.waitUntil(cache.put(req, res.clone()));
         }
         return isolate(res);

@@ -1,0 +1,279 @@
+/* Notepad tab editor: flat cmd colours, 1px hard borders, IBM VGA text only. */
+
+#nt-editor {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: #0c0c0c;
+  overflow: hidden;
+}
+
+.nt-gutter {
+  position: relative;
+  flex: none;
+  width: calc(4ch + 16px);
+  overflow: hidden;
+  background: #0c0c0c;
+  border-right: 1px solid #1c1c1c;
+  color: #555555;
+  font: 16px/20px var(--vga);
+  text-align: right;
+  user-select: none;
+}
+
+.nt-gutter-inner {
+  position: absolute;
+  left: 0;
+  right: 6px;
+  top: 0;
+  will-change: transform;
+}
+
+.nt-ln {
+  height: 20px;
+  line-height: 20px;
+  white-space: pre;
+  color: #505050;
+}
+
+.nt-ln-active {
+  color: #d6d6d6;
+}
+
+#nt-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #0c0c0c;
+}
+
+#nt-editor #nt-text {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  resize: none;
+  outline: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: #ffffff;
+  font: 16px/20px var(--vga);
+  tab-size: 4;
+  white-space: pre;
+  overflow: auto;
+  z-index: 2;
+}
+
+#nt-editor #nt-text::selection {
+  background: rgba(43, 87, 154, 0.72);
+  color: transparent;
+}
+
+#nt-hl {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: transparent;
+  color: #cccccc;
+  font: 16px/20px var(--vga);
+  tab-size: 4;
+  white-space: pre;
+  z-index: 1;
+}
+
+.nt-hl-lines {
+  position: absolute;
+  left: 10px;
+  top: 8px;
+  will-change: transform;
+}
+
+.nt-hl-line {
+  height: 20px;
+  line-height: 20px;
+  white-space: pre;
+}
+
+.nt-hl-line span,
+.nt-row span {
+  white-space: pre;
+}
+
+/* Large-file mode: the textarea becomes an invisible input proxy. */
+#nt-editor.nt-large-on #nt-text {
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+#nt-large {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: #0c0c0c;
+}
+
+#nt-large-view {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  outline: 0;
+  background: #0c0c0c;
+  color: #cccccc;
+  font: 16px/20px var(--vga);
+  cursor: text;
+  overflow-anchor: none;
+}
+
+.nt-large-sizer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+.nt-large-rows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: #cccccc;
+  font: 16px/20px var(--vga);
+  font-variant-ligatures: none;
+  white-space: pre;
+  pointer-events: none;
+  will-change: top;
+}
+
+.nt-row {
+  height: 20px;
+  line-height: 20px;
+  white-space: pre;
+}
+
+.nt-large-sels {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.nt-sel {
+  position: absolute;
+  background: rgba(43, 87, 154, 0.65);
+  pointer-events: none;
+}
+
+.nt-large-caret {
+  position: absolute;
+  width: 2px;
+  height: 20px;
+  background: #ffffff;
+  pointer-events: none;
+  display: none;
+  z-index: 4;
+}
+
+#nt-large-view.focused .nt-large-caret {
+  display: block;
+  animation: nt-caret-blink 1.06s steps(1, end) infinite;
+}
+
+@keyframes nt-caret-blink {
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0; }
+}
+
+/* Find / replace / go-to bar: flat cmd strip under the toolbar. */
+.nt-findbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+  padding: 5px 10px;
+  background: #101010;
+  border-bottom: 1px solid #2a2a2a;
+  color: #cccccc;
+  font: 16px/1.1 var(--vga);
+}
+
+.nt-findbar[hidden] {
+  display: none;
+}
+
+.nt-findbar input[type="text"] {
+  width: 190px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid #444444;
+  background: #0c0c0c;
+  color: #eeeeee;
+  font: 16px/1.1 var(--vga);
+}
+
+.nt-findbar input.nt-goto {
+  width: 64px;
+}
+
+.nt-findbar button {
+  padding: 3px 8px;
+  border: 1px solid #555555;
+  background: #1a1a1a;
+  color: #dddddd;
+  font: 16px/1.1 var(--vga);
+  cursor: default;
+}
+
+.nt-findbar button:hover {
+  background: #2d2d2d;
+  color: #ffffff;
+}
+
+.nt-findbar button[aria-pressed="true"] {
+  background: #2b579a;
+  border-color: #3a6db8;
+  color: #ffffff;
+}
+
+.nt-findbar .nt-find-count {
+  color: #9a9a9a;
+  white-space: nowrap;
+}
+
+.nt-findbar .spacer {
+  flex: 1;
+}
+
+#nt-lang {
+  color: #61d6d6;
+}
+
+.nt-file-lang {
+  color: #6f6f6f;
+}
+
+.tool-item.active .nt-file-lang {
+  color: #d6e2f5;
+}
+
+.nt-title-lang {
+  color: #61d6d6;
+  white-space: nowrap;
+}

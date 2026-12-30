@@ -3,7 +3,7 @@ import { toDisplay } from '../shell/paths';
 
 export default {
   async run(ctx: Ctx): Promise<number> {
-    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
+    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
     const rows: Array<[string, string]> = [
       ['HOME', toDisplay('/home/user')],
       ['USER', 'user'],

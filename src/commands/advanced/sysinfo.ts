@@ -10,7 +10,7 @@ export default {
     const q = ctx.vfs.quota;
     await q.refresh();
     const counts = ctx.vfs.tree.counts();
-    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
+    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
     const hash = typeof __BUILD_HASH__ !== 'undefined' ? __BUILD_HASH__ : 'dev';
     const date = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '';
     const isolated = typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated;

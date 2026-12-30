@@ -35,6 +35,95 @@ function skullPlugin(): Plugin {
   };
 }
 
+const SHIKI_DEPS = new RegExp(
+  [
+    'node_modules[\\\\/]',
+    '(?:',
+    'shiki',
+    '|@shikijs',
+    '|@types[\\\\/]hast',
+    '|@types[\\\\/]unist',
+    '|oniguruma-to-es',
+    '|oniguruma-parser',
+    '|regex',
+    '|regex-recursion',
+    '|regex-utilities',
+    '|hast-util-[^\\\\/]+',
+    '|mdast-util-[^\\\\/]+',
+    '|micromark[^\\\\/]*',
+    '|property-information',
+    '|space-separated-tokens',
+    '|comma-separated-tokens',
+    '|html-void-elements',
+    '|stringify-entities',
+    '|character-entities[^\\\\/]*',
+    '|entities',
+    '|zwitch',
+    '|web-namespaces',
+    '|unist-util-[^\\\\/]+',
+    '|vfile[^\\\\/]*',
+    '|ccount',
+    '|escape-string-regexp',
+    '|longest-streak',
+    '|markdown-table',
+    '|decode-named-character-reference',
+    '|devlop',
+    ')',
+  ].join(''),
+);
+
+/**
+ * Keep the deterministic engine, the editor/Shiki runtime and each language grammar
+ * out of the command chunks and out of the boot graph. The groups only capture the
+ * modules they match directly, so a lazy chunk never drags unrelated modules with it.
+ */
+const SPLIT_GROUPS = [
+  {
+    debugName: 'xz-lang',
+    name: (id: string) => {
+      const norm = id.replaceAll('\\', '/');
+      const m = /(?:^|\/)node_modules\/@shikijs\/langs\/dist\/([^/]+)\.mjs$/.exec(norm);
+      return m ? `xz-lang-${m[1]}` : null;
+    },
+    includeDependenciesRecursively: false,
+    priority: 30,
+  },
+  {
+    name: 'xz-shiki',
+    test: SHIKI_DEPS,
+    includeDependenciesRecursively: false,
+    priority: 20,
+  },
+  {
+    name: 'xz-engine',
+    test: /[\\/]src[\\/]engine[\\/]/,
+    includeDependenciesRecursively: false,
+    priority: 20,
+  },
+  {
+    name: 'xz-notepad',
+    test: /[\\/]src[\\/]ui[\\/]notepad[\\/]/,
+    includeDependenciesRecursively: false,
+    priority: 20,
+  },
+  {
+    name: 'xz-format',
+    test: /[\\/]src[\\/]shell[\\/]format\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 20,
+  },
+  {
+    name: 'xz-languages',
+    test: /[\\/]src[\\/]lib[\\/]languages\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 20,
+  },
+];
+
+function chunkFileNames(chunk: { name: string }): string {
+  return chunk.name.startsWith('xz-') ? 'assets/[name]-[hash].js' : 'assets/cmd-[name]-[hash].js';
+}
+
 export default defineConfig({
   base: './',
   plugins: [skullPlugin()],
@@ -45,7 +134,8 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     rollupOptions: {
       output: {
-        chunkFileNames: 'assets/cmd-[name]-[hash].js',
+        chunkFileNames,
+        codeSplitting: { groups: SPLIT_GROUPS, includeDependenciesRecursively: false },
       },
     },
   },
@@ -55,7 +145,8 @@ export default defineConfig({
     plugins: () => [skullPlugin()],
     rollupOptions: {
       output: {
-        chunkFileNames: 'assets/cmd-[name]-[hash].js',
+        chunkFileNames,
+        codeSplitting: { groups: SPLIT_GROUPS, includeDependenciesRecursively: false },
       },
     },
   },
@@ -72,7 +163,7 @@ export default defineConfig({
     },
   },
   define: {
-    __VERSION__: JSON.stringify(process.env.npm_package_version ?? '1.0.0'),
+    __VERSION__: JSON.stringify(process.env.npm_package_version ?? '1.0.2'),
     __BUILD_HASH__: JSON.stringify(process.env.GITHUB_SHA?.slice(0, 7) ?? 'dev'),
     __BUILD_DATE__: JSON.stringify(process.env.BUILD_DATE ?? new Date().toISOString().slice(0, 10)),
   },

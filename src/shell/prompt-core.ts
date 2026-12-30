@@ -8,6 +8,7 @@ import { SYS_IDS } from '../vfs/types';
 import { blobMap, changedFiles, formatCounts } from '../lib/diff';
 import { relativeTime } from './format';
 import type {
+  PromptAnalysisSummary,
   PromptBuildOptions,
   PromptBuildOutput,
   PromptData,
@@ -19,12 +20,15 @@ import type {
   TabSummaryResult,
 } from './protocol';
 import type { FileReport } from '../engine/types';
-import { buildPrompt, objectiveFor, PRESETS, TOKEN_BUDGETS, type PromptFile } from '../engine/assemble';
+import { buildPrompt, fence, objectiveFor, PRESETS, TOKEN_BUDGETS, type PromptFile, type Section } from '../engine/assemble';
 import { computeFileReport, lineRanges, refreshWorkspaceIssues, reportWhat } from '../engine/report';
 import { classifyFiles, type FileFacts } from '../engine/classify';
 import { formatIssue } from '../engine/issues';
 import { planReplyPatches } from '../engine/patch';
 import { isTestPath } from '../engine/symbols';
+import { analyzeWorkspace } from '../engine/analysis';
+import type { WorkspaceAnalysis, WorkspaceAnalysisInput } from '../engine/model';
+import { intentMix, renderReviewFocus } from '../engine/signals';
 
 const HOME = '/home/user';
 const TEXT_LIMIT = 2 * 1024 * 1024;
@@ -153,6 +157,7 @@ export interface CompareResult {
   texts: Record<string, { oldText: string; newText: string }>;
   added: number;
   removed: number;
+  analysis?: WorkspaceAnalysis;
 }
 
 /** Compare two checkpoints (summary <a> <b>). All text comes from blob reads; nothing is modified. */
@@ -217,7 +222,22 @@ export async function compareSnapshots(vfs: Vfs | null, aId: string, bId: string
     reports.push(rep);
   }
   refreshWorkspaceIssues(reports, texts, offSet, referenceFiles);
-  return { ok: true, errors: [], from, to, reports, texts, added, removed };
+  let analysis: WorkspaceAnalysis | undefined;
+  if (reports.length) {
+    try {
+      analysis = analyzeWorkspace({
+        reports,
+        texts,
+        referenceFiles,
+        history: vfs.snapshots.map((s) => ({ id: s.id, message: s.message, at: s.at })),
+        baseId: from.id,
+        testChanged,
+      });
+    } catch {
+      analysis = undefined;
+    }
+  }
+  return { ok: true, errors: [], from, to, reports, texts, added, removed, ...(analysis ? { analysis } : {}) };
 }
 
 export type { FileReport };
@@ -252,16 +272,51 @@ function normalizeContext(v: number | undefined): number {
   return 3;
 }
 
+export interface PromptBundle {
+  data: PromptData;
+  analysis?: WorkspaceAnalysis;
+}
+
+function analysisSummary(a: WorkspaceAnalysis): PromptAnalysisSummary {
+  return {
+    headline: a.signals.headline,
+    summary: a.signals.summary,
+    riskGrade: a.signals.riskGrade,
+    riskScore: a.signals.riskScore,
+    confidence: a.signals.confidence,
+    primaryIntent: a.signals.primaryIntent,
+    breaking: a.signals.breaking,
+    commitSubject: a.commit.subject,
+    commitHeader: a.commit.header,
+    commitConfidence: a.commit.confidence,
+    commitReasons: a.commit.reasons.slice(0, 4),
+    reviewFocus: a.signals.reviewFocus.slice(0, 8).map((f) => ({
+      priority: f.priority,
+      path: f.path,
+      ...(f.line !== undefined ? { line: f.line } : {}),
+      title: f.title,
+      reason: f.reason,
+    })),
+    testCount: a.signals.testPlan.length,
+    dependencyCount: a.signals.dependencyChanges.length,
+    approximate: a.approximate,
+  };
+}
+
 /**
  * Gather everything the drawer or `prompt` command needs: the change set against a
  * base checkpoint, per-file engine reports with symbols/issues/impact, texts and history.
+ * The bundle also carries the full v3 analysis in the worker; `promptData` strips it
+ * down to a compact summary before it crosses the worker boundary.
  */
-export async function promptData(vfs: Vfs | null, input: PromptInput): Promise<PromptData> {
+export async function promptBundle(vfs: Vfs | null, input: PromptInput): Promise<PromptBundle> {
   const history = vfs ? vfs.snapshots.map((s) => ({ id: s.id, message: s.message, at: s.at })) : [];
   if (!vfs) {
     return {
-      files: [], oldText: '', newText: '', history: [], texts: {}, baseId: null, baseMessage: null, baseAt: null,
-      hasCheckpoint: false, target: 'saved', path: '', rulesOff: '', contextLines: 3, testChanged: false,
+      data: {
+        files: [], oldText: '', newText: '', history: [], texts: {}, baseId: null, baseMessage: null, baseAt: null,
+        hasCheckpoint: false, target: 'saved', path: '', rulesOff: '', contextLines: 3, testChanged: false,
+      },
     };
   }
   const snap = findSnapshot(vfs, input.baseSnapshotId);
@@ -274,8 +329,10 @@ export async function promptData(vfs: Vfs | null, input: PromptInput): Promise<P
   const relInput = resolveRel(input.path);
   if (relInput === null) {
     return {
-      files: [], oldText: '', newText: '', history, texts: {}, baseId: snap?.id ?? null, baseMessage: snap?.message ?? null,
-      baseAt: snap?.at ?? null, hasCheckpoint: !!snap, target: 'saved', path: '', rulesOff, contextLines, testChanged: false,
+      data: {
+        files: [], oldText: '', newText: '', history, texts: {}, baseId: snap?.id ?? null, baseMessage: snap?.message ?? null,
+        baseAt: snap?.at ?? null, hasCheckpoint: !!snap, target: 'saved', path: '', rulesOff, contextLines, testChanged: false,
+      },
     };
   }
 
@@ -392,7 +449,7 @@ export async function promptData(vfs: Vfs | null, input: PromptInput): Promise<P
   for (const r of reports) textsRecord[r.path] = texts[r.path] ?? { oldText: '', newText: '' };
   refreshWorkspaceIssues(reports, textsRecord, offSet, referenceFiles);
   const single = !workspaceMode && target !== 'workspace' && reports.length === 1 ? reports[0] : undefined;
-  return {
+  const data: PromptData = {
     files: reports,
     oldText: single ? (textsRecord[single.path]?.oldText ?? '') : '',
     newText: single ? (textsRecord[single.path]?.newText ?? '') : '',
@@ -410,6 +467,37 @@ export async function promptData(vfs: Vfs | null, input: PromptInput): Promise<P
     testChanged,
     ...(truncated ? { truncated } : {}),
   };
+  if (!reports.length) return { data };
+
+  let analysis: WorkspaceAnalysis | undefined;
+  try {
+    const cursorPath = single ? single.path : untitled ? 'untitled.txt' : relInput;
+    const analysisInput: WorkspaceAnalysisInput = {
+      reports,
+      texts: textsRecord,
+      referenceFiles,
+      history,
+      baseId: snap?.id ?? null,
+      ...(cursorLine !== undefined && cursorPath ? { cursor: { path: cursorPath, line: cursorLine } } : {}),
+      testChanged,
+      previousSnapshots: vfs.snapshots.slice(-20).map((s) => ({
+        id: s.id,
+        message: s.message,
+        at: s.at,
+        files: Object.keys(s.files).map((p) => relPath(p)),
+      })),
+    };
+    analysis = analyzeWorkspace(analysisInput);
+  } catch {
+    analysis = undefined;
+  }
+  if (!analysis) return { data };
+  return { data: { ...data, analysis: analysisSummary(analysis) }, analysis };
+}
+
+/** Compact prompt data for the UI (no source models or full analysis cross the worker boundary). */
+export async function promptData(vfs: Vfs | null, input: PromptInput): Promise<PromptData> {
+  return (await promptBundle(vfs, input)).data;
 }
 
 function baseLabel(data: PromptData): string {
@@ -424,10 +512,118 @@ function targetLabel(data: PromptData): string {
   return 'saved workspace (all changed files)';
 }
 
+/** Turn the v3 analysis into optional prompt sections (packed/redacted by buildPrompt). */
+export function promptAnalysisSections(a: WorkspaceAnalysis): Section[] {
+  const s = a.signals;
+  const out: Section[] = [];
+
+  const change: string[] = [];
+  change.push(`Headline: ${s.headline}`);
+  if (s.summary) change.push(s.summary);
+  const mix = intentMix(s.intents);
+  if (mix) change.push(`Intent: ${mix} (confidence ${s.confidence})`);
+  if (s.breaking) change.push(`Breaking change: yes (${s.breakingItems.length} contract change${s.breakingItems.length === 1 ? '' : 's'})`);
+  if (s.affectedFeatures.length) change.push(`Affected areas: ${s.affectedFeatures.slice(0, 6).join(', ')}`);
+  if (a.inferences.length) {
+    change.push('', 'Per-file findings:');
+    for (const inf of a.inferences.slice(0, 30)) {
+      change.push(`- \`${inf.path}\` [${inf.primaryIntent}, ${inf.confidence}] ${inf.summary}`);
+      for (const b of inf.behavior.slice(0, 3)) change.push(`  - ${b.detail}`);
+      for (const c of inf.contracts.slice(0, 3)) change.push(`  - ${c.breaking ? 'BREAKING ' : ''}${c.kind} \`${c.name}\`: ${c.detail}`);
+    }
+  }
+  out.push({ id: 'analysis', title: 'Change analysis', body: change.join('\n'), priority: 6.5 });
+
+  const risk: string[] = [`Risk: ${s.riskScore}/100 (${s.riskGrade})`];
+  for (const f of s.riskFactors.slice(0, 8)) risk.push(`- [${f.weight}] ${f.label}: ${f.detail}`);
+  if (s.reviewFocus.length) {
+    risk.push('', 'Review focus:');
+    for (const line of renderReviewFocus(s.reviewFocus, 10)) risk.push(`- ${line}`);
+  }
+  if (s.openQuestions.length) {
+    risk.push('', 'Open questions:');
+    for (const q of s.openQuestions.slice(0, 8)) risk.push(`- ${q}`);
+  }
+  out.push({ id: 'review', title: 'Review focus and risks', body: risk.join('\n'), priority: 7.3 });
+
+  const deps: string[] = [];
+  if (s.dependencyChanges.length) {
+    deps.push('Dependency changes:');
+    for (const d of s.dependencyChanges.slice(0, 12)) {
+      const parts: string[] = [];
+      if (d.added.length) parts.push(`+${d.added.join(', +')}`);
+      if (d.removed.length) parts.push(`-${d.removed.join(', -')}`);
+      if (d.changed.length) parts.push(`~${d.changed.join(', ~')}`);
+      deps.push(`- ${d.manifest} (${d.kind}): ${parts.join(' ') || 'no version change'}`);
+    }
+  }
+  if (s.migrationNotes.length) {
+    deps.push('', 'Migration notes:');
+    for (const m of s.migrationNotes.slice(0, 10)) deps.push(`- ${m}`);
+  }
+  if (s.architectureNotes.length) {
+    deps.push('', 'Architecture notes:');
+    for (const n of s.architectureNotes.slice(0, 10)) deps.push(`- ${n}`);
+  }
+  if (s.routeChanges.length) {
+    deps.push('', 'Route changes:');
+    for (const r of s.routeChanges.slice(0, 10)) deps.push(`- ${r.change === 'added' ? '+' : '-'}${r.method} ${r.route} (${r.path})`);
+  }
+  if (s.envChanges.length) {
+    deps.push('', 'Environment variables:');
+    for (const e of s.envChanges.slice(0, 10)) deps.push(`- ${e.change === 'added' ? '+' : '-'}${e.name} (${e.path})`);
+  }
+  if (deps.length) out.push({ id: 'deps', title: 'Dependencies and architecture', body: deps.join('\n'), priority: 7.8 });
+
+  const pack = a.context;
+  const ctx: string[] = [];
+  if (pack.relatedFiles.length) {
+    ctx.push('Related files:');
+    for (const r of pack.relatedFiles.slice(0, 12)) ctx.push(`- \`${r.path}\` (${r.relation}${r.changed ? ', changed' : ''}): ${r.reason}`);
+  }
+  if (pack.callChains.length) {
+    ctx.push('', 'Call chains:');
+    for (const c of pack.callChains.slice(0, 8)) ctx.push(`- \`${c.symbol}\`: ${c.chain.join(' -> ')}`);
+  }
+  if (pack.historyMatches.length) {
+    ctx.push('', 'Earlier similar checkpoints:');
+    for (const h of pack.historyMatches.slice(0, 5)) ctx.push(`- ${h.id.slice(0, 7)} ${h.message} (overlap ${Math.round(h.overlap * 100)}%)`);
+  }
+  if (pack.readingOrder.length) {
+    ctx.push('', 'Suggested reading order:');
+    for (const r of pack.readingOrder.slice(0, 8)) ctx.push(`- \`${r.path}\` — ${r.why} (~${r.minutes} min)`);
+  }
+  if (pack.repoMap && pack.repoMap.trim()) ctx.push('', 'Repository map:', fence(pack.repoMap.trimEnd(), 'text'));
+  if (ctx.length) out.push({ id: 'related', title: 'Related files and repository map', body: ctx.join('\n'), priority: 8.2 });
+
+  if (s.testPlan.length) {
+    const tests = s.testPlan.slice(0, 10).map((t) => {
+      const target = t.target ? ` (target: \`${t.target}\`)` : '';
+      const existing = t.existingFile ? `; extend \`${t.existingFile}\`` : '';
+      return `- [${t.kind}] \`${t.path}\` ${t.title}${target}${existing}\n  - Given ${t.given}\n  - When ${t.when}\n  - Then ${t.then}`;
+    });
+    out.push({ id: 'tests', title: 'Suggested test cases', body: tests.join('\n'), priority: 8.4 });
+  }
+
+  const c = a.commit;
+  const commitLines: string[] = [];
+  commitLines.push('Suggested commit message (rules only, deterministic):');
+  commitLines.push(fence(c.message.trimEnd(), 'text'));
+  if (c.alternatives.length) {
+    commitLines.push('', 'Alternatives:');
+    for (const alt of c.alternatives.slice(0, 3)) commitLines.push(`- ${alt.subject} (${alt.why})`);
+  }
+  const warnings = [...c.validation.errors, ...c.validation.warnings];
+  if (warnings.length) commitLines.push('', `Validation: ${warnings.join('; ')}`);
+  out.push({ id: 'commit', title: 'Suggested commit message', body: commitLines.join('\n'), priority: 8.6 });
+
+  return out;
+}
+
 /** Build the Markdown prompt in the worker (used by `prompt --out` / `--copy` and the drawer). */
 export async function promptBuild(vfs: Vfs | null, input: PromptInput, options: PromptBuildOptions): Promise<PromptBuildOutput> {
   if (!vfs) throw new Error('XZvac storage is not open.');
-  const data = await promptData(vfs, input);
+  const { data, analysis } = await promptBundle(vfs, input);
   const preset = PRESETS.find((p) => p.id === options.preset) ?? PRESETS[0]!;
   const budget = TOKEN_BUDGETS.find((b) => b.id === options.tokens)?.tokens ?? 8000;
   const files: PromptFile[] = data.files.map((report) => {
@@ -451,6 +647,7 @@ export async function promptBuild(vfs: Vfs | null, input: PromptInput, options: 
       cursor = { path: first.path, line, ...(owner ? { scope: owner.name } : {}) };
     }
   }
+  const extraSections = analysis ? promptAnalysisSections(analysis) : [];
   const res = buildPrompt({
     objective: objectiveFor(preset.id, options.customObjective ?? ''),
     presetLabel: preset.label,
@@ -466,6 +663,7 @@ export async function promptBuild(vfs: Vfs | null, input: PromptInput, options: 
     includeTokens: options.includeTokens,
     includeFullFile: options.includeFullFile,
     redactSecrets: options.redactSecrets !== false,
+    ...(extraSections.length ? { extraSections } : {}),
   });
   return {
     markdown: res.markdown,
@@ -567,11 +765,16 @@ export async function replyApply(vfs: Vfs | null, text: string): Promise<ReplyAp
 
 // ------------------------------------------------------------------ Summariser tab data
 
-export async function tabSummary(vfs: Vfs | null, baseSnapshotId?: string): Promise<TabSummaryResult> {
+/** Summary text plus the full analysis for the terminal command (in-worker only). */
+export async function tabSummaryDetailed(
+  vfs: Vfs | null,
+  baseSnapshotId?: string,
+): Promise<{ result: TabSummaryResult; analysis?: WorkspaceAnalysis; data?: PromptData }> {
   const empty: TabSummaryResult = { ...DEFAULT_SUMMARY_RESULT, at: Date.now() };
-  if (!vfs) return { ...empty, text: 'XZvac storage is not open.\n' };
+  if (!vfs) return { result: { ...empty, text: 'XZvac storage is not open.\n' } };
   try {
-    const data = await promptData(vfs, { path: '', ...(baseSnapshotId ? { baseSnapshotId } : {}) });
+    const bundle = await promptBundle(vfs, { path: '', ...(baseSnapshotId ? { baseSnapshotId } : {}) });
+    const { data, analysis } = bundle;
     const snaps: TabSnapshotInfo[] = data.history
       .slice(-20)
       .reverse()
@@ -583,7 +786,10 @@ export async function tabSummary(vfs: Vfs | null, baseSnapshotId?: string): Prom
       const lines: string[] = [];
       if (!data.hasCheckpoint) lines.push('No checkpoint yet. Saving one will make later summaries compare against it.', '');
       lines.push('Nothing changed since the last checkpoint. Working tree matches it.');
-      return { ...empty, ok: true, text: lines.join('\n') + '\n', hasChanges: false, hasSnapshot: data.hasCheckpoint, snapshots: snaps, at: Date.now() };
+      return {
+        result: { ...empty, ok: true, text: lines.join('\n') + '\n', hasChanges: false, hasSnapshot: data.hasCheckpoint, snapshots: snaps, at: Date.now() },
+        data,
+      };
     }
     const lines: string[] = [];
     if (!data.hasCheckpoint) lines.push('No checkpoint yet, so every file counts as new.', '');
@@ -611,14 +817,61 @@ export async function tabSummary(vfs: Vfs | null, baseSnapshotId?: string): Prom
     } else lines.push('  none found by the simple rule check');
     const facts = reports.map((r) => r.facts).filter((f): f is FileFacts => !!f);
     const cls = classifyFiles(facts);
-    lines.push('', `Suggested checkpoint message (rules, ${cls.info.confidence} confidence)`);
-    lines.push(`  ${cls.subject}`);
-    if (cls.info.reasons.length) lines.push(`  reasons: ${cls.info.reasons.join('; ')}`);
+    const plan = analysis?.commit;
+    const confidence = plan?.confidence ?? cls.info.confidence;
+    const subject = plan?.header ?? cls.subject;
+    const reasons = plan && plan.reasons.length ? plan.reasons : cls.info.reasons;
+    lines.push('', `Suggested checkpoint message (rules, ${confidence} confidence)`);
+    lines.push(`  ${subject}`);
+    if (reasons.length) lines.push(`  reasons: ${reasons.join('; ')}`);
+    if (plan?.breaking || cls.breaking) lines.push('  breaking: yes — note the breaking change before saving');
+    else if (plan && plan.footer.length) lines.push(`  footer: ${plan.footer.slice(0, 2).join(' | ')}`);
+
+    if (analysis) {
+      const sig = analysis.signals;
+      lines.push('', 'What changed');
+      for (const inf of analysis.inferences.slice(0, 20)) {
+        lines.push(`  ${inf.path} (${inf.primaryIntent}, ${inf.confidence}): ${inf.summary}`);
+        for (const b of inf.behavior.slice(0, 2)) lines.push(`    - ${b.detail}`);
+      }
+      if (analysis.inferences.length > 20) lines.push(`  ...and ${analysis.inferences.length - 20} more files.`);
+      lines.push('', `Risk: ${sig.riskScore}/100 (${sig.riskGrade}) — ${sig.headline}`);
+      for (const f of sig.riskFactors.slice(0, 5)) lines.push(`  - ${f.label}: ${f.detail}`);
+      if (sig.reviewFocus.length) {
+        lines.push('', 'Review focus');
+        for (const f of sig.reviewFocus.slice(0, 8)) {
+          lines.push(`  [${f.priority.toUpperCase()}] ${f.path}${f.line ? `:${f.line}` : ''} ${f.title} — ${f.reason}`);
+        }
+      }
+      if (sig.dependencyChanges.length || sig.migrationNotes.length) {
+        lines.push('', 'Dependencies and migration');
+        for (const d of sig.dependencyChanges.slice(0, 8)) {
+          const bits: string[] = [];
+          if (d.added.length) bits.push(`+${d.added.join(', +')}`);
+          if (d.removed.length) bits.push(`-${d.removed.join(', -')}`);
+          if (d.changed.length) bits.push(`~${d.changed.join(', ~')}`);
+          lines.push(`  ${d.manifest} (${d.kind}): ${bits.join(' ') || 'changed'}`);
+        }
+        for (const m of sig.migrationNotes.slice(0, 6)) lines.push(`  - ${m}`);
+      }
+      if (sig.testPlan.length) {
+        lines.push('', 'Test plan');
+        for (const t of sig.testPlan.slice(0, 8)) lines.push(`  [${t.kind}] ${t.path}: ${t.title}`);
+      }
+      if (sig.openQuestions.length) {
+        lines.push('', 'Open questions');
+        for (const q of sig.openQuestions.slice(0, 5)) lines.push(`  - ${q}`);
+      }
+      if (analysis.approximate || analysis.limits.length) {
+        lines.push('', `Limits: ${analysis.limits.length ? analysis.limits.join('; ') : 'some large files were sampled'}`);
+      }
+    }
+
     const walkthrough = reports.map((r) => `${r.path}: ${reportWhat(r)} (+${r.added} -${r.removed})`);
-    return {
+    const result: TabSummaryResult = {
       ok: true,
       text: lines.join('\n') + '\n',
-      draft: cls.subject,
+      draft: subject,
       hasChanges: true,
       hasSnapshot: data.hasCheckpoint,
       filesChanged: reports.length,
@@ -628,8 +881,23 @@ export async function tabSummary(vfs: Vfs | null, baseSnapshotId?: string): Prom
       issues: allIssues.map(formatIssue),
       snapshots: snaps,
       at: Date.now(),
+      ...(analysis
+        ? {
+            riskGrade: analysis.signals.riskGrade,
+            riskScore: analysis.signals.riskScore,
+            commitMessage: analysis.commit.message.trimEnd(),
+            commitHeader: analysis.commit.header,
+            commitConfidence: analysis.commit.confidence,
+            breaking: analysis.signals.breaking,
+          }
+        : {}),
     };
+    return analysis ? { result, analysis, data } : { result, data };
   } catch (e) {
-    return { ...empty, text: `The summariser could not read your files: ${(e as Error)?.message ?? String(e)}\n` };
+    return { result: { ...empty, text: `The summariser could not read your files: ${(e as Error)?.message ?? String(e)}\n` } };
   }
+}
+
+export async function tabSummary(vfs: Vfs | null, baseSnapshotId?: string): Promise<TabSummaryResult> {
+  return (await tabSummaryDetailed(vfs, baseSnapshotId)).result;
 }

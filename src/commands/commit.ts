@@ -30,7 +30,7 @@ export default {
 
     const core = await import('../shell/prompt-core');
     const { classifyFiles } = await import('../engine/classify');
-    const data = await core.promptData(ctx.vfs, { path: '' });
+    const { data, analysis } = await core.promptBundle(ctx.vfs, { path: '' });
     if (!data.files.length) {
       ctx.out('Nothing changed since the last checkpoint.\n');
       const typed = cleanMessage(await ctx.ui.promptLine('Type a checkpoint message anyway, or press Enter alone to cancel: '));
@@ -42,11 +42,16 @@ export default {
     }
     const facts = data.files.map((r) => r.facts).filter((f): f is NonNullable<typeof f> => !!f);
     const cls = classifyFiles(facts);
-    ctx.out(`Suggested commit (rules only, ${cls.info.confidence} confidence):\n`);
-    for (const line of cls.message.split('\n')) ctx.out(`  ${sanitize(line)}\n`);
-    if (cls.info.reasons.length) ctx.out(`  Reasons: ${sanitize(cls.info.reasons.join('; '))}\n`);
-    if (cls.breaking) ctx.out('  Note: an exported symbol was removed; add a breaking-change note if you keep the "!" in the header.\n');
-    let message = cleanMessage(cls.subject) || 'chore: update files';
+    const plan = analysis?.commit;
+    const confidence = plan?.confidence ?? cls.info.confidence;
+    const shown = plan ? plan.message.trimEnd() : cls.message;
+    ctx.out(`Suggested commit (rules only, ${confidence} confidence):\n`);
+    for (const line of shown.split('\n')) ctx.out(`  ${sanitize(line)}\n`);
+    const reasons = plan && plan.reasons.length ? plan.reasons : cls.info.reasons;
+    if (reasons.length) ctx.out(`  Reasons: ${sanitize(reasons.join('; '))}\n`);
+    if (plan?.breaking || cls.breaking) ctx.out('  Note: an exported symbol was removed; add a breaking-change note if you keep the "!" in the header.\n');
+    if (plan && plan.alternatives.length) ctx.out(`  Alternative: ${sanitize(plan.alternatives[0]!.subject)}\n`);
+    let message = cleanMessage(plan ? plan.header : cls.subject) || 'chore: update files';
     ctx.out(`Message: ${message}\n`);
 
     let accept = autoAccept;

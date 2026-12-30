@@ -7,7 +7,7 @@ import { runtime } from '../shell/runtime';
 import { writeVfsText } from './check';
 
 function saveBiosLog(ctx: Ctx, results: CheckResult[]): Promise<void> {
-  const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
+  const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
   const s = summarize(results);
   const lines = [
     `XZvac BIOS v${version} (simulated firmware) check log`,
@@ -30,7 +30,7 @@ export default {
     const themeRaw = typeof ctx.args.flags.theme === 'string' ? ctx.args.flags.theme.toLowerCase() : 'gray';
     if (themeRaw !== 'gray' && themeRaw !== 'blue') throw new CliError("Pick a BIOS theme: bios --theme gray  or  bios --theme blue");
     const theme = themeRaw;
-    const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
+    const version = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
     const buildHash = typeof __BUILD_HASH__ !== 'undefined' ? __BUILD_HASH__ : 'dev';
     const buildDate = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '';
     const commands = manifest.map((m) => ({ name: m.name, aliases: [...(m.alias ?? [])], group: m.group, summary: m.summary }));

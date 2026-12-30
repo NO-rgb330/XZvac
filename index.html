@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>XZvac Command Prompt</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/xz.svg">
@@ -239,11 +239,40 @@
               <input id="nt-name" class="nt-name" type="text" spellcheck="false" autocomplete="off" aria-label="File name" value="untitled.txt">
               <span id="nt-state" class="nt-state">New file</span>
               <span class="spacer"></span>
+              <button id="nt-find-toggle" class="tb-btn" type="button" title="Find and replace (Ctrl+F)">Find</button>
               <button id="nt-save" class="tb-btn primary" type="button">Save</button>
               <button id="nt-reload" class="tb-btn" type="button" title="Reopen the file from XZvac, discarding edits">Reload</button>
             </div>
-            <textarea id="nt-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="Notepad text"></textarea>
-            <div class="tool-foot"><span id="nt-msg" class="tool-msg"></span><span class="spacer"></span><span id="nt-pos">Ln 1, Col 1</span><span id="nt-enc">UTF-8</span><span id="nt-eol">LF</span></div>
+            <div id="nt-findbar" class="nt-findbar" hidden>
+              <input id="nt-find" type="text" spellcheck="false" autocomplete="off" aria-label="Find" placeholder="Find">
+              <input id="nt-replace" type="text" spellcheck="false" autocomplete="off" aria-label="Replace with" placeholder="Replace with">
+              <button id="nt-find-case" type="button" aria-pressed="false" title="Match case">Aa</button>
+              <button id="nt-find-prev" type="button" title="Previous match">Prev</button>
+              <button id="nt-find-next" type="button" title="Next match">Next</button>
+              <button id="nt-replace-one" type="button">Replace</button>
+              <button id="nt-replace-all" type="button">All</button>
+              <span class="spacer"></span>
+              <input id="nt-goto" class="nt-goto" type="text" spellcheck="false" autocomplete="off" aria-label="Go to line" placeholder="Line">
+              <button id="nt-goto-btn" type="button">Go</button>
+              <span id="nt-find-count" class="nt-find-count"></span>
+              <button id="nt-find-close" type="button" aria-label="Close find bar" title="Close find bar">x</button>
+            </div>
+            <div id="nt-editor" class="nt-editor">
+              <div id="nt-gutter" class="nt-gutter" aria-hidden="true"></div>
+              <div id="nt-stage">
+                <textarea id="nt-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="Notepad text"></textarea>
+                <pre id="nt-hl" aria-hidden="true"></pre>
+                <div id="nt-large" hidden>
+                  <div id="nt-large-view" tabindex="-1" role="textbox" aria-label="Notepad text (large file)" aria-multiline="true">
+                    <div id="nt-large-sizer" class="nt-large-sizer"></div>
+                    <div id="nt-large-rows" class="nt-large-rows"></div>
+                    <div id="nt-large-sels" class="nt-large-sels"></div>
+                    <div id="nt-large-caret" class="nt-large-caret"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="tool-foot"><span id="nt-msg" class="tool-msg"></span><span class="spacer"></span><span id="nt-lang">Plain text</span><span id="nt-pos">Ln 1, Col 1</span><span id="nt-enc">UTF-8</span><span id="nt-eol">LF</span></div>
           </div>
         </div>
       </section>

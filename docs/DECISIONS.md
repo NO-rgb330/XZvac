@@ -115,12 +115,13 @@ Consolas option and the non-tabbed layout are gone.
 - **Protocol additions:** `CoreApi.tabListText` / `tabReadText` / `tabWriteText` (Notepad),
   `tabListMedia` / `tabOpenMedia` (Media player), `tabSummary` / `tabCommit` (Summariser), and
   `MainApi.openTab(kind)` for `launch`. Types live in `src/shell/protocol.ts`.
-- **Notepad tab:** lists text-like files under `/home/user` (extension or MIME; capped at 500),
-  opens files up to 8 MB, opens files over 2 MB read-only, and saves through `replaceContent`
-  (existing file) or `writeNewFile` (new file in `C:\home\user`). New names are validated and an
-  existing name is refused with a message instead of overwriting. Discarding unsaved edits,
-  reloading and closing a dirty tab use the browser confirm dialog. The old `notepad` command
-  still uses the modal overlay.
+- **Notepad tab (v1.0.2 IDE):** lists text-like files under `/home/user` (extension or MIME;
+  capped at 500), edits files up to 64 MB (the old 2 MB read-only / 8 MB limits are gone; see
+  the v1.0.2 section below), and saves through `replaceContent` (existing file) or `writeNewFile`
+  (new file in `C:\home\user`). New names are validated and an existing name is refused with a
+  message instead of overwriting. Discarding unsaved edits, reloading and closing a dirty tab
+  use the browser confirm dialog. The old `notepad` command still uses the modal overlay and
+  keeps its own 2 MB read-only behaviour.
 - **Media player tab - custom player:** replaces the earlier native-controls view with a custom,
   performance-minded player in `src/ui/media-tab.ts` + `src/ui/media-player.css`. All blobs still
   come through `tabOpenMedia`, become `blob:` URLs and are revoked when replaced or closed.
@@ -716,6 +717,105 @@ no local model, no inference, no network, no new dependencies.
   in the browser (the recovery tests trigger the error-event path, a fatal start and a missing
   blob, but do not kill a worker process mid-command). GitHub Pages deployment is done by the
   workflow on push and was smoke-checked live, but is not part of the Playwright suite.
+
+## v1.0.2: IDE Notepad, Oniguruma Shiki highlighting and the v3 deterministic engine
+
+Implements the v1.0.2 request (hyper-improved deterministic Summariser with better context and
+commit messages; hyper-improved IDE Notepad for 20-35 MB files with local Shiki/Oniguruma WASM
+highlighting and a smart file system). Version bumped to 1.0.2.
+
+- **Summariser v3 engine (still 100% deterministic, AI-free, offline):** new pure-TypeScript
+  modules under `src/engine/` (`model`, `heuristics`, `source`, `imports`, `graph`, `words`,
+  `infer`, `signals`, `context`, `commit`, `optimize`, `analysis`) layered on the existing
+  diff/report pipeline. `analyzeWorkspace(input)` builds a source model for each changed file,
+  a workspace import graph (relative/alias/external/builtin resolution, layers, cycles,
+  frameworks, entry points, symbol index, orphan exports, external dependency map), word-level
+  source edits, per-file inference (intents, behaviour deltas, API contracts, risks, review
+  focus, test suggestions, blast radius, related files, new/removed imports/exports/routes/env/
+  calls) and workspace signals (risk grade/factors, breaking items, migration notes, dependency/
+  route/env changes, missing tests/docs, dangling imports, reading order, headline, keywords).
+  `commitPlanFor` produces a conventional header (type/scope/optional `!`), body bullets, footer,
+  alternatives with scores, confidence reasons, PR title/body, branch name, changelog and release
+  note. `contextPackFor` produces prioritised context sections, related files, call chains,
+  history matches and a repo map; `prompt-core.ts` keeps the existing prompt section output for
+  existing inputs and appends optional v3 sections before secret redaction and `pack()`.
+  `promptData` attaches a compact `PromptAnalysisSummary` for the drawer; `tabSummary` uses the
+  full in-worker analysis. Existing `classifyFiles` semantics, tests and e2e-visible strings
+  (`Suggested commit ... confidence`, `Suggested checkpoint message`, `Possible issues`, `FILE`,
+  `1 file changed, +N -M`, prompt target/redaction) are unchanged and the workspace `summary`
+  text stays free of the literal words the e2e suite guards (`model`, `Walkthrough`).
+- **Notepad IDE architecture:** `NotepadTab` moved to a lazy `xz-notepad` chunk
+  (`src/ui/notepad/{notepad-tab,small-editor,large-editor,highlight,util}.ts` + `notepad.css`).
+  `workspace.ts` dynamically imports it on first Notepad open and exposes `this.notepad` for the
+  Summariser's `promptState()` (`{ path, text, cursorLine }`), so the command prompt never pays
+  for the editor. Small/medium files (<= 2 MB) keep the native `#nt-text` textarea as the real
+  input (transparent text, white caret) over a token overlay `#nt-hl` and line-number gutter with
+  exact shared metrics (16 px/20 px, `8px 10px` padding, `tab-size:4`), only tokenising the
+  visible window plus overscan/context. Larger files switch to `LargeEditor`
+  (`data-mode="large"`): a line-array model with cached text, virtualised rows, scaled sizer for
+  deep documents (cap 30,000,000 px), horizontal chunking for lines over 20,000 chars, selection
+  rectangles and caret overlay in `#nt-large`, and `#nt-text` reduced to a 1 px invisible input
+  proxy that keeps keyboard/IME/paste/copy/cut/input events working for existing tests and
+  accessibility. Both editors support undo/redo, find/replace/replace-all, go-to-line
+  (`Ctrl+F`/`Ctrl+H`/`Ctrl+G`), `Ctrl+S`, `Tab`/`Shift+Tab` indent (2 spaces), and the old
+  `#nt-*` IDs and messages are preserved. New DOM is `#nt-findbar` controls, `#nt-editor`,
+  `#nt-gutter`, `#nt-hl`, `#nt-large*` and `#nt-lang`; all legacy IDs remain. Token rendering
+  uses `textContent` only (never `innerHTML`).
+- **Smart language detection:** `src/lib/languages.ts` is a dependency-free registry of 75
+  languages with extensions/filenames and content heuristics (`detectLanguage(pathOrName,
+  contentSample)` -> `{ id, label, confidence, source }`, `languageLabel`, `isKnownLanguage`,
+  `PLAIN_TEXT`). Content heuristics run on the first 8 KB and cover shebangs, doctype/HTML/XML,
+  JSON, diff, Dockerfile, bat, Vue/Svelte, Java/C#/Dart/Go/Rust/Python/Ruby/Lua/Perl/Elixir/
+  Erlang/Clojure/Zig/Haskell/Scala/OCaml/Swift/Kotlin, C/C++ headers, TS/JS, CSS/SCSS, SQL,
+  GraphQL, shell/PowerShell, Markdown, TOML/INI/YAML, XML. Filename wins; unknown/plain
+  extensions use content; `.h`/`.m` disambiguate from content; `.blade.php` is handled as a
+  compound extension; unresolved files fall back to plain text (no grammar load). The core
+  worker annotates `TabTextFile.language` from names (list) and `TabReadText.language` from name
+  + first 8 KB sample; protocol fields `language` were added and `readOnly` is always `false`
+  (kept for compatibility). Tab text limit is 64 MB (`TAB_TEXT_LIMIT`).
+- **Shiki + Oniguruma WASM, lazy by construction:** added `shiki@4.8.3` (package.json/lockfile).
+  `highlight.ts` uses `createHighlighterCore` + `createOnigurumaEngine` imported dynamically on
+  the first grammar request; the engine fetches the local `shiki/onig.wasm` (466,610 bytes
+  copied from `node_modules/shiki/dist/onig.wasm`) via `new URL('shiki/onig.wasm',
+  document.baseURI)` and returns its ArrayBuffer. `LANGUAGE_LOADERS` is an explicit literal
+  dynamic-import map per language id so Rollup emits one `xz-lang-<lang>` chunk per grammar;
+  grammar-to-grammar dependencies are separate chunks fetched only when that grammar needs them.
+  The flat cmd TextMate theme (`xz-cmd`) uses the Windows console palette; `tokenize` returns
+  plain token arrays. Nothing about Shiki or grammars is in the boot graph. `index.html` CSP adds
+  `'wasm-unsafe-eval'` to `script-src` (required to compile the local WASM under CSP). Failed
+  grammar loads are isolated so the editor stays usable as plain text.
+- **Vite chunk graph (Rolldown `codeSplitting`):** `vite.config.ts` uses explicit groups with
+  `includeDependenciesRecursively: false` and priority: `xz-lang-<id>` (grammar module),
+  `xz-shiki` (Shiki/Oniguruma deps), `xz-engine` (src/engine), `xz-notepad` (src/ui/notepad),
+  `xz-format` (src/shell/format.ts) and `xz-languages` (src/lib/languages.ts), with
+  `chunkFileNames` `assets/[name]-[hash].js` for `xz-*` and `assets/cmd-[name]-[hash].js`
+  otherwise. Splitting format/languages stops the old bug where `index` statically imported
+  format from the lazy notepad chunk and Vite modulepreloaded it at boot: `dist/index.html` now
+  has no modulepreload for notepad/shiki/engine and `index-*.js` has no static imports. Boot
+  loads only `index-*.js` plus the core worker's small `xz-format` chunk; opening Notepad loads
+  `xz-notepad`, its CSS, `xz-languages`, and on the first recognised file the Shiki runtime +
+  onig.wasm + exactly one grammar chunk (e.g. `xz-lang-python`). `scripts/inject-precache.mjs`
+  excludes `assets/xz-lang-*` from precache; `public/sw.js` runtime-caches same-origin `/assets/`
+  and `/shiki/` responses (excluding `/llm-`) so a grammar fetched once works offline. Editor
+  and Shiki runtime chunks (`xz-notepad`, `xz-shiki`, `xz-common`/`xz-format`/`xz-languages`,
+  `xz-engine`) and `shiki/onig.wasm` are precached so Notepad/Shiki work offline after first boot.
+  Budgets after the change: index 126.5 KB / 130, core worker 36.6 KB / 40 (+ 1.7 KB shared
+  xz-format), verify 18.3 / 20, largest cmd chunk 10.2 KB / 15, index.html 5.9 / 8, font 22.1 / 30;
+  `xz-notepad` 13.6 KB gz, `xz-shiki` 41.6 KB gz and `xz-engine` 60.9 KB gz are shared lazy
+  chunks outside the per-`cmd-*` rule. The worker build also emits its own copies of the tiny
+  `xz-format`/`xz-languages` chunks for the worker graph; they are only fetched when the worker
+  loads `cmd-tabs-core` (a few KB gz total) and do not affect the boot graph.
+- **Tests added:** `tests/unit/languages.test.ts` (registry integrity, extensions, filenames,
+  ambiguous `.h`/`.m`, content heuristics, shebang, 8 KB sample, fallback) and
+  `tests/unit/engine-v3.test.ts` (models/graph/inferences, deterministic commit plan, context
+  pack/helpers, empty/oversized inputs). New `tests/e2e/notepad-ide.spec.ts` covers: no lazy
+  editor/Shiki/grammar requests at boot; language labels in the file list; Python highlight with
+  only `xz-lang-python` fetched; find/replace/go-to and Ctrl+S saved content visible to `type`;
+  opening Rust fetches only the Rust grammar and content-only detection (`mystery` with Python
+  shebang) labels Python; a 24 MB `.ts` file opens in `data-mode="large"` in ~0.1 s with a
+  windowed DOM, virtual scroll, syntax spans, typing at the end, Ctrl+S, `tail` verification and
+  find jumping to the new line; and offline reload after one online Shiki load still highlights
+  Python. Unit suite is 144 tests / 14 files.
 
 ## Environment notes
 

@@ -125,6 +125,8 @@ export interface PromptBuildInput {
   includeTokens: boolean;
   includeFullFile: boolean;
   redactSecrets?: boolean;
+  /** Extra analysis sections supplied by the Summariser v3 engine (packed/redacted like the rest). */
+  extraSections?: Section[];
 }
 
 export interface PromptSecret {
@@ -426,6 +428,11 @@ export function buildPrompt(input: PromptBuildInput): PromptBuildResult {
       .map((f) => `#### ${f.report.path}\n${fence(f.newText || '', FENCE_LANG[f.report.language] ?? '')}`)
       .join('\n\n');
     if (snap) sections.push({ id: 'fullfile', title: 'Complete file snapshot', body: snap, priority: 9 });
+  }
+
+  // 12 Analysis sections from the v3 engine (change analysis, risks, context, tests, commit).
+  if (input.extraSections?.length) {
+    for (const s of input.extraSections) sections.push(s);
   }
 
   // Secrets: detect (and by default redact) per section before packing.

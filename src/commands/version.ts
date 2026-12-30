@@ -2,7 +2,7 @@ import type { Ctx } from '../shell/context';
 
 export default {
   async run(ctx: Ctx): Promise<number> {
-    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.0';
+    const v = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
     const hash = typeof __BUILD_HASH__ !== 'undefined' ? __BUILD_HASH__ : 'dev';
     const date = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '';
     const info = await ctx.ui.clientInfo();

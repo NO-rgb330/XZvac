@@ -1,7 +1,8 @@
 import type { CheckResult } from '../shell/verify-format';
 import { postLine, summarize } from '../shell/verify-format';
 
-export const POST_TITLE = 'XZvac BIOS v1.0.0\n(simulated firmware for your browser)\n\n';
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.2';
+export const POST_TITLE = `XZvac BIOS v${VERSION}\n(simulated firmware for your browser)\n\n`;
 
 export interface QuickEnv {
   runChecks(): AsyncIterable<CheckResult>;

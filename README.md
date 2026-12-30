@@ -16,9 +16,20 @@ is uploaded, and the app keeps working offline after the first visit.
   **Summariser**, and the `[uploads on]` badge. The `+` button sits 18 px apart from the
   Command Prompt tab so it is not cramped against it.
 - **Tabs:**
-  - **Notepad** - lists text files under `C:\home\user`, opens and edits them in place, saves
-    existing files, creates new ones, shows cursor position, encoding and line endings, and opens
-    files over 2 MB read-only. Unsaved changes are guarded when switching files or closing the tab.
+  - **Notepad (IDE)** - lists text files under `C:\home\user` with relative path, size and
+    detected language. The smart file system classifies each file from its extension, well-known
+    filename or content sample (shebang, HTML/JSON/CSS/Python/JS/TS/Rust/Go/... shapes; 75
+    languages, plain text fallback) and only loads the matching Shiki grammar on demand. Syntax
+    highlighting runs locally and offline through the **Oniguruma WASM** engine; the Shiki
+    runtime, engine and each grammar are lazy chunks, no grammar is precached, and fetched
+    grammars are runtime-cached by the service worker. Files up to 2 MB use the native textarea
+    overlay editor; larger files (up to 64 MB) switch to a virtualised line editor built for
+    20-35 MB documents: only the visible window is tokenised and rendered, with a scaled sizer
+    for deep scroll ranges, horizontal chunking for very long lines, selection/caret overlays,
+    undo/redo, clipboard, word/line/page movement, `Tab`/`Shift+Tab` indent, find/replace and
+    go-to-line (`Ctrl+F`, `Ctrl+H`, `Ctrl+G`). `Ctrl+S` saves both modes, new files are created
+    from the name box, the footer shows language, cursor position, encoding and line endings,
+    and unsaved changes are guarded when switching files or closing the tab.
   - **Media player** - a custom player for audio, video and images from the vault. The library
     filters by All / Audio / Video / Images and can play, append or shuffle the visible files into
     a queue (per-file `+`, reorder, remove, clear, save as playlist). Transport: Prev / Play-Pause
@@ -29,11 +40,18 @@ is uploaded, and the app keeps working offline after the first visit.
     image sets and video sets. Preferences and sets persist in `localStorage`; the queue is kept
     while switching tabs, playback pauses when you leave the tab, and closing revokes object URLs
     and clears the queue.
-  - **Summariser (v2)** - 100% deterministic and AI-free (no model, no network). It compares any
-    checkpoint with the saved files or the unsaved Notepad buffer, shows symbol-aware change
-    tables, possible issues (markers, debug statements, loose equality, secrets, bracket balance,
-    duplicate blocks, missing tests, ...) and a rule-built Conventional Commit suggestion, and
-    saves checkpoints. **Prompt Builder** opens the Context Prompt Builder drawer: a split view
+  - **Summariser (v3)** - 100% deterministic and AI-free (no model, no inference, no network). It
+    compares any checkpoint with the saved files or the unsaved Notepad buffer, shows symbol-aware
+    change tables, possible issues (markers, debug statements, loose equality, secrets, bracket
+    balance, duplicate blocks, missing tests, ...) and a rule-built Conventional Commit suggestion,
+    and saves checkpoints. The v3 engine builds a source model per changed file, a workspace
+    import/dependency graph with layers, cycles, frameworks, entry points and symbol references,
+    per-file intent/behaviour/API-contract/blast-radius inferences, and workspace signals (risk
+    grade, breaking changes, missing tests/docs, dangling imports, review focus, test plan,
+    reading order). Commit generation adds a real conventional header/body/footer, alternatives,
+    confidence reasons, PR title/body, branch name, changelog and release note; the context pack
+    adds related files, call chains, checkpoint-history matches and a repo map within the chosen
+    token budget. **Prompt Builder** opens the Context Prompt Builder drawer: a split view
     of changed files, a highlighted diff (word-level spans, collapsed unchanged runs, hunk and
     file navigation, optional exclusions) and an editable Markdown prompt that can be copied or
     downloaded as `.md`. Presets (review, commit, PR, refactor, tests, data flow, explain,
@@ -103,8 +121,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 132 Vitest unit tests (parser, calc, diff engine, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
-npm run e2e        # 46 Playwright tests in real Chrome against a fresh build + preview (about 6 minutes)
+npm test           # 144 Vitest unit tests (parser, calc, diff engine + v3 analysis, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
+npm run e2e        # 49 Playwright tests in real Chrome against a fresh build + preview (about 7 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -134,16 +152,18 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | File | Gzip | Limit |
 |---|---|---|
 | `assets/index-*.js` (main entry) | 126.5 KB | 130 KB |
-| `assets/core.worker-*.js` | 39.1 KB | 40 KB |
+| `assets/core.worker-*.js` | 36.6 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
 | lazy `assets/cmd-*.js` chunks | largest 10.2 KB (`cmd-media-tab`) | 15 KB each |
-| `assets/cmd-workspace-*.js` (tab strip + Notepad / Summariser UI) | 4.5 KB | 15 KB |
+| `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.1 KB | 15 KB |
 | `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.2 KB (+ 1.6 KB CSS) | 15 KB |
-| `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 9.8 KB (+ 1.9 KB CSS) | 15 KB |
-| `assets/cmd-prompt-core-*.js` + engine chunks (`cmd-report` 5.2, `cmd-symbols` 5.5, `cmd-classify` 2.2, ...) | 10.0 KB + each ≤ 5.5 KB | 15 KB each |
-| `assets/cmd-verify-client-*.js` / `cmd-recovery-*.js` / `cmd-bios-screen-*.js` | 1.6 / 1.9 / 1.0 KB | 15 KB each |
-| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.0 KB | 15 KB |
-| `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 18.4 KB | 20 KB (guard added here) |
-| `index.html` (inline CSS, splash markup) | 5.5 KB | 8 KB |
+| `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.8 KB | 15 KB |
+| `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.3 KB | 15 KB |
+| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.1 KB | 15 KB |
+| `assets/xz-engine-*.js` (deterministic Summariser v3 engine, lazy on first `summary`/`prompt`/`commit`) | 60.9 KB | not a `cmd-*` chunk (shared by prompt/summary/commit) |
+| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 1.0 KB CSS) | 41.6 / 13.6 KB | lazy Notepad only |
+| `assets/xz-lang-*.js` (one lazy chunk per grammar, fetched on demand) | e.g. python 4.2 KB, typescript 16.3 KB | not precached |
+| `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 18.3 KB | 20 KB (guard added here) |
+| `index.html` (inline CSS, splash markup) | 5.9 KB | 8 KB |
 | `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
 
 The build and the CI workflow run `npm run size`; it exits non-zero when a limit is exceeded.

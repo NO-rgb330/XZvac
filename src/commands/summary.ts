@@ -4,6 +4,8 @@ import { colText, sanitize } from '../shell/format';
 import { resolve } from '../shell/paths';
 import { formatCounts } from '../lib/diff';
 import type { FileFacts, FileReport } from '../engine/types';
+import type { WorkspaceAnalysis } from '../engine/model';
+import { intentMix, renderReviewFocus } from '../engine/signals';
 import type { TabSummaryResult } from '../shell/protocol';
 
 function relDisplay(path: string): string {
@@ -71,6 +73,108 @@ function issuesText(reports: FileReport[], issues?: string[]): string {
   return lines.join('\n') + '\n';
 }
 
+/** Rich, deterministic change analysis block shared by the terminal summary views. */
+function analysisLines(analysis: WorkspaceAnalysis): string[] {
+  const s = analysis.signals;
+  const out: string[] = [];
+  out.push('');
+  out.push('Change analysis');
+  out.push(`  ${sanitize(s.headline)}`);
+  if (s.summary) out.push(`  ${sanitize(s.summary)}`);
+  const mix = intentMix(s.intents);
+  if (mix) out.push(`  intent: ${sanitize(mix)} (confidence ${s.confidence})`);
+  if (s.breaking) {
+    out.push(`  breaking: ${sanitize(s.breakingItems.slice(0, 4).map((c) => `${c.name} (${c.kind})`).join(', '))}`);
+  }
+  if (analysis.inferences.length) {
+    out.push('');
+    for (const inf of analysis.inferences.slice(0, 12)) {
+      out.push(`  ${sanitize(relDisplay(inf.path))}: ${sanitize(inf.summary)} [${inf.primaryIntent}, ${inf.confidence}]`);
+      for (const b of inf.behavior.slice(0, 2)) out.push(`    - ${sanitize(b.detail)}`);
+      const contract = inf.contracts.filter((c) => c.breaking).slice(0, 2);
+      for (const c of contract) out.push(`    - breaking ${sanitize(c.name)}: ${sanitize(c.detail)}`);
+    }
+    if (analysis.inferences.length > 12) out.push(`  ...and ${analysis.inferences.length - 12} more files.`);
+  }
+  out.push('');
+  out.push(`Risk: ${s.riskScore}/100 (${s.riskGrade})`);
+  for (const f of s.riskFactors.slice(0, 6)) out.push(`  - ${sanitize(f.label)}: ${sanitize(f.detail)}`);
+  if (s.reviewFocus.length) {
+    out.push('');
+    out.push('Review focus');
+    for (const line of renderReviewFocus(s.reviewFocus, 6)) out.push(`  ${sanitize(line)}`);
+  }
+  if (s.dependencyChanges.length || s.migrationNotes.length) {
+    out.push('');
+    out.push('Dependencies and migration');
+    for (const d of s.dependencyChanges.slice(0, 8)) {
+      const bits: string[] = [];
+      if (d.added.length) bits.push(`+${d.added.join(', +')}`);
+      if (d.removed.length) bits.push(`-${d.removed.join(', -')}`);
+      if (d.changed.length) bits.push(`~${d.changed.join(', ~')}`);
+      out.push(`  ${sanitize(d.manifest)} (${d.kind}): ${sanitize(bits.join(' ') || 'changed')}`);
+    }
+    for (const m of s.migrationNotes.slice(0, 6)) out.push(`  - ${sanitize(m)}`);
+  }
+  if (s.testPlan.length) {
+    out.push('');
+    out.push('Test plan');
+    for (const t of s.testPlan.slice(0, 6)) out.push(`  [${t.kind}] ${sanitize(relDisplay(t.path))}: ${sanitize(t.title)}`);
+  }
+  if (s.openQuestions.length) {
+    out.push('');
+    out.push('Open questions');
+    for (const q of s.openQuestions.slice(0, 5)) out.push(`  - ${sanitize(q)}`);
+  }
+  if (s.architectureNotes.length) {
+    out.push('');
+    out.push('Architecture notes');
+    for (const n of s.architectureNotes.slice(0, 6)) out.push(`  - ${sanitize(n)}`);
+  }
+  if (analysis.approximate || analysis.limits.length) {
+    out.push('');
+    out.push(`Limits: ${sanitize(analysis.limits.length ? analysis.limits.join('; ') : 'some large files were sampled')}`);
+  }
+  return out;
+}
+
+function commitBlock(analysis: WorkspaceAnalysis): string {
+  const plan = analysis.commit;
+  const lines: string[] = [];
+  lines.push(`Suggested commit (rules, ${plan.confidence} confidence)`);
+  lines.push(`  ${sanitize(plan.header)}`);
+  if (plan.reasons.length) lines.push(`  reasons: ${sanitize(plan.reasons.join('; '))}`);
+  if (plan.body.length) {
+    lines.push('  message:');
+    for (const b of plan.body.slice(0, 8)) lines.push(`    ${sanitize(b)}`);
+    for (const f of plan.footer.slice(0, 4)) lines.push(`    ${sanitize(f)}`);
+  }
+  if (plan.breaking) lines.push('  note: an exported symbol was removed; consider a breaking-change note.');
+  if (plan.alternatives.length) lines.push(`  alternative: ${sanitize(plan.alternatives[0]!.subject)}`);
+  return lines.join('\n') + '\n';
+}
+
+function fileAnalysisLines(analysis: WorkspaceAnalysis, path: string): string[] {
+  const inf = analysis.inferences.find((i) => i.path === path);
+  if (!inf) return [];
+  const out: string[] = [];
+  out.push('\nChange notes\n');
+  out.push(`  ${sanitize(inf.narrative || inf.summary)}\n`);
+  if (inf.behavior.length) {
+    for (const b of inf.behavior.slice(0, 6)) out.push(`  - ${sanitize(b.detail)}\n`);
+  }
+  if (inf.contracts.length) {
+    for (const c of inf.contracts.slice(0, 6)) out.push(`  - ${c.breaking ? 'BREAKING ' : ''}${sanitize(c.name)} (${c.kind}): ${sanitize(c.detail)}\n`);
+  }
+  if (inf.directDependents.length) out.push(`  dependents: ${sanitize(inf.directDependents.slice(0, 6).join(', '))}\n`);
+  const focus = analysis.signals.reviewFocus.filter((f) => f.path === path).slice(0, 4);
+  if (focus.length) {
+    out.push('  review focus:\n');
+    for (const f of focus) out.push(`  - [${f.priority.toUpperCase()}] ${sanitize(f.title)} — ${sanitize(f.reason)}\n`);
+  }
+  return out;
+}
+
 export default {
   async run(ctx: Ctx): Promise<number> {
     const core = await import('../shell/prompt-core');
@@ -90,11 +194,16 @@ export default {
       ctx.out(tableText(cmp.reports));
       ctx.out('\nPossible issues\n');
       ctx.out(issuesText(cmp.reports));
-      const facts = cmp.reports.map((r) => r.facts).filter((f): f is FileFacts => !!f);
-      if (facts.length) {
-        const { classifyFiles } = await import('../engine/classify');
-        const cls = classifyFiles(facts);
-        ctx.out(`\nSuggested commit (rules, ${cls.info.confidence} confidence)\n  ${sanitize(cls.subject)}\n`);
+      if (cmp.analysis) {
+        ctx.out(`\n${commitBlock(cmp.analysis)}`);
+        ctx.out(analysisLines(cmp.analysis).join('\n') + '\n');
+      } else {
+        const facts = cmp.reports.map((r) => r.facts).filter((f): f is FileFacts => !!f);
+        if (facts.length) {
+          const { classifyFiles } = await import('../engine/classify');
+          const cls = classifyFiles(facts);
+          ctx.out(`\nSuggested commit (rules, ${cls.info.confidence} confidence)\n  ${sanitize(cls.subject)}\n`);
+        }
       }
       return 0;
     }
@@ -106,7 +215,7 @@ export default {
       if (!node) throw new XzError('notFound', target);
       if (node.type !== 'file') throw new CliError(`'${target}' is a folder. Use 'summary' for the whole workspace.`);
       if (!abs.startsWith('/home/user/')) throw new CliError('Only files under C:\\home\\user can be summarised.');
-      const data = await core.promptData(ctx.vfs, { path: abs, target: 'saved', contextLines: 3 });
+      const { data, analysis } = await core.promptBundle(ctx.vfs, { path: abs, target: 'saved', contextLines: 3 });
       const r = data.files[0];
       if (!r) throw new CliError(`No changes to '${target}' since the last checkpoint.`);
       ctx.out(`\n${r.path} (${r.language}), ${formatCounts(r)} in ${r.hunks.length} hunk${r.hunks.length === 1 ? '' : 's'}, ${r.newLines} line${r.newLines === 1 ? '' : 's'}\n`);
@@ -130,12 +239,22 @@ export default {
         ctx.out('\nPossible issues\n');
         for (const i of r.issues.slice(0, 10)) ctx.out(`  ${sanitize(i.path)}:${i.line}  ${i.rule}  ${sanitize(i.message)}\n`);
       }
+      if (analysis) {
+        for (const line of fileAnalysisLines(analysis, r.path)) ctx.out(line);
+        if (analysis.commit.stats.files === 1) ctx.out(`\n${commitBlock(analysis)}`);
+      }
       return 0;
     }
 
     // summary: whole workspace against the last checkpoint.
-    const summary: TabSummaryResult = await core.tabSummary(ctx.vfs);
-    const data = await core.promptData(ctx.vfs, { path: '' });
+    const detailed = await core.tabSummaryDetailed(ctx.vfs);
+    const summary: TabSummaryResult = detailed.result;
+    const data = detailed.data;
+    const analysis = detailed.analysis;
+    if (!data) {
+      ctx.out(summary.text);
+      return 0;
+    }
     const reports = data.files;
     if (!reports.length) {
       if (!data.hasCheckpoint) ctx.out('No checkpoint yet, so every file counts as new. Run commit to save the first one.\n');
@@ -149,13 +268,18 @@ export default {
     ctx.out(tableText(reports));
     ctx.out('\nPossible issues\n');
     ctx.out(issuesText(reports, summary.issues));
-    const facts = reports.map((r) => r.facts).filter((f): f is FileFacts => !!f);
-    if (facts.length) {
-      const { classifyFiles } = await import('../engine/classify');
-      const cls = classifyFiles(facts);
-      ctx.out(`\nSuggested commit (rules, ${cls.info.confidence} confidence)\n  ${sanitize(cls.subject)}\n`);
-      if (cls.info.reasons.length) ctx.out(`  reasons: ${sanitize(cls.info.reasons.join('; '))}\n`);
-      if (cls.breaking) ctx.out('  note: an exported symbol was removed; consider a breaking-change note.\n');
+    if (analysis) {
+      ctx.out(`\n${commitBlock(analysis)}`);
+      ctx.out(analysisLines(analysis).join('\n') + '\n');
+    } else {
+      const facts = reports.map((r) => r.facts).filter((f): f is FileFacts => !!f);
+      if (facts.length) {
+        const { classifyFiles } = await import('../engine/classify');
+        const cls = classifyFiles(facts);
+        ctx.out(`\nSuggested commit (rules, ${cls.info.confidence} confidence)\n  ${sanitize(cls.subject)}\n`);
+        if (cls.info.reasons.length) ctx.out(`  reasons: ${sanitize(cls.info.reasons.join('; '))}\n`);
+        if (cls.breaking) ctx.out('  note: an exported symbol was removed; consider a breaking-change note.\n');
+      }
     }
     return 0;
   },

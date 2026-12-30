@@ -49,7 +49,7 @@ test('trace, bios --quick, sysinfo, log and fsck produce real reports', async ({
   expect(trace).toContain('exit code        0');
 
   const bios = await runOut(page, 'bios --quick', 60_000);
-  expect(bios).toContain('XZvac BIOS v1.0.0');
+  expect(bios).toContain('XZvac BIOS v1.0.2');
   expect(bios).toContain('(simulated firmware for your browser)');
   expect(bios).toContain('OPFS');
   expect(bios).toMatch(/\d+ passed, \d+ warnings?, \d+ failed/);
