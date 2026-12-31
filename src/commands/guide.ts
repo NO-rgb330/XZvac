@@ -580,24 +580,6 @@ HOW TO READ THIS GUIDE
       'undelete --purge' frees space; 'size' finds big folders; 'optimize'
       shrinks images; download or delete large files.
   MORE HELP: 'start guide', 'help', 'help --all', 'help <command>', 'tour'.
-
-==============================================================================
-15. HEX ANALYSER TAB
-==============================================================================
-  Open with 'hex <file> [offset]' or 'launch newtab hex analyser', the + menu,
-  or Open in Hex Analyser in the IDE file tree. It opens files read-only for
-  now. Open lists files in XZvac; From PC (or dropping a file) opens a PC file
-  in place while uploads are on, without importing it. The toolbar shows name,
-  size and SHA-256 (background worker), bytes per row 8/16/32, cursor offset
-  and selection. Click a byte or use arrows, PgUp/PgDn, Home/End;
-  Ctrl+Home/Ctrl+End jumps to the first/last byte. Ctrl+G or Go to accepts
-  decimal, 0x hex, 64K, 2M, +32, -16, end and end-512. The grid renders only
-  visible rows plus overscan with a 32 MB/64 KB page cache, so very large
-  files open quickly and the last byte is reachable.
-
-==============================================================================
-                            END OF XZVAC GUIDE
-==============================================================================
 `;
 
 function wrapLine(line: string, width: number): string[] {

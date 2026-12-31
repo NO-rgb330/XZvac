@@ -117,7 +117,7 @@ is uploaded, and the app keeps working offline after the first visit.
     128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
-  - **Hex Analyser** (milestone 1, read-only) - opens any file in a virtualised hex grid
+  - **Hex Analyser** (milestone 2, read-only) - opens any file in a virtualised hex grid
     without loading the whole file. Open with `hex <file> [offset]` (decimal, `0x` hex, or a
     suffix such as `64K`/`2M`), `launch newtab hex analyser`, the `+` menu, or **Open in Hex
     Analyser** in the IDE file tree. The toolbar shows file name, size, SHA-256 computed in a
@@ -126,12 +126,27 @@ is uploaded, and the app keeps working offline after the first visit.
     in place while uploads are on (`fileupload true`) without importing it. The grid renders
     only visible rows plus four overscan rows, reuses row elements and keeps a 32 MB LRU cache
     of 64 KB pages; a fixed-height scrollbar proxy maps proportionally so a 500 MB file opens
-    directly and its last byte is reachable. Click a byte or use arrows, PgUp/PgDn, Home/End,
-    Ctrl+Home/Ctrl+End; Ctrl+G or the Go field accepts decimal, `0x` hex, `64K`, `2M`, `+32`,
-    `-16`, `end` and `end-512`. Milestone 1 is read-only: byte editing/save, selection/copy-as,
-    inspector, search, minimap, strings, scanner, carving, addresses, bookmarks, templates,
-    disassembly, diff and the `hexdump`/`strings`/`scan`/`entropy`/`carve` commands come in
-    later milestones.
+    directly and its last byte is reachable. Click/drag or Shift+click to select; Shift+arrows
+    extends; Esc clears; Ctrl+C copies. Copy as Hex, Plain, C array, Python bytes, Base64 or
+    Text; selections over 1 MB download as a file instead of using the clipboard. The right
+    **Inspector** shows endian-switched u8/i8 through u64/i64, f16/f32/f64, bits, Unix
+    32/64, Windows FILETIME, DOS date/time, UTF-8/UTF-16 previews, IPv4, MAC and ULEB128/
+    SLEB128 at the cursor; clicking a value copies it, missing types show `—`, implausible
+    dates show the raw number. Its **Transform preview** chains/reorders XOR (byte or
+    repeating key), add/subtract, NOT, bit rotate, nibble swap, 16/32-bit byte swap, ROT13,
+    ROT47 and Base64 decode over the first 64 KB of a selection without changing the file,
+    plus a clearly labelled single-byte XOR guess finder. The Inspector is resizable and
+    collapsible (`I`), and a high-contrast byte-colour toggle is available. **Search**
+    (Ctrl+F/F3/Shift+F3) runs in the worker with progress and Cancel for Hex bytes/masked
+    bytes/nibble wildcards (`48 8B ?? ??`, `4? ?F`), Text (ASCII/UTF-8/UTF-16 LE/BE with
+    optional A-Z case folding) and Numbers (u16/u32/u64 LE/BE). Chunks overlap by the pattern
+    length so boundary matches are found exactly once; results cap at 10,000 with a clear
+    note. Keyboard navigation also has Ctrl+Home/End, Alt+Left/Right jump history, Tab
+    column switching and Ctrl+G/Go to expressions (`0x400`, `64K`, `2M`, `+32`, `-16`,
+    `end`, `end-512`). Milestone 2 is still read-only: byte editing/save, minimap/entropy,
+    minimap match ticks, strings, signatures/carving, addresses, bookmarks/sessions/
+    templates, disassembly, diff and the `hexdump`/`strings`/`scan`/`entropy`/`carve`
+    commands come in later milestones.
   - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
     (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8** and **v1.0.15**, and this release
     is saved as build **v1.0.16**; `builds` lists the saved builds and the active one. `change
@@ -171,8 +186,9 @@ is uploaded, and the app keeps working offline after the first visit.
 - **Editing:** `nano` (in-terminal, alternate screen, grapheme-aware, undo/redo ranges, drafts),
   `notepad` (the classic overlay editor), `start` previews, and `start guide` (or `open guide`)
   to read the full in-app user guide in the pager. The guide covers every command, the IDE,
-  media player, Summariser, Prompt Builder, BIOS, shortcuts, limits and troubleshooting; it is
-  loaded on demand in its own lazy chunk and works offline.
+  media player, Summariser, Prompt Builder, BIOS, Hex Analyser, shortcuts, limits and
+  troubleshooting; the main guide and detailed Hex section load on demand in their own lazy
+  chunks and work offline.
 - **Media commands:** `probe`, `thumbnail`, `convert` (WebP/JPEG/PNG), `rotate`, `ascii`,
   `optimize` (`--dry-run`, `-y`, and optional idle reclaim with `optimize.auto on`).
 - **Checkpoints and words:** `summary` (workspace, one file, or two checkpoints), `commit`
@@ -207,8 +223,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 182 Vitest unit tests in 21 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
-npm run e2e        # 61 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 9 minutes)
+npm test           # 201 Vitest unit tests in 23 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
+npm run e2e        # 64 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 10 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -239,17 +255,19 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 |---|---|---|
 | `assets/index-*.js` (main entry) | 126.7 KB | 130 KB |
 | `assets/core.worker-*.js` | 38.0 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
-| lazy `assets/cmd-*.js` chunks | largest 14.9 KB (`cmd-guide`) | 15 KB each |
+| lazy `assets/cmd-*.js` chunks | largest 15.0 KB (`cmd-ide-core`) | 15 KB each |
 | `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.2 KB | 15 KB |
 | `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.3 KB (+ 1.6 KB CSS) | 15 KB |
 | `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.9 KB | 15 KB |
 | `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.5 KB | 15 KB |
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.4 KB | 15 KB |
 | `assets/cmd-hex-*.js` (Hex Analyser command) | 0.9 KB | 15 KB |
-| `assets/cmd-hex-tab-*.js` (Hex Analyser tab, virtualised grid) | 7.1 KB (+ 1.2 KB CSS) | 15 KB (guard added) |
-| `assets/hex.worker-*.js` (Hex SHA-256 worker) | 3.2 KB | 15 KB (guard added) |
+| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI) | 11.7 KB (+ 1.9 KB CSS) | 15 KB (guard added) |
+| `assets/cmd-inspector-*.js` (lazy Inspector + transform preview + XOR finder) | 6.0 KB | 15 KB (guard added) |
+| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 1.8 KB | 15 KB (guard added) |
+| `assets/hex.worker-*.js` (Hex SHA-256 and search worker) | 5.4 KB | 15 KB (guard added) |
 | `assets/disasm.worker-*.js` (reserved for the disassembly milestone) | not built yet | 15 KB (guard added) |
-| `assets/cmd-guide-*.js` (full in-app user guide) | 14.9 KB | 15 KB |
+| `assets/cmd-guide-*.js` (main in-app user guide) | 14.6 KB | 15 KB |
 | `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, review scanner, batches, undo, commits, issues, PRs, checks) | 15.0 KB | 15 KB |
 | `assets/xz-engine-*.js` (deterministic Summariser v3 engine + review scanner, lazy on first `summary`/`prompt`/`commit`/`review`) | 68.5 KB | not a `cmd-*` chunk (shared by prompt/summary/commit/review) |
 | `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 4.3 KB CSS) | 41.5 / 37.1 KB | lazy IDE only |
@@ -356,10 +374,13 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
   normal prompt) and the silent background self-check. `share` clipboard links, `update`
   (waiting service worker), old-model cache cleanup (no old cache exists in a fresh profile),
   fullscreen / picture-in-picture in the player, and the drawer's virtualised diff path (diffs
-  over 2,500 rows) were not run end to end. The Hex Analyser milestone 1 tests cover the
-  virtualised grid, go-to, keyboard navigation, picker, in-place PC opening, empty/one-byte
-  files and a synthetic 500 MB drop (first rows, last byte and a 256 MB jump). (The GitHub
-  Pages deployment itself runs through the workflow and is smoke-checked at the live URL.)
+  over 2,500 rows) were not run end to end. The Hex Analyser tests cover the virtualised grid,
+  go-to, keyboard navigation, picker, in-place PC opening, empty/one-byte files, a synthetic
+  500 MB drop (first rows, last byte and a 256 MB jump), selection/copy-as, the Inspector
+  values/endian/click-copy, transform chaining/reordering, the XOR guess list, Hex/Text/Number
+  search with a 2 MB chunk-boundary match, F3/Shift+F3, invalid patterns and the >1 MB
+  download path, plus a 100 MB worker search timing and long-task check. (The GitHub Pages
+  deployment itself runs through the workflow and is smoke-checked at the live URL.)
 
 ## Layout
 
@@ -369,10 +390,11 @@ public/               service worker, eval worker, skull art, icons, manifest, f
 src/main.ts           xterm, line editor, splash timing, MainApi implementation, lazy workspace loader
 src/ui/workspace.ts   tab strip + IDE, Summariser and Hex tool loading; lazy-loads the media tab
 src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
-src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid (grid.ts) and hex.css
+src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid (grid.ts), lazy Inspector/transforms (inspector.ts) and hex.css
 src/ui/tool.ts        ToolController interface shared by the tab controllers
-src/hex/              hex pure logic: byte sources/page cache, offset expressions, byte classes and scroll maths
-src/workers/hex.worker.ts  background SHA-256 worker for the Hex Analyser
+src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search
+src/workers/hex.worker.ts  background SHA-256 + streaming search worker for the Hex Analyser
+src/commands/hex.ts, hex-guide.ts  lazy hex command + lazy detailed Hex Analyser guide section
 src/ui/recovery.ts    recovery box (only `launch help`), lazy-loaded with its own styles
 src/ui/prompt-drawer.ts + .css, prompt-diff-view.ts  Context Prompt Builder drawer (lazy chunk)
 src/ui/bios-screen.ts + .css  full-screen BIOS overlay (80x25 coloured frames, key forwarding)

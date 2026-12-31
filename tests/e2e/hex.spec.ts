@@ -236,6 +236,317 @@ test('a 500 MB file opens quickly and its last byte is reachable', async ({ page
   await expect(page.locator('#hx-grid .hx-row:not([hidden])').first()).toContainText('10000000');
 });
 
+test('selection, copy as, inspector, transforms and the XOR finder work', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.defineProperty(window, '__hexCopied', { value: copied, configurable: true });
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (t: string) => void copied.push(t) },
+      });
+    } catch {
+      /* clipboard override is best-effort in headless Chrome */
+    }
+  });
+  await boot(page);
+  await run(page, 'fileupload true');
+  await run(page, 'launch newtab hex analyser');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+
+  const data = Buffer.from([
+    0xde, 0xad, 0xbe, 0xef, 0x34, 0x12, 0x48, 0x49, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x7f, 0x00, 0x01, 0x02,
+  ]);
+  await page.locator('#hx-file-input').setInputFiles({ name: 'inspect.bin', mimeType: 'application/octet-stream', buffer: data });
+  await expect(page.locator('#hx-file')).toHaveText('inspect.bin');
+  await expect(page.locator('#hx-inspector .hx-insp-val').first()).toBeVisible();
+
+  // Select bytes 0..3 with the keyboard and check selection/copy formats.
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.up('Shift');
+  await expect(page.locator('#hx-selection')).toHaveText('Selection: 0x00000000-0x00000003 (4 bytes)');
+
+  const copied = (): Promise<string[]> => page.evaluate(() => (window as unknown as { __hexCopied: string[] }).__hexCopied);
+  await page.selectOption('#hx-copy-fmt', 'plain');
+  await page.click('#hx-copy-btn');
+  await expect.poll(copied).toEqual(['deadbeef']);
+  await page.selectOption('#hx-copy-fmt', 'hex');
+  await page.click('#hx-copy-btn');
+  await expect.poll(copied).toEqual(['deadbeef', 'DE AD BE EF']);
+  await page.selectOption('#hx-copy-fmt', 'base64');
+  await page.keyboard.press('Control+c');
+  await expect.poll(copied).toEqual(['deadbeef', 'DE AD BE EF', '3q2+7w==']);
+  await page.selectOption('#hx-copy-fmt', 'python');
+  await page.click('#hx-copy-btn');
+  await expect.poll(async () => (await copied()).at(-1)).toBe('b"\\xde\\xad\\xbe\\xef"');
+  await page.selectOption('#hx-copy-fmt', 'c');
+  await page.click('#hx-copy-btn');
+  await expect.poll(async () => (await copied()).at(-1)).toContain('const uint8_t data[4] = {');
+  await expect.poll(async () => (await copied()).at(-1)).toContain('0xDE, 0xAD, 0xBE, 0xEF');
+  await page.selectOption('#hx-copy-fmt', 'text');
+  await page.click('#hx-copy-btn');
+  await expect.poll(async () => (await copied()).at(-1)).toContain('\uFFFD');
+
+  // Escape clears selection; drag/Shift+click selection still works.
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#hx-selection')).toHaveText('Selection: none');
+  const firstRow = page.locator('#hx-grid .hx-row').first();
+  await firstRow.locator('.hx-byte').nth(0).click();
+  await firstRow.locator('.hx-byte').nth(2).click({ modifiers: ['Shift'] });
+  await expect(page.locator('#hx-selection')).toHaveText('Selection: 0x00000000-0x00000002 (3 bytes)');
+
+  // Inspector reads values at cursor with endian switching, bounds (—) and click-to-copy.
+  await page.fill('#hx-goto', '4');
+  await page.press('#hx-goto', 'Enter');
+  await expect(page.locator('#hx-insp-values')).toContainText('u16');
+  await expect(page.locator('#hx-insp-values')).toContainText('4660');
+  await page.selectOption('#hx-insp-endian', 'be');
+  await expect(page.locator('#hx-insp-values')).toContainText('13330');
+  const u8row = page.locator('#hx-insp-values .hx-insp-val', { hasText: 'u8' }).first();
+  await expect(u8row).toContainText('52');
+  await u8row.click();
+  await expect.poll(async () => (await copied()).at(-1)).toBe('52');
+  await expect(page.locator('#hx-msg')).toContainText('Copied 52.');
+  await page.selectOption('#hx-insp-endian', 'le');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+End');
+  await expect(page.locator('#hx-insp-values')).toContainText('—');
+
+  // The Inspector collapses with I and toggles with its toolbar button.
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('i');
+  await expect(page.locator('#hx-inspector')).toBeHidden();
+  await page.keyboard.press('i');
+  await expect(page.locator('#hx-inspector')).toBeVisible();
+
+  // Alt+Left / Alt+Right walk Go to jumps.
+  await page.fill('#hx-goto', '4');
+  await page.press('#hx-goto', 'Enter');
+  await page.fill('#hx-goto', '0x10');
+  await page.press('#hx-goto', 'Enter');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000004 (4)');
+  await page.keyboard.press('Alt+ArrowLeft');
+  await page.keyboard.press('Alt+ArrowRight');
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000004 (4)');
+
+  // Transform preview: chained XOR + add, reorder, remove, clear.
+  await page.fill('#hx-goto', '0');
+  await page.press('#hx-goto', 'Enter');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.down('Shift');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.up('Shift');
+  await expect(page.locator('#hx-tr-info')).toContainText('4 bytes');
+  await page.selectOption('#hx-tr-op', 'xor');
+  await page.fill('#hx-tr-arg', '0x42');
+  await page.click('#hx-tr-add');
+  await expect(page.locator('#hx-tr-preview')).toContainText('9C EF FC AD');
+  await page.selectOption('#hx-tr-op', 'add');
+  await page.fill('#hx-tr-arg', '1');
+  await page.click('#hx-tr-add');
+  await expect(page.locator('#hx-tr-preview')).toContainText('9D F0 FD AE');
+  await page.locator('#hx-tr-steps button[data-action="up"][data-index="1"]').click();
+  await expect(page.locator('#hx-tr-preview')).toContainText('9D EC FD B2');
+  await page.locator('#hx-tr-steps button[data-action="remove"][data-index="0"]').click();
+  await expect(page.locator('#hx-tr-steps')).not.toContainText('add 1');
+  await expect(page.locator('#hx-tr-preview')).toContainText('9C EF FC AD');
+  await page.click('#hx-tr-clear');
+  await expect(page.locator('#hx-tr-preview')).toContainText('DE AD BE EF');
+  // Selected bytes stay highlighted in the grid.
+  await expect(page.locator('#hx-grid .hx-row').first().locator('.hx-byte.hx-sel')).toHaveCount(4);
+
+  // XOR finder on an encoded readable phrase; label is a guess and clicking adds the key.
+  const phrase = 'The quick brown fox jumps over the lazy dog.';
+  const encoded = Buffer.from([...phrase].map((c) => c.charCodeAt(0) ^ 0x42));
+  await page.locator('#hx-file-input').setInputFiles({ name: 'xor.bin', mimeType: 'application/octet-stream', buffer: encoded });
+  await expect(page.locator('#hx-file')).toHaveText('xor.bin');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.down('Control');
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('End');
+  await page.keyboard.up('Shift');
+  await page.keyboard.up('Control');
+  await expect(page.locator('#hx-selection')).toContainText(`${phrase.length} bytes`);
+  await expect(page.locator('#hx-tr-info')).toContainText(`${phrase.length} bytes`);
+  await page.click('#hx-tr-xor');
+  await expect(page.locator('#hx-tr-xor-results')).toContainText('Guess only');
+  await expect(page.locator('#hx-tr-xor-results')).toContainText('0x42');
+  await expect(page.locator('#hx-tr-xor-results')).toContainText('The quick brown fox');
+  await page.locator('#hx-tr-xor-results button[data-key="0x42"]').click();
+  await expect(page.locator('#hx-tr-preview')).toContainText('The quick brown');
+  await expect(page.locator('#hx-tr-preview')).toContainText('fox jumps over');
+});
+
+test('search finds patterns across chunk boundaries once and supports hex/text/number modes', async ({ page }) => {
+  test.setTimeout(120_000);
+  await boot(page);
+  const boundary = 2 * 1024 * 1024;
+  const data = Buffer.alloc(boundary + 512);
+  const pat = Buffer.from([0xde, 0xad, 0xbe, 0xef]);
+  pat.copy(data, 100);
+  pat.copy(data, boundary - 2);
+  data.write('xxHello world hello yy', 200, 'ascii');
+  data.writeUInt32LE(0x12345678, 400);
+  await importFiles(page, [{ name: 'search.bin', mimeType: 'application/octet-stream', buffer: data }]);
+  await run(page, 'hex search.bin');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  await expect(page.locator('#hx-file')).toHaveText('search.bin');
+
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+f');
+  await expect(page.locator('#hx-findbar')).toBeVisible();
+  await expect(page.locator('#hx-search-pattern')).toBeFocused();
+  await page.fill('#hx-search-pattern', 'DE AD BE EF');
+  await page.click('#hx-search-run');
+  await expect(page.locator('#hx-search-count')).toHaveText('1 / 2');
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000064 (100)');
+  await expect(page.locator('#hx-selection')).toHaveText('Selection: 0x00000064-0x00000067 (4 bytes)');
+
+  // F3/Shift+F3 navigate matching ranges; the 2 MB boundary match is found once.
+  await page.keyboard.press('F3');
+  await expect(page.locator('#hx-search-count')).toHaveText('2 / 2');
+  await expect(page.locator('#hx-cursor')).toHaveText(`Offset 0x001FFFFE (${boundary - 2})`);
+  await expect(page.locator('#hx-selection')).toHaveText('Selection: 0x001FFFFE-0x00200001 (4 bytes)');
+  await page.keyboard.press('Shift+F3');
+  await expect(page.locator('#hx-search-count')).toHaveText('1 / 2');
+
+  // Nibble wildcards and masked bytes use the same worker search.
+  await page.fill('#hx-search-pattern', '?E ?? ?? ?F');
+  await page.click('#hx-search-run');
+  await expect(page.locator('#hx-search-count')).toHaveText('1 / 2');
+
+  // Text search: encoding and case sensitivity.
+  await page.selectOption('#hx-search-mode', 'text');
+  await expect(page.locator('#hx-search-encoding')).toBeVisible();
+  await page.fill('#hx-search-pattern', 'Hello');
+  await page.click('#hx-search-run');
+  await expect(page.locator('#hx-search-count')).toHaveText('1 / 1');
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x000000CA (202)');
+  await page.fill('#hx-search-pattern', 'HELLO');
+  await page.check('#hx-search-case');
+  await page.click('#hx-search-run');
+  await expect(page.locator('#hx-search-count')).toHaveText('1 / 2');
+  await page.uncheck('#hx-search-case');
+
+  // Number search: u32 little endian.
+  await page.selectOption('#hx-search-mode', 'number');
+  await expect(page.locator('#hx-search-size')).toBeVisible();
+  await page.selectOption('#hx-search-size', '4');
+  await page.selectOption('#hx-search-endian', 'le');
+  await page.fill('#hx-search-pattern', '0x12345678');
+  await page.click('#hx-search-run');
+  await expect(page.locator('#hx-search-count')).toHaveText('1 / 1');
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000190 (400)');
+  await expect(page.locator('#hx-selection')).toHaveText('Selection: 0x00000190-0x00000193 (4 bytes)');
+
+  // Invalid patterns are explained and no match state is kept.
+  await page.selectOption('#hx-search-mode', 'hex');
+  await page.fill('#hx-search-pattern', 'zz');
+  await page.click('#hx-search-run');
+  await expect(page.locator('#hx-msg')).toContainText('Search failed:');
+  await expect(page.locator('#hx-msg')).toContainText('not a hex byte');
+  await expect(page.locator('#hx-search-count')).toHaveText('0 / 0');
+  // Closing the find bar keeps the last selection and returns focus to the grid.
+  await page.fill('#hx-search-pattern', 'AA BB CC DD EE FF 00 11 22 33');
+  await page.click('#hx-search-run');
+  await expect(page.locator('#hx-msg')).toContainText('No matches found.');
+  await expect(page.locator('#hx-search-count')).toHaveText('0 / 0');
+  await page.click('#hx-search-close');
+  await expect(page.locator('#hx-findbar')).toBeHidden();
+
+  // A selection over the 1 MB clipboard limit is downloaded as a file instead.
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.down('Control');
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('End');
+  await page.keyboard.up('Shift');
+  await page.keyboard.up('Control');
+  await expect(page.locator('#hx-selection')).toContainText(`${data.length.toLocaleString('en-US')} bytes`);
+  await page.selectOption('#hx-copy-fmt', 'plain');
+  const downloadPromise = page.waitForEvent('download');
+  await page.click('#hx-copy-btn');
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('hex-00000000-002001FF.txt');
+  await expect(page.locator('#hx-msg')).toContainText('over the 1 MB clipboard limit');
+});
+
+test('100 MB search stays fast in the worker and does not block the main thread', async ({ page }) => {
+  test.setTimeout(180_000);
+  await boot(page);
+  await run(page, 'fileupload true');
+  await run(page, 'launch newtab hex analyser');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  await page.evaluate(async () => {
+    const unit = new Uint8Array(1024 * 1024);
+    unit[0] = 0x7f;
+    unit[1] = 0x45;
+    unit[2] = 0x4c;
+    unit[3] = 0x46;
+    const file = new File(new Array<BlobPart>(100).fill(unit), 'big100.bin', { type: 'application/octet-stream' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    const panel = document.getElementById('tab-hex')!;
+    panel.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    panel.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    await new Promise<void>((resolve, reject) => {
+      const deadline = performance.now() + 15_000;
+      const tick = (): void => {
+        const row = document.querySelector('#hx-grid .hx-row:not([hidden])');
+        if (row?.textContent?.includes('7F 45 4C 46')) return resolve();
+        if (performance.now() > deadline) return reject(new Error('first rows did not appear'));
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  });
+  await expect(page.locator('#hx-file')).toHaveText('big100.bin');
+  await expect(page.locator('#hx-sha')).toHaveText(/SHA-256: [0-9a-f]{64}/, { timeout: 60_000 });
+  await page.click('#hx-find-toggle');
+  await page.fill('#hx-search-pattern', 'DE AD BE EF');
+  const measured = await page.evaluate(async () => {
+    const longTasks: number[] = [];
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) longTasks.push(entry.duration);
+    });
+    observer.observe({ type: 'longtask' });
+    const started = performance.now();
+    (document.getElementById('hx-search-run') as HTMLButtonElement).click();
+    await new Promise<void>((resolve, reject) => {
+      const deadline = performance.now() + 30_000;
+      const tick = (): void => {
+        const msg = document.getElementById('hx-msg')?.textContent ?? '';
+        if (msg.includes('No matches found.')) return resolve();
+        if (performance.now() > deadline) return reject(new Error('search did not finish'));
+        setTimeout(tick, 10);
+      };
+      tick();
+    });
+    const elapsed = performance.now() - started;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    observer.disconnect();
+    return { elapsed, longTasks, count: document.getElementById('hx-search-count')?.textContent ?? '' };
+  });
+  console.log(
+    `100 MB hex search: ${measured.elapsed.toFixed(1)} ms; count ${measured.count}; long tasks: ${measured.longTasks.map((d) => d.toFixed(1)).join(', ') || 'none'}`,
+  );
+  expect(measured.count).toBe('0 / 0');
+  expect(measured.elapsed).toBeLessThan(2500);
+  expect(measured.longTasks.every((d) => d < 100)).toBe(true);
+});
+
 test('launch and the + menu open the Hex Analyser tab', async ({ page }) => {
   test.setTimeout(120_000);
   await boot(page);

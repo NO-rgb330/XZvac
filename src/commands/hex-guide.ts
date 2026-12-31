@@ -1,0 +1,75 @@
+/**
+ * Hex Analyser guide section, kept in its own lazy chunk so the detailed hex
+ * help never squeezes the core `start guide` chunk (prompt section 3.4).
+ */
+const GUIDE = String.raw`
+==============================================================================
+15. HEX ANALYSER TAB
+==============================================================================
+  OPENING: 'hex <file> [offset]' (decimal, 0x hex, 64K, 2M), 'launch newtab
+  hex analyser', the + menu, or Open in Hex Analyser in the IDE file tree.
+  Read-only for now. Open lists files in XZvac; From PC or dropping a file
+  opens a PC file in place while uploads are on ('fileupload true'), without
+  importing it. Toolbar: name, size, background SHA-256, bytes/row 8/16/32
+  grouped in 8s, Inspector toggle, high-contrast toggle, Go to, copy-as and
+  Find. Ctrl+G or Go to accepts decimal, 0x hex, 64K, 2M, +32, -16, end,
+  end-512. Arrows/PgUp/PgDn/Home/End move; Ctrl+Home/Ctrl+End jump to the
+  first/last byte; Alt+Left/Right walk Go to jumps; Tab switches hex/text
+  column focus; I collapses the Inspector. The grid renders only visible rows
+  plus overscan with a 32 MB cache of 64 KB pages, so very large files open
+  quickly and the last byte is reachable.
+  SELECTION AND COPY AS: click/Shift+click or drag to select; Shift+arrows
+  extends; Esc clears. 'Copy as' (or Ctrl+C) copies the selection, or the
+  cursor byte when nothing is selected, as Hex (DE AD BE EF), Plain
+  (deadbeef), C array, Python bytes, Base64 or Text. Selections over 1 MB are
+  downloaded as a file instead of using the clipboard.
+  INSPECTOR: right panel (drag the divider to resize; width remembered).
+  At the cursor, with Little/Big endian toggle: u8/i8, u16/i16, u24/i24,
+  u32/i32, u64/i64, f16/f32/f64, bits, Unix time 32/64, Windows FILETIME,
+  DOS date/time, UTF-8, UTF-16 LE/BE, IPv4, MAC, ULEB128, SLEB128. Types that
+  do not fit show a dash; implausible dates show the raw number. Click a
+  value to copy it. Transform preview chains steps over the first 64 KB of
+  the selection: XOR with a byte or repeating text key, add/subtract, NOT,
+  bit rotate, nibble swap, 16/32-bit byte swap, ROT13, ROT47, Base64 decode.
+  Add, reorder with Up/Dn, remove or Clear; nothing changes the file. The
+  XOR finder tries all 256 single-byte keys and ranks readable text: it is a
+  guess only, never proof of the key.
+  SEARCH: Ctrl+F or Find. Hex supports bytes, ?? and nibble wildcards (4? ?F)
+  and masked bytes; Text supports ASCII/UTF-8/UTF-16 LE/BE with optional
+  case-insensitive A-Z; Number supports u16/u32/u64 in LE or BE. Find runs in
+  the worker with progress and Cancel; matches are highlighted and counted,
+  F3/Shift+F3 (or Prev/Next) walk them. Chunks overlap by the pattern length
+  so matches across chunk boundaries are found exactly once. Results stop at
+  10,000 matches and say when the limit is reached. Search is read-only;
+  replace arrives with editing.
+
+==============================================================================
+                            END OF XZVAC GUIDE
+==============================================================================
+`;
+
+function wrapLine(line: string, width: number): string[] {
+  if (line.length <= width) return [line];
+  const indent = /^\s*/.exec(line)![0];
+  const words = line.slice(indent.length).split(/\s+/).filter(Boolean);
+  if (!words.length) return [''];
+  const out: string[] = [];
+  let cur = indent;
+  for (const word of words) {
+    if (cur.length === indent.length) cur += word;
+    else if (cur.length + 1 + word.length <= width) cur += ' ' + word;
+    else {
+      out.push(cur);
+      cur = indent + word;
+    }
+  }
+  if (cur.length > indent.length || !out.length) out.push(cur);
+  return out;
+}
+
+export function hexGuideLines(cols: number): string[] {
+  const width = Math.max(24, Math.min(cols, 100));
+  const lines: string[] = [];
+  for (const raw of GUIDE.split('\n')) lines.push(...wrapLine(raw, width));
+  return lines;
+}

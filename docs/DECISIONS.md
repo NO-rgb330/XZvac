@@ -1244,6 +1244,92 @@ the same, with cross-cutting fixes and resource reductions.
   distribution, and 1 GB memory delta were not measured; they stay open for the next pass.
   No version bump (still 1.0.16), no new saved build entry.
 
+## Hex Analyser milestone 2: selection, copy-as, inspector/transforms and chunk-safe search
+
+- **Selection:** `HexGrid` stores a selection anchor plus the cursor, so a selection is an
+  inclusive byte range (`selection` getter). Click/drag selects, Shift+click extends,
+  Shift+arrows/PgUp/PgDn/Home/End extend, plain movement clears, and Escape clears. Selected
+  cells get `.hx-sel` on both hex and text columns; Tab toggles `data-column` between hex and
+  text focus. Alt+Left/Alt+Right walk a bounded jump history (go-to and search/find matches
+  record positions); `goToOffset`/`selectRange` reset selection appropriately. Toolbar shows
+  the exact range and byte count.
+- **Copy-as (`src/hex/copyas.ts`):** Hex (`DE AD BE EF`), Plain (`deadbeef`), C array
+  (`const uint8_t data[N] = { ... };`), Python bytes (`b"\\x.."`), Base64 and UTF-8 Text.
+  Clipboard writes use `navigator.clipboard.writeText` with a legacy textarea/execCommand
+  fallback. Selections over 1 MB are not placed on the clipboard; `copyAsBlob` streams the
+  range in 48 KB chunks (multiple of 12 for C lines and 3 for Base64) into a Blob and the tab
+  downloads `hex-<start>-<end>.<ext>` instead, with a status message. Ctrl+C copies the
+  selection, or the cursor byte when nothing is selected, in the selected format.
+- **Inspector (`src/ui/hex/inspector.ts`, lazy `cmd-inspector-*.js` chunk):** right-side
+  resizable panel; divider drag updates width live and persists `xzvac:hex:inspectorWidth`
+  clamp 220-640 px; `I` or the toolbar button collapses it. Values at the cursor are bounds-
+  checked `src/hex/decode.ts` functions: u8/i8, u16/i16, u24/i24, u32/i32, u64/i64 BigInt,
+  f16 (manual IEEE half), f32/f64, bits, Unix 32/64, Windows FILETIME, DOS packed time/date
+  (time then date, little-endian), UTF-8 and UTF-16 LE/BE previews, IPv4, MAC, ULEB128 and
+  SLEB128. Missing types render `—`; implausible dates show the raw number and
+  `(implausible date)`. Little/Big endian toggle persists `xzvac:hex:endian`. Clicking a
+  value copies its raw value text. Unsupported negatives for number search are rejected;
+  dates follow the prompt's "honest raw number" rule.
+- **Transform preview (`src/hex/transform.ts`):** steps chain in order over the first 64 KB
+  of the selection without touching the file; edit controls add, move Up/Dn, remove and
+  clear. Ops: XOR (one byte 0xNN/decimal or any other non-empty text as a repeating UTF-8
+  key), add/subtract byte, NOT, ROL/ROR 1-7, nibble swap, 16/32-bit byte swaps (incomplete
+  tail groups unchanged), ROT13, ROT47, Base64 decode (whitespace ignored). The preview
+  displays up to 4 KB of output with hex + text columns and says when it is capped;
+  applying is on the first 64 KB as required. The XOR finder tries all 256 single-byte keys
+  over up to 4 KB, scores printable/letter/digit/space output and shows the top five with
+  the explicit "Guess only ... does not prove the key" label; clicking a row adds that XOR
+  step.
+- **Search (`src/hex/search.ts` + worker):** compiled patterns cover Hex (bytes, `??`,
+  nibble wildcards like `4?`/`?F`, masked bytes, contiguous or spaced hex, optional `0x`
+  prefix, max 4096 pattern bytes), Text (ASCII/UTF-8/UTF-16 LE/BE, optional ASCII A-Z case
+  folding) and Numbers (u16/u32/u64 in LE/BE, decimal or 0x, range-checked with BigInt).
+  Exact patterns use Boyer-Moore-Horspool (`findAll` exported with the prompt's signature).
+  Wildcard patterns find the longest fixed run with BMH and validate the mask around each
+  anchor hit; all-wildcard patterns scan every start. UTF-16 case folding builds parity-
+  aligned folded buffers so odd-aligned matches work too. `searchSource` streams chunks
+  (2 MB in the worker) with overlap `patternLength - 1`, which makes the first possible start
+  in each next buffer exactly the next unsearched start: boundary matches are found once and
+  only once (unit-tested against brute force for every small chunk size plus a 2 MB Blob
+  boundary case). Matches cap at 10,000 with `truncated`; cancellation is checked between
+  chunks and via the worker's shared cancelled-job set; progress is throttled to 100 ms (at
+  most 10/s) and a jobId is unique across hash and search. UI: Ctrl+F/Find bar, mode/encoding/
+  case/number-size/endian controls, Find/Cancel/Prev/Next, count `i / N+`, progress text,
+  F3/Shift+F3, result selection highlighting, and clear messages for invalid patterns and
+  no matches. Match ticks on the minimap are deferred to milestone 3 (no minimap yet).
+  Search is read-only; replace is deferred to editing (milestone 5).
+- **High contrast:** toolbar Contrast toggle adds `.hx-contrast` for brighter byte classes
+  and a white cursor (persisted `xzvac:hex:contrast`), alongside the existing brightness/hue
+  differences so colour is never the only cue.
+- **Budgets and guide split:** added explicit 15 KB guards for `cmd-inspector-*.js` and
+  `cmd-hex-guide-*.js` (generic `cmd-*` already matched the inspector, kept explicit for
+  clarity). The detailed Hex guide grew enough that keeping it in `cmd-guide` would have
+  broken the 15 KB budget, so (as prompt section 3.4 allows) section 15 now lives in
+  `src/commands/hex-guide.ts` loaded alongside `guide.ts` by `start guide`; the main guide
+  stays 14.6 KB and the hex guide is 1.8 KB. Current sizes: `cmd-hex-tab` 11.7 KB,
+  `cmd-inspector` 6.0 KB, `hex.worker` 5.4 KB (up from 3.2 KB for search), core worker
+  38.0 KB / 40 KB, index 126.7 KB / 130 KB, `index.html` 5.3 KB / 8 KB, `cmd-ide-core`
+  15.0 KB / 15 KB unchanged.
+- **Tests:** new `tests/unit/hex-search.test.ts` (11 tests: pattern parsing, BMH overlaps/
+  limit, boundary exact/wildcard/all-wildcard chunk-size matrix vs brute force, no-match/
+  tiny/limit/cancel/progress, ASCII/UTF-8/UTF-16 LE+BE case modes, numbers both endians,
+  2 MB Blob boundary) and `tests/unit/hex-inspect.test.ts` (8 tests: all copy formats and
+  chunked export equality, every decoder/bounds/date/LEB edge, every transform/chaining/
+  validation, XOR ranking). Unit suite: **201 tests / 23 files**. New E2E in
+  `tests/e2e/hex.spec.ts`: selection/copy-as with mocked clipboard + inspector values/
+  endian/click-copy + transform add/reorder/remove/clear + XOR guess; 2 MB chunk-boundary
+  Hex search + wildcard + Text + Number + invalid/no-match + >1 MB download export; 100 MB
+  worker search timing. E2E suite: **64 tests / 19 specs**, full run **64/64 passing in
+  9.5 minutes**. Measured on the same AMD Ryzen 7 8745HS / 32 GB / headless Chrome 159
+  machine: synthetic 500 MB open first rows **143.5 ms** in the final run (143–325 ms across
+  runs), drop handler **3.7–5.5 ms**, no app longtask over 50 ms; jump to 256 MB **37.8 ms**
+  (range 31.6–52.9 ms); 100 MB zero-file search **264.9 ms** final (260.9–264.9 ms runs,
+  target under 2 s) with no longtask over 50 ms. No version bump; still 1.0.16.
+- **Not done in this milestone:** minimap/entropy and match ticks, editing/save/undo/patch,
+  strings, signatures/carving, addresses, bookmarks/sessions/templates, disassembly, diff and
+  terminal hex commands remain for later milestones. OPFS-backed 500 MB timing and 1 GB
+  memory delta are still unmeasured; scroll-frame distribution was not measured.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

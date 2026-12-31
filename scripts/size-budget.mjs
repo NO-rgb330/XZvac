@@ -8,6 +8,8 @@ const budgets = [
   [/^cmd-.*\.js$/, 15, 'assets'],
   // The Hex Analyser tab and its workers are lazy chunks capped like command chunks.
   [/^cmd-hex-tab-.*\.js$/, 15, 'assets'],
+  [/^cmd-inspector-.*\.js$/, 15, 'assets'],
+  [/^cmd-hex-guide-.*\.js$/, 15, 'assets'],
   [/^hex\.worker-.*\.js$/, 15, 'assets'],
   [/^disasm\.worker-.*\.js$/, 15, 'assets'],
   // Internal guard for the independent verify worker (checks + BIOS + integrity scan).

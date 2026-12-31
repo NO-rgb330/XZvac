@@ -10,8 +10,9 @@ const PREVIEW_LIMIT = 1024 * 1024;
 export default {
   async run(ctx: Ctx): Promise<number> {
     if (ctx.args.rest.length === 1 && ctx.args.rest[0]!.toLowerCase() === 'guide') {
-      const { guideLines } = await import('./guide');
-      await runPager(ctx, new ArraySource(guideLines(ctx.cols)), { title: 'XZvac User Guide' });
+      const [guide, hex] = await Promise.all([import('./guide'), import('./hex-guide')]);
+      const lines = [...guide.guideLines(ctx.cols), ...hex.hexGuideLines(ctx.cols)];
+      await runPager(ctx, new ArraySource(lines), { title: 'XZvac User Guide' });
       return 0;
     }
     requireArgs(ctx, 1, 'start holiday.jpg');

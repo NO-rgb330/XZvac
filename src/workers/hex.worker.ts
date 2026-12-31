@@ -2,8 +2,11 @@
 import * as Comlink from 'comlink';
 import { Sha256 } from '../lib/sha256';
 import type { HexWorkerApi } from '../hex/worker-api';
+import { BlobSource } from '../hex/source';
+import { searchSource } from '../hex/search';
 
-const CHUNK = 4 * 1024 * 1024;
+const HASH_CHUNK = 4 * 1024 * 1024;
+const SEARCH_CHUNK = 2 * 1024 * 1024;
 const cancelled = new Set<number>();
 
 const api: HexWorkerApi = {
@@ -15,9 +18,9 @@ const api: HexWorkerApi = {
     const sha = new Sha256();
     let lastProgress = 0;
     try {
-      for (let offset = 0; offset < blob.size; offset += CHUNK) {
+      for (let offset = 0; offset < blob.size; offset += HASH_CHUNK) {
         if (cancelled.delete(jobId)) return '';
-        const end = Math.min(blob.size, offset + CHUNK);
+        const end = Math.min(blob.size, offset + HASH_CHUNK);
         const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
         if (cancelled.delete(jobId)) return '';
         sha.update(bytes);
@@ -32,6 +35,29 @@ const api: HexWorkerApi = {
     } catch (error) {
       cancelled.delete(jobId);
       throw error;
+    }
+  },
+
+  async search(blob: Blob, jobId: number, request, onProgress?: (done: number, total: number, count: number) => void) {
+    let lastProgress = 0;
+    try {
+      const source = new BlobSource(blob);
+      const outcome = await searchSource(source, request, {
+        chunkSize: SEARCH_CHUNK,
+        cancelled: () => cancelled.has(jobId),
+        onProgress: (done, total, count) => {
+          const now = performance.now();
+          if (onProgress && (done >= total || now - lastProgress >= 100)) {
+            lastProgress = now;
+            onProgress(done, total, count);
+          }
+        },
+      });
+      cancelled.delete(jobId);
+      return { ok: true as const, ...outcome };
+    } catch (error) {
+      cancelled.delete(jobId);
+      return { ok: false as const, error: (error as Error)?.message ?? String(error) };
     }
   },
 };

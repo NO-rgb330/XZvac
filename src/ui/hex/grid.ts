@@ -21,8 +21,14 @@ import {
 const OVERSCAN = 4;
 const SCROLL_HEIGHT = 10_000_000;
 
+export interface HexSelection {
+  start: number;
+  end: number;
+}
+
 export interface HexGridEvents {
   onCursor(offset: number): void;
+  onSelection(selection: HexSelection | undefined): void;
   onError(message: string): void;
 }
 
@@ -43,6 +49,7 @@ export class HexGrid {
   private readonly sizerEl: HTMLDivElement;
   private readonly resizeObserver: ResizeObserver | undefined;
   private readonly onWindowResize = (): void => this.queueResize();
+  private readonly onWindowMouseUp = (): void => this.endDrag();
 
   private source: ByteSource | undefined;
   private fileLength = 0;
@@ -60,6 +67,12 @@ export class HexGrid {
   private resizeQueued = false;
   private renderRaf = 0;
   private destroyed = false;
+  private selectionAnchor: number | undefined;
+  private dragAnchor: number | undefined;
+  private dragging = false;
+  private column: 'hex' | 'text' = 'hex';
+  private jumpHistory: number[] = [];
+  private jumpIndex = -1;
 
   constructor(host: HTMLElement, private readonly events: HexGridEvents) {
     this.host = host;
@@ -67,6 +80,7 @@ export class HexGrid {
     this.host.tabIndex = 0;
     this.host.setAttribute('role', 'grid');
     this.host.setAttribute('aria-label', 'Hex bytes');
+    this.host.dataset.column = this.column;
     this.rowsEl = document.createElement('div');
     this.rowsEl.className = 'hx-rows';
     this.sizerEl = document.createElement('div');
@@ -76,12 +90,15 @@ export class HexGrid {
     this.host.addEventListener('scroll', () => this.onScroll(), { passive: true });
     this.host.addEventListener('wheel', (event) => this.onWheel(event), { passive: false });
     this.host.addEventListener('keydown', (event) => this.onKey(event));
-    this.host.addEventListener('click', (event) => this.onClick(event));
+    this.host.addEventListener('mousedown', (event) => this.onMouseDown(event));
+    this.host.addEventListener('mousemove', (event) => this.onMouseMove(event));
+    this.host.addEventListener('mouseup', () => this.endDrag());
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.queueResize());
       this.resizeObserver.observe(this.host);
     }
     window.addEventListener('resize', this.onWindowResize);
+    window.addEventListener('mouseup', this.onWindowMouseUp);
     this.layout();
   }
 
@@ -93,6 +110,15 @@ export class HexGrid {
     return this.bytesPerRow;
   }
 
+  /** Inclusive selected byte range, or undefined when nothing is selected. */
+  get selection(): HexSelection | undefined {
+    if (this.selectionAnchor === undefined || this.fileLength <= 0) return undefined;
+    return {
+      start: Math.min(this.selectionAnchor, this.cursor),
+      end: Math.max(this.selectionAnchor, this.cursor),
+    };
+  }
+
   /** Point the grid at a new ByteSource (or clear it with undefined). */
   setSource(source: ByteSource | undefined, bytesPerRow = this.bytesPerRow, initialOffset = 0): void {
     if (this.destroyed) return;
@@ -101,6 +127,11 @@ export class HexGrid {
     this.bytesPerRow = bytesPerRow;
     this.rowCount = hexRowCount(this.fileLength, this.bytesPerRow);
     this.cursor = clampOffset(initialOffset, this.fileLength);
+    this.selectionAnchor = undefined;
+    this.dragAnchor = undefined;
+    this.dragging = false;
+    this.jumpHistory = [this.cursor];
+    this.jumpIndex = 0;
     this.wheelAcc = 0;
     this.renderToken++;
     this.layout();
@@ -110,6 +141,7 @@ export class HexGrid {
     this.syncScroll();
     this.render();
     this.emitCursor();
+    this.emitSelection();
   }
 
   setBytesPerRow(bytesPerRow: number): void {
@@ -143,12 +175,60 @@ export class HexGrid {
   /** Jump the cursor to an absolute offset and bring that row to the top of the view. */
   goToOffset(offset: number): void {
     if (this.destroyed) return;
+    this.recordJump(this.cursor);
     this.cursor = clampOffset(offset, this.fileLength);
+    this.recordJump(this.cursor);
+    this.selectionAnchor = undefined;
     const row = Math.floor(this.cursor / this.bytesPerRow);
     this.topRow = clampTopRow(row, this.rowCount, this.visibleRows);
     this.syncScroll();
     this.render();
     this.emitCursor();
+    this.emitSelection();
+  }
+
+  /** Select an inclusive byte range and reveal its first byte. */
+  selectRange(start: number, end: number): void {
+    if (this.destroyed || this.fileLength <= 0) return;
+    this.recordJump(this.cursor);
+    const s = clampOffset(Math.min(start, end), this.fileLength);
+    const e = clampOffset(Math.max(start, end), this.fileLength);
+    this.cursor = s;
+    this.selectionAnchor = e;
+    this.recordJump(s);
+    this.topRow = clampTopRow(Math.floor(s / this.bytesPerRow), this.rowCount, this.visibleRows);
+    this.syncScroll();
+    this.render();
+    this.emitCursor();
+    this.emitSelection();
+  }
+
+  private recordJump(offset: number): void {
+    if (this.jumpHistory[this.jumpIndex] === offset) return;
+    this.jumpHistory = this.jumpHistory.slice(0, this.jumpIndex + 1);
+    this.jumpHistory.push(offset);
+    if (this.jumpHistory.length > 200) this.jumpHistory.shift();
+    this.jumpIndex = this.jumpHistory.length - 1;
+  }
+
+  private applyJump(delta: -1 | 1): void {
+    const next = this.jumpIndex + delta;
+    if (next < 0 || next >= this.jumpHistory.length) return;
+    this.jumpIndex = next;
+    this.cursor = clampOffset(this.jumpHistory[next]!, this.fileLength);
+    this.selectionAnchor = undefined;
+    this.topRow = clampTopRow(Math.floor(this.cursor / this.bytesPerRow), this.rowCount, this.visibleRows);
+    this.syncScroll();
+    this.render();
+    this.emitCursor();
+    this.emitSelection();
+  }
+
+  clearSelection(): void {
+    if (this.selectionAnchor === undefined) return;
+    this.selectionAnchor = undefined;
+    this.applySelection();
+    this.emitSelection();
   }
 
   focus(): void {
@@ -163,6 +243,7 @@ export class HexGrid {
     this.renderToken++;
     this.resizeObserver?.disconnect();
     window.removeEventListener('resize', this.onWindowResize);
+    window.removeEventListener('mouseup', this.onWindowMouseUp);
     this.rowPool = [];
     this.rowsEl.replaceChildren();
     this.source = undefined;
@@ -285,6 +366,7 @@ export class HexGrid {
         }
       }
     }
+    this.applySelection();
     this.host.dataset.topRow = String(this.topRow);
     this.host.dataset.cursor = String(this.cursor);
     if (!this.source || this.rowCount === 0 || this.topRow >= this.rowCount) return;
@@ -314,6 +396,7 @@ export class HexGrid {
             t.className = `hx-char hx-${cls}${gap}${cur}`;
           }
         }
+        this.applySelection();
       },
       (error: unknown) => {
         if (token !== this.renderToken || this.destroyed) return;
@@ -337,9 +420,29 @@ export class HexGrid {
     this.host.dataset.cursor = String(this.cursor);
   }
 
+  private applySelection(): void {
+    const sel = this.selection;
+    const pool = this.rowPool;
+    for (let i = 0; i < pool.length; i++) {
+      const row = pool[i]!;
+      if (row.el.hidden) continue;
+      const base = (this.topRow + i) * this.bytesPerRow;
+      for (let col = 0; col < this.bytesPerRow; col++) {
+        const byteIndex = base + col;
+        const on = sel !== undefined && byteIndex >= sel.start && byteIndex <= sel.end && byteIndex < this.fileLength;
+        row.hex[col]!.classList.toggle('hx-sel', on);
+        row.text[col]!.classList.toggle('hx-sel', on);
+      }
+    }
+  }
+
   private emitCursor(): void {
     this.host.dataset.cursor = String(this.cursor);
     this.events.onCursor(this.cursor);
+  }
+
+  private emitSelection(): void {
+    this.events.onSelection(this.selection);
   }
 
   // ------------------------------------------------------------------ navigation
@@ -358,8 +461,10 @@ export class HexGrid {
       this.scheduleRender();
     } else {
       this.applyCursor();
+      this.applySelection();
     }
     this.emitCursor();
+    this.emitSelection();
   }
 
   private moveTopRows(delta: number): void {
@@ -397,7 +502,24 @@ export class HexGrid {
   private onKey(event: KeyboardEvent): void {
     const key = event.key;
     const mod = event.ctrlKey || event.metaKey;
-    if (key === 'Escape' || key === 'Tab') return;
+    if (key === 'Escape') {
+      if (this.selectionAnchor !== undefined) {
+        event.preventDefault();
+        this.clearSelection();
+      }
+      return;
+    }
+    if (key === 'Tab') {
+      event.preventDefault();
+      this.column = this.column === 'hex' ? 'text' : 'hex';
+      this.host.dataset.column = this.column;
+      return;
+    }
+    if (event.altKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+      event.preventDefault();
+      this.applyJump(key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
     const nav = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
     if (!nav.includes(key)) return;
     event.preventDefault();
@@ -434,26 +556,63 @@ export class HexGrid {
       default:
         return;
     }
+    if (event.shiftKey) {
+      if (this.selectionAnchor === undefined) this.selectionAnchor = this.cursor;
+    } else {
+      this.selectionAnchor = undefined;
+    }
     this.setCursor(target);
   }
 
-  private onClick(event: MouseEvent): void {
-    const target = event.target as HTMLElement | null;
-    if (!target) return;
-    const rowEl = target.closest('.hx-row') as HTMLElement | null;
-    if (!rowEl) return;
+  private cellAt(target: EventTarget | null): number | undefined {
+    const el = target as HTMLElement | null;
+    if (!el) return undefined;
+    const rowEl = el.closest('.hx-row') as HTMLElement | null;
+    if (!rowEl) return undefined;
     const index = this.rowPool.findIndex((r) => r.el === rowEl);
-    if (index < 0) return;
-    const cell = target.closest('.hx-byte, .hx-char') as HTMLElement | null;
-    if (!cell) return;
+    if (index < 0) return undefined;
+    const cell = el.closest('.hx-byte, .hx-char') as HTMLElement | null;
+    if (!cell) return undefined;
     const row = this.rowPool[index]!;
     const col = row.hex.indexOf(cell as HTMLSpanElement);
     const textCol = col >= 0 ? col : row.text.indexOf(cell as HTMLSpanElement);
-    if (textCol < 0) return;
+    if (textCol < 0) return undefined;
     const byteIndex = (this.topRow + index) * this.bytesPerRow + textCol;
-    if (byteIndex >= this.fileLength) return;
+    return byteIndex >= 0 && byteIndex < this.fileLength ? byteIndex : undefined;
+  }
+
+  private onMouseDown(event: MouseEvent): void {
+    if (event.button !== 0) return;
+    const byte = this.cellAt(event.target);
+    if (byte === undefined) return;
     event.preventDefault();
     this.host.focus();
-    this.setCursor(byteIndex);
+    if (event.shiftKey) {
+      if (this.selectionAnchor === undefined) this.selectionAnchor = this.cursor;
+      this.setCursor(byte);
+      return;
+    }
+    this.dragging = true;
+    this.dragAnchor = byte;
+    this.selectionAnchor = undefined;
+    this.setCursor(byte);
+    this.emitSelection();
+  }
+
+  private onMouseMove(event: MouseEvent): void {
+    if (!this.dragging || this.dragAnchor === undefined || (event.buttons & 1) === 0) return;
+    const byte = this.cellAt(event.target);
+    if (byte === undefined || byte === this.cursor) return;
+    this.selectionAnchor = this.dragAnchor;
+    this.setCursor(byte);
+  }
+
+  private endDrag(): void {
+    if (!this.dragging) return;
+    this.dragging = false;
+    this.dragAnchor = undefined;
+    if (this.selectionAnchor === this.cursor) this.selectionAnchor = undefined;
+    this.applySelection();
+    this.emitSelection();
   }
 }
