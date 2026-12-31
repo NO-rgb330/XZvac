@@ -1,6 +1,6 @@
 import type { ToolTabKind } from '../shell/protocol';
 
-/** A tool view hosted in one of the workspace tabs (Notepad, Media player, Summariser). */
+/** A tool view hosted in one of the workspace tabs (IDE, Media player, Summariser, Hex Analyser). */
 export interface ToolController {
   readonly kind: ToolTabKind;
   readonly title: string;
@@ -22,4 +22,10 @@ export interface PromptBufferState {
 export interface NotepadController extends ToolController {
   /** Current buffer; null when nothing is open. */
   promptState(): PromptBufferState | null;
+}
+
+/** Hex Analyser tab loaded lazily by the workspace. */
+export interface HexController extends ToolController {
+  /** Open a virtual file path, optionally at an offset, and show it in the grid. */
+  openPath(path: string, offset?: number): Promise<void>;
 }

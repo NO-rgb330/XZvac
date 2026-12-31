@@ -12,8 +12,8 @@ is uploaded, and the app keeps working offline after the first visit.
   5-second mark, when the prompt appears.
 - **Workspace:** the command line fills the whole tab; there is no window title bar, minimise,
   maximise or close button. A thin tab strip holds the **Command Prompt** tab (it cannot be
-  closed), a `+` button with a small dropdown for **Notepad**, **Media player** and
-  **Summariser**, and the `[uploads on]` badge. The `+` button sits 18 px apart from the
+  closed), a `+` button with a small dropdown for **IDE**, **Media player**, **Summariser**
+  and **Hex Analyser**, and the `[uploads on]` badge. The `+` button sits 18 px apart from the
   Command Prompt tab so it is not cramped against it, and every tab has an 8 px gap between its
   icon/logo and label.
 - **Tabs:**
@@ -117,6 +117,21 @@ is uploaded, and the app keeps working offline after the first visit.
     128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
+  - **Hex Analyser** (milestone 1, read-only) - opens any file in a virtualised hex grid
+    without loading the whole file. Open with `hex <file> [offset]` (decimal, `0x` hex, or a
+    suffix such as `64K`/`2M`), `launch newtab hex analyser`, the `+` menu, or **Open in Hex
+    Analyser** in the IDE file tree. The toolbar shows file name, size, SHA-256 computed in a
+    background worker, bytes per row (8/16/32, grouped in 8s), cursor offset and selection.
+    **Open** lists files already in XZvac; **From PC** and drag-and-drop open a computer file
+    in place while uploads are on (`fileupload true`) without importing it. The grid renders
+    only visible rows plus four overscan rows, reuses row elements and keeps a 32 MB LRU cache
+    of 64 KB pages; a fixed-height scrollbar proxy maps proportionally so a 500 MB file opens
+    directly and its last byte is reachable. Click a byte or use arrows, PgUp/PgDn, Home/End,
+    Ctrl+Home/Ctrl+End; Ctrl+G or the Go field accepts decimal, `0x` hex, `64K`, `2M`, `+32`,
+    `-16`, `end` and `end-512`. Milestone 1 is read-only: byte editing/save, selection/copy-as,
+    inspector, search, minimap, strings, scanner, carving, addresses, bookmarks, templates,
+    disassembly, diff and the `hexdump`/`strings`/`scan`/`entropy`/`carve` commands come in
+    later milestones.
   - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
     (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8** and **v1.0.15**, and this release
     is saved as build **v1.0.16**; `builds` lists the saved builds and the active one. `change
@@ -127,7 +142,8 @@ is uploaded, and the app keeps working offline after the first visit.
     persists across reloads; the bundled code is always the v1.0.16 app, so switching to an older
     saved build reports that saved build identity only.
   - The same tools can be opened from the command line with
-    `launch newtab notepad`, `launch newtab media player` or `launch newtab summariser`.
+    `launch newtab notepad`, `launch newtab media player`, `launch newtab summariser` or
+    `launch newtab hex analyser`; `hex <file> [offset]` opens the Hex Analyser on a file.
 - **Independent verify worker, BIOS and recovery box:** `verify` runs in a small separate worker
   (`verify.worker`) that checks that the browser features work, that every file in the service
   worker's precache list is fetched (cache or network, including a check of the resources the page
@@ -151,7 +167,7 @@ is uploaded, and the app keeps working offline after the first visit.
   splash - uses the IBM VGA 8x16 face. There is no other UI font; `font` only changes the text
   size.
 - **Files:** `dir`, `cd`, `copy`, `move`, `md`, `del`, `trash`/`undelete`, `type`, `more`,
-  `findstr`, `search`, `tree`, `size`, `space`, `info`, `stat`.
+  `findstr`, `hex`, `search`, `tree`, `size`, `space`, `info`, `stat`.
 - **Editing:** `nano` (in-terminal, alternate screen, grapheme-aware, undo/redo ranges, drafts),
   `notepad` (the classic overlay editor), `start` previews, and `start guide` (or `open guide`)
   to read the full in-app user guide in the pager. The guide covers every command, the IDE,
@@ -191,8 +207,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 172 Vitest unit tests in 20 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
-npm run e2e        # 55 Playwright tests in 18 specs in real Chrome against a fresh build + preview (about 8 minutes)
+npm test           # 182 Vitest unit tests in 21 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
+npm run e2e        # 61 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 9 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -221,15 +237,20 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 
 | File | Gzip | Limit |
 |---|---|---|
-| `assets/index-*.js` (main entry) | 126.5 KB | 130 KB |
-| `assets/core.worker-*.js` | 37.4 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
-| lazy `assets/cmd-*.js` chunks | largest 10.2 KB (`cmd-media-tab`) | 15 KB each |
-| `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.1 KB | 15 KB |
-| `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.2 KB (+ 1.6 KB CSS) | 15 KB |
-| `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.8 KB | 15 KB |
+| `assets/index-*.js` (main entry) | 126.7 KB | 130 KB |
+| `assets/core.worker-*.js` | 38.0 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
+| lazy `assets/cmd-*.js` chunks | largest 14.9 KB (`cmd-guide`) | 15 KB each |
+| `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.2 KB | 15 KB |
+| `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.3 KB (+ 1.6 KB CSS) | 15 KB |
+| `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.9 KB | 15 KB |
 | `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.5 KB | 15 KB |
-| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.2 KB | 15 KB |
-| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, review scanner, batches, undo, commits, issues, PRs, checks) | 14.9 KB | 15 KB |
+| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.4 KB | 15 KB |
+| `assets/cmd-hex-*.js` (Hex Analyser command) | 0.9 KB | 15 KB |
+| `assets/cmd-hex-tab-*.js` (Hex Analyser tab, virtualised grid) | 7.1 KB (+ 1.2 KB CSS) | 15 KB (guard added) |
+| `assets/hex.worker-*.js` (Hex SHA-256 worker) | 3.2 KB | 15 KB (guard added) |
+| `assets/disasm.worker-*.js` (reserved for the disassembly milestone) | not built yet | 15 KB (guard added) |
+| `assets/cmd-guide-*.js` (full in-app user guide) | 14.9 KB | 15 KB |
+| `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, review scanner, batches, undo, commits, issues, PRs, checks) | 15.0 KB | 15 KB |
 | `assets/xz-engine-*.js` (deterministic Summariser v3 engine + review scanner, lazy on first `summary`/`prompt`/`commit`/`review`) | 68.5 KB | not a `cmd-*` chunk (shared by prompt/summary/commit/review) |
 | `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 4.3 KB CSS) | 41.5 / 37.1 KB | lazy IDE only |
 | `assets/xz-lang-*.js` (one lazy chunk per grammar, fetched on demand) | e.g. python 4.2 KB, typescript 16.3 KB | not precached |
@@ -320,7 +341,7 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
   the overlay `notepad`, previews, the pager, image/media commands, `optimize`, the benchmarks
   (including `bench diff`), backup/restore/download, `eval` and its worker CSP, `check`,
   `bios --quick`, `ping`, offline boot through the service worker, the tab strip spacing and
-  `launch newtab`, the Notepad tab, the custom Media player (queue, transport, speed, loop,
+  `launch newtab`, the IDE tab, the custom Media player (queue, transport, speed, loop,
   shuffle, A-B loop, volume/mute, image zoom/rotate/fit and slideshow) with its playlist /
   image-set / video-set maker and persistence, the Summariser tab and drawer (buffer diff,
   redaction and explicit unredacting, edits kept across option changes, regenerate, views,
@@ -335,8 +356,10 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
   normal prompt) and the silent background self-check. `share` clipboard links, `update`
   (waiting service worker), old-model cache cleanup (no old cache exists in a fresh profile),
   fullscreen / picture-in-picture in the player, and the drawer's virtualised diff path (diffs
-  over 2,500 rows) were not run end to end. (The GitHub Pages deployment itself runs
-  through the workflow and is smoke-checked at the live URL.)
+  over 2,500 rows) were not run end to end. The Hex Analyser milestone 1 tests cover the
+  virtualised grid, go-to, keyboard navigation, picker, in-place PC opening, empty/one-byte
+  files and a synthetic 500 MB drop (first rows, last byte and a 256 MB jump). (The GitHub
+  Pages deployment itself runs through the workflow and is smoke-checked at the live URL.)
 
 ## Layout
 
@@ -344,9 +367,12 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
 index.html            CSP, VGA-only CSS, tab strip, splash (skull + ANSI Shadow logo), tool tabs, overlays
 public/               service worker, eval worker, skull art, icons, manifest, font
 src/main.ts           xterm, line editor, splash timing, MainApi implementation, lazy workspace loader
-src/ui/workspace.ts   tab strip + Notepad and Summariser tab controllers; lazy-loads the media tab
+src/ui/workspace.ts   tab strip + IDE, Summariser and Hex tool loading; lazy-loads the media tab
 src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
+src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid (grid.ts) and hex.css
 src/ui/tool.ts        ToolController interface shared by the tab controllers
+src/hex/              hex pure logic: byte sources/page cache, offset expressions, byte classes and scroll maths
+src/workers/hex.worker.ts  background SHA-256 worker for the Hex Analyser
 src/ui/recovery.ts    recovery box (only `launch help`), lazy-loaded with its own styles
 src/ui/prompt-drawer.ts + .css, prompt-diff-view.ts  Context Prompt Builder drawer (lazy chunk)
 src/ui/bios-screen.ts + .css  full-screen BIOS overlay (80x25 coloured frames, key forwarding)
@@ -360,7 +386,7 @@ src/engine/           deterministic engine: normalize, myers, patience, diff, hu
 src/shell/            parser, registry, executor (aliases + disabled commands), core worker, protocol, perf, importer, io pool, tabs-core
 src/vfs/              journal, recovery, OPFS/IndexedDB storage, quota, tree, text cache, names
 src/commands/         beginner, media, summariser v2 (summary, commit, prompt, apply, bench diff) and the rest; advanced/ has advanced commands
-src/workers/          io, image, regex workers
+src/workers/          io, image, regex, verify and hex workers
 src/media/            sniffing, probing, image pool
 src/lib/              zip/ZIP64, SHA-256, CRC32, change detection helpers, calc, pool, histogram, levenshtein
 src/boot/, src/bios/  splash, capability checks, service worker, lock, idle governor, checks/setup/canvas

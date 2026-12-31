@@ -1,5 +1,5 @@
-import type { CoreApi, TabOpenResult, TabSummaryResult, ToolTabKind } from '../shell/protocol';
-import type { NotepadController, PromptBufferState, ToolController } from './tool';
+import type { CoreApi, TabOpenRequest, TabOpenResult, TabSummaryResult, ToolTabKind } from '../shell/protocol';
+import type { HexController, NotepadController, PromptBufferState, ToolController } from './tool';
 
 function byId<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -16,7 +16,9 @@ const TOOL_META: Record<ToolTabKind, { title: string }> = {
   notepad: { title: 'IDE' },
   media: { title: 'Media player' },
   summariser: { title: 'Summariser' },
+  hex: { title: 'Hex Analyser' },
 };
+const TOOL_KINDS = Object.keys(TOOL_META) as ToolTabKind[];
 
 export interface WorkspaceOptions {
   core: CoreApi;
@@ -26,7 +28,7 @@ export interface WorkspaceOptions {
 }
 
 export interface Workspace {
-  open(kind: ToolTabKind): Promise<TabOpenResult>;
+  open(kind: ToolTabKind, request?: TabOpenRequest): Promise<TabOpenResult>;
   toggleMenu(): void;
   closeMenu(): void;
   activeTab(): string;
@@ -224,6 +226,7 @@ class WorkspaceImpl implements Workspace {
     notepad: byId('tab-notepad'),
     media: byId('tab-media'),
     summariser: byId('tab-summariser'),
+    hex: byId('tab-hex'),
   };
   private readonly tools: Partial<Record<ToolTabKind, ToolController>>;
   private notepad: NotepadController | undefined;
@@ -243,7 +246,7 @@ class WorkspaceImpl implements Workspace {
         e.stopPropagation();
         const kind = btn.dataset.tab as ToolTabKind | undefined;
         this.closeMenu();
-        if (kind === 'notepad' || kind === 'media' || kind === 'summariser') void this.open(kind);
+        if (kind && TOOL_KINDS.includes(kind)) void this.open(kind);
       });
     }
     document.addEventListener('click', (e) => {
@@ -268,7 +271,9 @@ class WorkspaceImpl implements Workspace {
       const { NotepadTab } = await import('./notepad/notepad-tab');
       const already = this.tools.notepad;
       if (already) return already;
-      const tool = new NotepadTab(this.opts.core, this.opts.onDirtyChange);
+      const tool = new NotepadTab(this.opts.core, this.opts.onDirtyChange, (path) => {
+        void this.open('hex', { path });
+      });
       this.tools.notepad = tool;
       this.notepad = tool;
       return tool;
@@ -279,6 +284,14 @@ class WorkspaceImpl implements Workspace {
       if (already) return already;
       const tool = new MediaTab(this.opts.core);
       this.tools.media = tool;
+      return tool;
+    }
+    if (kind === 'hex') {
+      const { HexTab } = await import('./hex/hex-tab');
+      const already = this.tools.hex;
+      if (already) return already;
+      const tool = new HexTab(this.opts.core);
+      this.tools.hex = tool;
       return tool;
     }
     return undefined;
@@ -333,7 +346,7 @@ class WorkspaceImpl implements Workspace {
     });
     this.cmdTab.classList.toggle('active', kind === 'cmd');
     this.cmdTab.setAttribute('aria-selected', kind === 'cmd' ? 'true' : 'false');
-    for (const k of ['notepad', 'media', 'summariser'] as const) {
+    for (const k of TOOL_KINDS) {
       const btn = this.toolTabButtons[k];
       const wrap = this.toolTabEls[k];
       if (!btn || !wrap) continue;
@@ -351,7 +364,7 @@ class WorkspaceImpl implements Workspace {
     }
   }
 
-  async open(kind: ToolTabKind): Promise<TabOpenResult> {
+  async open(kind: ToolTabKind, request?: TabOpenRequest): Promise<TabOpenResult> {
     const meta = TOOL_META[kind];
     if (!meta) return { ok: false, opened: false, title: '', error: `There is no '${String(kind)}' tab to open.` };
     const tool = await this.ensureTool(kind);
@@ -362,6 +375,10 @@ class WorkspaceImpl implements Workspace {
       this.order.push(kind);
     }
     this.activate(kind);
+    if (kind === 'hex' && request?.path) {
+      const hex = tool as HexController;
+      void hex.openPath(request.path, request.offset);
+    }
     return { ok: true, opened, title: meta.title };
   }
 
@@ -413,7 +430,7 @@ class WorkspaceImpl implements Workspace {
   }
 
   shutdown(): void {
-    for (const kind of ['notepad', 'media', 'summariser'] as const) this.tools[kind]?.shutdown();
+    for (const kind of TOOL_KINDS) this.tools[kind]?.shutdown();
   }
 }
 

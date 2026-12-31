@@ -1,12 +1,15 @@
 ﻿/**
- * Core-side helpers for the Notepad, Media player and Summariser tabs. Loaded lazily
+ * Core-side helpers for the IDE, Media player, Summariser and Hex Analyser tabs. Loaded lazily
  * from the core worker so these features do not grow the core worker bundle.
  */
 import type {
   TabCommitResult,
+  TabFileEntry,
   TabMediaFile,
+  TabOpenBinary,
   TabOpenMedia,
   TabReadText,
+  TabSaveBinary,
   TabTextFile,
   TabWriteText,
 } from './protocol';
@@ -191,6 +194,57 @@ export async function tabOpenMedia(vfs: Vfs | null, path: string): Promise<TabOp
     return { ok: true, name: node.name, mime: mediaMime(node, kind), kind, blob };
   } catch (e) {
     return { ok: false, error: (e as Error)?.message ?? 'The file could not be opened.' };
+  }
+}
+
+/** Every file under /home/user, for the Hex Analyser's in-tab file picker. */
+export async function tabListFiles(vfs: Vfs | null): Promise<TabFileEntry[]> {
+  if (!vfs) return [];
+  const home = homeDir(vfs);
+  if (!home) return [];
+  const out: TabFileEntry[] = [];
+  for (const n of vfs.tree.descendants(home.id)) {
+    if (n.type !== 'file') continue;
+    out.push({ path: vfs.tree.pathOf(n.id), name: n.name, size: n.size, mime: n.mime || 'application/octet-stream' });
+  }
+  out.sort((a, b) => a.path.localeCompare(b.path));
+  return out.slice(0, 2000);
+}
+
+/** Read any file as a Blob reference (no full copy); the Hex tab streams slices. */
+export async function tabOpenBinary(vfs: Vfs | null, path: string): Promise<TabOpenBinary> {
+  if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
+  const node = tabNode(vfs, path);
+  if (!node) return { ok: false, error: `No file called '${path.replace(/^\/home\/user\//, '')}'.` };
+  if (node.type !== 'file') return { ok: false, error: `'${node.name}' is a folder.` };
+  try {
+    const blob = await vfs.openBlob(node);
+    return {
+      ok: true,
+      path,
+      name: node.name,
+      size: blob.size,
+      mime: node.mime || blob.type || 'application/octet-stream',
+      blob,
+    };
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? 'The file could not be opened.' };
+  }
+}
+
+/** Save a replacement Blob over an existing file; guarded() wraps this in the core worker. */
+export async function tabSaveBinary(vfs: Vfs | null, path: string, blob: Blob): Promise<TabSaveBinary> {
+  if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
+  const node = tabNode(vfs, path);
+  if (!node) return { ok: false, error: `No file called '${path.replace(/^\/home\/user\//, '')}'.` };
+  if (node.type !== 'file') return { ok: false, error: `'${node.name}' is a folder.` };
+  if (!(blob instanceof Blob)) return { ok: false, error: 'The new file content is not readable.' };
+  try {
+    const updated = await vfs.replaceContent(node, blob, { mime: node.mime || blob.type || 'application/octet-stream' });
+    await vfs.flush().catch(() => undefined);
+    return { ok: true, path: vfs.tree.pathOf(updated.id), name: updated.name, size: updated.size };
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? 'The file could not be saved.' };
   }
 }
 

@@ -1163,6 +1163,87 @@ the same, with cross-cutting fixes and resource reductions.
   37.8 KB / 40 KB, index 126.5 KB / 130 KB, verify worker 18.3 KB / 20 KB and `index.html`
   5.3 KB / 8 KB. Unit suite 172 tests / 20 files; E2E suite 57 tests / 18 specs.
 
+## Hex Analyser milestone 1: core API, tab, read-only grid, go-to and large-file scrolling
+
+- **Scope:** milestone 1 of the Hex Analyser prompt only. Implemented: `TabOpenBinary` /
+  `TabSaveBinary` core methods (`replaceContent` inside `guarded()` for save), a lazy
+  `HexTab` tool implementing `ToolController`, the lazy `hex <file> [offset]` command, the
+  `+` menu entry and `launch newtab hex analyser` aliases, an **Open in Hex Analyser** button
+  in the IDE tree, the read-only virtualised grid, byte classes, 8/16/32 bytes per row,
+  Go to and keyboard navigation, the file picker, opening a PC file in place, and a background
+  SHA-256 worker. Editing, selection/copy-as, inspector, search, minimap, strings, scanner,
+  carving, addresses, bookmarks, sessions/templates, disassembly, diff and the terminal
+  `hexdump`/`strings`/`scan`/`entropy`/`carve` commands remain for later milestones and are
+  not advertised as working.
+- **API and registration:** `CoreApi.tabListFiles()` was added beyond the two prompt methods
+  because the in-tab file picker must list every file under `/home/user`, including binary
+  files that `tabListText`/`tabListMedia` intentionally omit. `tabOpenBinary` resolves only
+  `/home/user/...` paths without `..`, `\` or NUL and returns the existing Blob with no copy;
+  `tabSaveBinary` validates the path and `Blob` and goes through `guarded()` +
+  `vfs.replaceContent`. `MainApi.openTab` gained an optional `TabOpenRequest` (`path`,
+  `offset`) so `hex` and the IDE can hand a file/offset to the lazily loaded tab. The new tab
+  is registered in `ToolTabKind`, `workspace.ts` (`TOOL_META`, panels, lazy `ensureTool` with
+  the double-click check, menu/loops), `index.html` (menu item and `#tab-hex`), `launch.ts`,
+  `registry.ts`, `guide.ts`, `tool.ts` and the IDE markup/controller. Note for the prompt's
+  section 3: the registry path in this repository is `src/shell/registry.ts` (not
+  `src/commands/registry.ts`); all other section 3 facts checked out.
+- **Budgets:** added explicit gzip guards in `scripts/size-budget.mjs`:
+  `cmd-hex-tab-*.js`, `hex.worker-*.js` and reserved `disasm.worker-*.js` are 15 KB each.
+  Current sizes: `cmd-hex` 0.9 KB, `cmd-hex-tab` 7.1 KB, `hex.worker` 3.2 KB, core worker
+  38.0 KB / 40 KB, index 126.7 KB / 130 KB, `cmd-tabs-core` 2.4 KB, `cmd-workspace` 3.2 KB,
+  `cmd-guide` 14.9 KB / 15 KB (79-byte margin), `index.html` unchanged at 5.3 KB / 8 KB.
+  `cmd-ide-core` stays 15.0 KB / 15 KB (no changes there).
+- **Grid and memory:** `src/hex/source.ts` has `BlobSource` and a `PagedSource` using the
+  existing `Lru` at 32 MB over 64 KB pages (in-flight reads deduplicated, failures not cached,
+  `invalidate()` drops pages). `HexGrid` keeps only visible rows plus 4 overscan rows in a
+  reused DOM pool; the scrollbar is a fixed 10,000,000 px proxy mapped with the prompt's
+  `scrollToRow` formula (and inverse), while wheel and keyboard movement update the top row
+  by exact rows and never use proportional mapping. Scroll/wheel/keyboard row changes are
+  coalesced into one `requestAnimationFrame` update. Cells show `··` placeholders while a
+  page loads and are cleared synchronously first; stale async results are dropped by a render
+  token. Offset width starts at 8 hex digits and widens in pairs when the file needs it;
+  `formatOffset` is uppercase; bytes are grouped in 8s and classed zero/erased/printable/
+  whitespace/control/high with brightness and hue differences (plus cursor outline). The
+  grid has no tall spacer: a 500 MB file is 32,768,000 rows at 16 bytes/row and the last byte
+  is reachable by Ctrl+End and by dragging to the bottom.
+- **Go to:** `src/hex/offset.ts` parses decimal, `0x` hex, decimal suffixes (`K`/`KB`/`KiB`,
+  `M`, `G` and `B`), relative `+N`/`-N`, `end`, `end+N` and `end-N`; `end` is file length
+  before clamping, so `end-16` is offset `length - 16` and `end` itself clamps to the last
+  byte. Command-line offsets use the same parser; `clampOffset` maps any result to a valid
+  byte (empty file -> 0). Toolbar displays the cursor in both hex and decimal.
+- **Open from the computer / drops:** `From PC` and drops on the Hex tab open the `File` in
+  place (not imported). Both check the existing `uploadsEnabled()` gate and show the
+  `fileupload true` instructions when uploads are off. `upload-gate.ts` ignores events whose
+  target is inside `#tab-hex` so the global drop-to-import handler does not copy the file.
+- **SHA-256 worker:** `src/workers/hex.worker.ts` uses Comlink and streams 4 MB blob slices
+  through the incremental `Sha256`, reporting progress at most once per 100 ms and checking
+  cancellation between chunks. The tab cancels the active job when opening another file or
+  closing, and ignores late results by file/job sequence; the worker is started from
+  `requestIdleCallback` (150 ms fallback) so it never competes with the first grid paint. A
+  worker error is reported and the next open restarts it; grid read errors are caught and
+  shown in the status bar without caching a bad page.
+- **Tests:** new `tests/unit/hex-core.test.ts` (10 tests: BlobSource/PagedSource including
+  eviction, failures and invalidation; offset parsing/clamping; byte classes/offset widths/
+  500 MB scroll maths; tabs-core file listing/open/save/validation). New
+  `tests/e2e/hex.spec.ts` (4 tests: hex command/grid/go-to/keyboard/8-16-32 BPR/picker/offset
+  arg; PC file gate and in-place opening, empty and one-byte files; 500 MB drop open with
+  last byte and 256 MB jump; `+` menu/help). Updated `launch.test.ts`, `guide.test.ts`,
+  `tabs.spec.ts` (4 menu items, hex launch, new error text), and the binary IDE test now
+  opens the file through **Open in Hex Analyser** and checks the PNG bytes. Unit suite:
+  **182 tests / 21 files**. E2E suite: **61 tests / 19 specs** (full run recorded below).
+  Measured on this machine (AMD Ryzen 7 8745HS, 8 cores / 16 threads, 32 GB RAM, Windows) with
+  headless Chrome 159 (Playwright): opening a synthetic 500 MB in-memory Blob (repeated 1 MB
+  chunk, dropped on the Hex tab) showed first rows in 210–325 ms across runs (target under
+  300 ms; synthetic Blob materialisation varies), the drop handler itself took 3.6–5.5 ms
+  after the row-pool reuse change, no application longtask over 50 ms was observed in the
+  final run, jumping to 256 MB took 38.8–52.9 ms, and Ctrl+End reached offset `0x1F3FFFFF`
+  with the trailing `DE AD BE EF` bytes visible. The full E2E suite was **61/61 passing in
+  8.7 minutes** on the final run. These are measurements, not guarantees; a real
+  OPFS-backed 500 MB import was not timed.
+- **Not done / not measured:** first rows target on real OPFS storage, scroll frame timing
+  distribution, and 1 GB memory delta were not measured; they stay open for the next pass.
+  No version bump (still 1.0.16), no new saved build entry.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

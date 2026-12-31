@@ -6,6 +6,10 @@ const budgets = [
   [/^index-.*\.js$/, 130, 'assets'],
   [/^core\.worker-.*\.js$/, 40, 'assets'],
   [/^cmd-.*\.js$/, 15, 'assets'],
+  // The Hex Analyser tab and its workers are lazy chunks capped like command chunks.
+  [/^cmd-hex-tab-.*\.js$/, 15, 'assets'],
+  [/^hex\.worker-.*\.js$/, 15, 'assets'],
+  [/^disasm\.worker-.*\.js$/, 15, 'assets'],
   // Internal guard for the independent verify worker (checks + BIOS + integrity scan).
   [/^verify\.worker-.*\.js$/, 20, 'assets'],
 ];

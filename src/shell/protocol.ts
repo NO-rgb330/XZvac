@@ -35,8 +35,8 @@ export interface MainApi {
   enterScreen(kind: ScreenKind): Promise<KeyStream>;
   setTitle(title: string): void;
   setUploads(on: boolean): void;
-  /** Add (or switch to) a tool tab: notepad, media player or summariser. */
-  openTab(kind: ToolTabKind): Promise<TabOpenResult>;
+  /** Add (or switch to) a tool tab: notepad, media player, summariser or hex analyser. */
+  openTab(kind: ToolTabKind, request?: TabOpenRequest): Promise<TabOpenResult>;
   applySetting(key: string, value: unknown): void;
   /** Open the Context Prompt Builder drawer for a Notepad buffer / file / workspace. */
   openPrompt(req: PromptOpenRequest): Promise<void>;
@@ -70,7 +70,13 @@ export interface MainApi {
 export type ScreenKind = 'bios' | 'pager' | 'nano';
 
 /** The tabs that can be added next to the command line tab. */
-export type ToolTabKind = 'notepad' | 'media' | 'summariser';
+export type ToolTabKind = 'notepad' | 'media' | 'summariser' | 'hex';
+
+/** Extra request when a command or the IDE opens a tool tab on a specific file. */
+export interface TabOpenRequest {
+  path?: string;
+  offset?: number;
+}
 
 export interface TabOpenResult {
   ok: boolean;
@@ -404,6 +410,21 @@ export type TabOpenMedia =
   | { ok: true; name: string; mime: string; kind: 'audio' | 'video' | 'image'; blob: Blob }
   | { ok: false; error: string };
 
+export interface TabFileEntry {
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+}
+
+export type TabOpenBinary =
+  | { ok: true; path: string; name: string; size: number; mime: string; blob: Blob }
+  | { ok: false; error: string };
+
+export type TabSaveBinary =
+  | { ok: true; path: string; name: string; size: number }
+  | { ok: false; error: string };
+
 export interface TabSnapshotInfo {
   id: string;
   message: string;
@@ -530,7 +551,7 @@ export interface CoreApi {
   runQuiet(line: string): Promise<number>;
   /** Persist one setting (used by the BIOS, which runs in the verify worker). */
   setSetting(key: string, value: unknown): Promise<void>;
-  // Tool tab helpers (Notepad, Media player, Summariser). Paths are virtual paths under /home/user.
+  // Tool tab helpers (IDE, Media player, Summariser, Hex Analyser). Paths are virtual paths under /home/user.
   tabListText(): Promise<TabTextFile[]>;
   tabReadText(path: string): Promise<TabReadText>;
   tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean, dirPath?: string): Promise<TabWriteText>;
@@ -538,6 +559,12 @@ export interface CoreApi {
   tabIde(req: IdeRequest): Promise<IdeResult>;
   tabListMedia(): Promise<TabMediaFile[]>;
   tabOpenMedia(path: string): Promise<TabOpenMedia>;
+  /** All files under /home/user for the Hex Analyser file picker. */
+  tabListFiles(): Promise<TabFileEntry[]>;
+  /** Read any file into a Blob for the Hex Analyser (no whole-file copy in memory here). */
+  tabOpenBinary(path: string): Promise<TabOpenBinary>;
+  /** Save a replacement Blob over an existing file through guarded replaceContent. */
+  tabSaveBinary(path: string, blob: Blob): Promise<TabSaveBinary>;
   tabSummary(baseSnapshotId?: string): Promise<TabSummaryResult>;
   tabCommit(message: string): Promise<TabCommitResult>;
   // Deterministic diff / prompt engine (Summariser v2). Runs in the core worker, lazily.

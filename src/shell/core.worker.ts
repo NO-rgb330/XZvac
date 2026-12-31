@@ -490,7 +490,7 @@ const api: CoreApi = {
     }
   },
 
-  // Tool tabs (Notepad, Media player, Summariser): small wrappers, the work lives in tabs-core.ts
+  // Tool tabs (IDE, Media player, Summariser, Hex Analyser): small wrappers, the work lives in tabs-core.ts
   // and is only loaded when one of those tabs is used, keeping the core worker inside its budget.
   async tabListText() {
     return (await import('./tabs-core')).tabListText(vfs);
@@ -509,6 +509,15 @@ const api: CoreApi = {
   },
   async tabOpenMedia(path: string) {
     return (await import('./tabs-core')).tabOpenMedia(vfs, path);
+  },
+  async tabListFiles() {
+    return (await import('./tabs-core')).tabListFiles(vfs);
+  },
+  async tabOpenBinary(path: string) {
+    return (await import('./tabs-core')).tabOpenBinary(vfs, path);
+  },
+  async tabSaveBinary(path: string, blob: Blob) {
+    return guarded(async () => (await import('./tabs-core')).tabSaveBinary(vfs, path, blob));
   },
   async tabSummary(baseSnapshotId?: string) {
     return (await import('./prompt-core')).tabSummary(vfs, baseSnapshotId);

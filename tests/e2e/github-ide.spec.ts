@@ -232,7 +232,19 @@ test('IDE: a binary file can be selected and deleted from the tree', async ({ pa
   // Clicking a non-text file selects it even though the editor cannot open it.
   await row.click();
   await expect(page.locator('#nt-msg')).toContainText("isn't a text file");
+  await expect(page.locator('#nt-msg')).toContainText('Open in Hex Analyser');
   await expect(row).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#gh-delete')).toBeEnabled();
+  await expect(page.locator('#gh-open-hex')).toBeEnabled();
+
+  // The selected binary can be opened in the Hex Analyser tab.
+  await page.click('#gh-open-hex');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  expect(await page.evaluate(() => window.__xzvac!.activeTab())).toBe('hex');
+  await expect(page.locator('#hx-file')).toHaveText('pixel.png');
+  await expect.poll(() => page.locator('#hx-grid .hx-row').first().textContent()).toContain('89 50 4E 47');
+  await page.click('.tab[data-tab="notepad"] .tab-main');
+  await expect(page.locator('#tab-notepad')).toBeVisible();
   await expect(page.locator('#gh-delete')).toBeEnabled();
 
   await page.click('#gh-delete');

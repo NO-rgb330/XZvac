@@ -19,6 +19,8 @@ export function installDropZone(
   overlay: HTMLElement,
 ): void {
   const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files') ?? false;
+  // The Hex Analyser handles its own drops (opens in place without importing).
+  const ownDrop = (e: DragEvent) => (e.target as Element | null)?.closest?.('#tab-hex') != null;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
 
   const hideSoon = (ms: number) => {
@@ -32,7 +34,7 @@ export function installDropZone(
     'dragover',
     (e) => {
       const de = e as DragEvent;
-      if (!hasFiles(de)) return;
+      if (!hasFiles(de) || ownDrop(de)) return;
       e.preventDefault(); // always: a dropped file must never navigate the tab away
       if (de.dataTransfer) de.dataTransfer.dropEffect = enabled ? 'copy' : 'none';
       overlay.hidden = false;
@@ -59,7 +61,7 @@ export function installDropZone(
     'drop',
     (e) => {
       const de = e as DragEvent;
-      if (!hasFiles(de)) return;
+      if (!hasFiles(de) || ownDrop(de)) return;
       e.preventDefault();
       e.stopPropagation();
       overlay.hidden = true;

@@ -202,14 +202,15 @@ HOW TO READ THIS GUIDE
                       cursor position. Files over 5 MB open read-only and
                       over 16 MB are refused. Saving keeps line endings and
                       encoding choices; binary files are refused.
-  The '+' button in the tab bar opens IDE, Media player or Summariser in a
-  new tab. The equivalent terminal commands are:
+  The '+' button in the tab bar opens IDE, Media player, Summariser or Hex
+  Analyser in a new tab. The equivalent terminal commands are:
     launch newtab ide
     launch newtab media player
     launch newtab summariser
-  Accepted aliases include notepad/editor, media/player, summary and
-  summarizer. 'launch help' is refused at the normal prompt; it exists only
-  in the recovery box. Switching tabs keeps the command prompt running.
+    launch newtab hex analyser
+  Accepted aliases include notepad/editor, media/player, summary/summarizer
+  and hex/hexanalyser. 'launch help' is refused at the normal prompt; it
+  exists only in the recovery box. Switching tabs keeps the prompt running.
 
 ==============================================================================
 6. THE IDE TAB: A LOCAL GITHUB-STYLE WORKSPACE
@@ -579,6 +580,20 @@ HOW TO READ THIS GUIDE
       'undelete --purge' frees space; 'size' finds big folders; 'optimize'
       shrinks images; download or delete large files.
   MORE HELP: 'start guide', 'help', 'help --all', 'help <command>', 'tour'.
+
+==============================================================================
+15. HEX ANALYSER TAB
+==============================================================================
+  Open with 'hex <file> [offset]' or 'launch newtab hex analyser', the + menu,
+  or Open in Hex Analyser in the IDE file tree. It opens files read-only for
+  now. Open lists files in XZvac; From PC (or dropping a file) opens a PC file
+  in place while uploads are on, without importing it. The toolbar shows name,
+  size and SHA-256 (background worker), bytes per row 8/16/32, cursor offset
+  and selection. Click a byte or use arrows, PgUp/PgDn, Home/End;
+  Ctrl+Home/Ctrl+End jumps to the first/last byte. Ctrl+G or Go to accepts
+  decimal, 0x hex, 64K, 2M, +32, -16, end and end-512. The grid renders only
+  visible rows plus overscan with a 32 MB/64 KB page cache, so very large
+  files open quickly and the last byte is reachable.
 
 ==============================================================================
                             END OF XZVAC GUIDE

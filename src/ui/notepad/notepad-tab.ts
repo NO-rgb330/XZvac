@@ -165,6 +165,7 @@ export class NotepadTab implements NotepadController {
   private readonly moveBtn = byId<HTMLButtonElement>('gh-move');
   private readonly renameBtn = byId<HTMLButtonElement>('gh-rename');
   private readonly deleteBtn = byId<HTMLButtonElement>('gh-delete');
+  private readonly openHexBtn = byId<HTMLButtonElement>('gh-open-hex');
   private readonly duplicateRepoBtn = byId<HTMLButtonElement>('gh-duplicate-repo');
   private readonly deleteRepoBtn = byId<HTMLButtonElement>('gh-delete-repo');
   private readonly refreshBtn = byId<HTMLButtonElement>('gh-refresh');
@@ -318,6 +319,7 @@ export class NotepadTab implements NotepadController {
   constructor(
     private readonly core: CoreApi,
     private readonly onDirty: (dirty: boolean) => void,
+    private readonly openHexTab?: (path: string) => void,
   ) {
     this.gutter = new Gutter(this.gutterEl);
     this.gutter.setOnLineClick((line) => this.onDiagnosticLine(line));
@@ -431,6 +433,7 @@ export class NotepadTab implements NotepadController {
     this.moveBtn.addEventListener('click', () => this.openMoveModal());
     this.renameBtn.addEventListener('click', () => this.openRenameModal());
     this.deleteBtn.addEventListener('click', () => void this.deleteSelected());
+    this.openHexBtn.addEventListener('click', () => this.openInHex());
     this.refreshBtn.addEventListener('click', () => void this.refreshAll());
     this.fileFilterEl.addEventListener('input', () => this.renderTree());
     this.fileFilterEl.addEventListener('keydown', (e) => {
@@ -1575,6 +1578,11 @@ export class NotepadTab implements NotepadController {
     this.copyBtn.disabled = count === 0;
     this.moveBtn.disabled = count === 0;
     this.deleteBtn.disabled = count === 0;
+    const oneFile = count === 1 && this.selectedPath !== null && !this.selectedIsDir;
+    this.openHexBtn.disabled = !oneFile;
+    this.openHexBtn.title = oneFile && this.selectedPath
+      ? `Open '${this.selectedPath}' in the Hex Analyser`
+      : 'Select one file to open in the Hex Analyser';
     this.renameBtn.disabled = count !== 1;
     this.pasteBtn.disabled = this.clipboard === null;
     this.pasteBtn.title = this.clipboard
@@ -1694,6 +1702,20 @@ export class NotepadTab implements NotepadController {
 
   // ------------------------------------------------------------------ file actions
 
+  private openInHex(): void {
+    const rel = this.selectedPath;
+    if (!rel || this.selectedIsDir || this.multiSelected.size > 0) {
+      this.msg('Select one file to open in the Hex Analyser.', true);
+      return;
+    }
+    if (!this.openHexTab) {
+      this.msg('The Hex Analyser is not available.', true);
+      return;
+    }
+    this.openHexTab(this.fullPath(rel));
+    this.msg(`Opening '${rel}' in the Hex Analyser.`);
+  }
+
   private async openFile(path: string, rel?: string): Promise<void> {
     if (this.busy) return;
     this.busy = true;
@@ -1708,7 +1730,8 @@ export class NotepadTab implements NotepadController {
           this.renderTree();
           this.updateTreeActions();
         }
-        this.msg(res.error, true);
+        const hint = /isn't a text file/.test(res.error) ? ' Use Open in Hex Analyser to inspect the bytes.' : '';
+        this.msg(res.error + hint, true);
         return;
       }
       if (this.dirty && !confirm('Discard the unsaved changes in this tab?')) return;

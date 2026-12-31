@@ -176,6 +176,12 @@ export const manifest: Meta[] = [
     load: statik(more),
   },
   {
+    name: 'hex', tier: 'beginner', group: 'Files', listed: true, label: 'Open the Hex Analyser',
+    summary: 'Opens any file in the Hex Analyser tab', usage: 'hex <file> [offset]',
+    note: 'Opens read-only. Offset accepts decimal, 0x hex or a suffix like 64K or 2M.',
+    load: () => import('../commands/hex'),
+  },
+  {
     name: 'findstr', alias: ['grep'], tier: 'beginner', group: 'Files', listed: false,
     summary: 'Finds text inside a file', usage: 'findstr <text> <file>', note: "Capitals don't matter unless you add -s. -E uses a regular expression.",
     flags: { s: 'bool', E: 'bool', i: 'bool', r: 'bool', v: 'bool' },
@@ -344,8 +350,8 @@ export const manifest: Meta[] = [
   },
   {
     name: 'launch', tier: 'beginner', group: 'Terminal', listed: true, label: 'Open a tool in a new tab',
-    summary: 'Opens IDE, Media player or Summariser in a new tab',
-    usage: 'launch newtab <ide | media player | summariser>',
+    summary: 'Opens IDE, Media player, Summariser or Hex Analyser in a new tab',
+    usage: 'launch newtab <ide | media player | summariser | hex analyser>',
     note: 'The command line tab stays open. You can also use the + button in the tab bar.',
     load: () => import('../commands/launch'),
   },

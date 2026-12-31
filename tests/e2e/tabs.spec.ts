@@ -10,7 +10,7 @@ import {
   wavFile,
 } from './helpers';
 
-test('tab strip: + dropdown adds IDE, Media player and Summariser; the command tab cannot be closed', async ({ page }) => {
+test('tab strip: + dropdown adds IDE, Media player, Summariser and Hex Analyser; the command tab cannot be closed', async ({ page }) => {
   test.setTimeout(120_000);
   await boot(page);
   await expect(page.locator('#tab-btn-cmd')).toHaveClass(/active/);
@@ -31,14 +31,15 @@ test('tab strip: + dropdown adds IDE, Media player and Summariser; the command t
   // Browser tab title is just "XZvac".
   expect(await page.title()).toBe('XZvac');
 
-  // The + button opens a small dropdown with exactly the three addable tabs.
+  // The + button opens a small dropdown with exactly the four addable tabs.
   await page.click('#tab-add');
   await expect(page.locator('#tab-menu')).toBeVisible();
-  await expect(page.locator('#tab-menu button')).toHaveCount(3);
+  await expect(page.locator('#tab-menu button')).toHaveCount(4);
   await expect(page.locator('#tab-menu')).toContainText('IDE');
   await expect(page.locator('#tab-menu')).not.toContainText('Notepad');
   await expect(page.locator('#tab-menu')).toContainText('Media player');
   await expect(page.locator('#tab-menu')).toContainText('Summariser');
+  await expect(page.locator('#tab-menu')).toContainText('Hex Analyser');
   await page.keyboard.press('Escape');
   await expect(page.locator('#tab-menu')).toBeHidden();
 
@@ -118,11 +119,17 @@ test('launch newtab opens tools from the command line; bad names are explained',
   expect(await bufferText(page)).toContain('Switched to the Media player tab.');
   expect(await page.evaluate(() => window.__xzvac!.tabs())).toEqual(['cmd', 'media', 'notepad', 'summariser']);
 
+  await run(page, 'launch newtab hex analyser');
+  expect(await page.evaluate(() => window.__xzvac!.activeTab())).toBe('hex');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  await expect(page.locator('.tab[data-tab="hex"] .tab-main')).toHaveText('Hex Analyser');
+  await page.click('#tab-btn-cmd');
+
   await run(page, 'launch newtab calculator');
-  expect(await bufferText(page)).toContain("I can open IDE, media player or summariser in a new tab, not 'calculator'.");
+  expect(await bufferText(page)).toContain("I can open IDE, media player, summariser or hex analyser in a new tab, not 'calculator'.");
   await run(page, 'launch');
-  expect(await bufferText(page)).toContain('Use: launch newtab <ide | media player | summariser>');
-  expect(await page.evaluate(() => window.__xzvac!.tabs())).toEqual(['cmd', 'media', 'notepad', 'summariser']);
+  expect(await bufferText(page)).toContain('Use: launch newtab <ide | media player | summariser | hex analyser>');
+  expect(await page.evaluate(() => window.__xzvac!.tabs())).toEqual(['cmd', 'media', 'notepad', 'summariser', 'hex']);
 
   // The short help lists the command.
   const help = await runOut(page, 'help');

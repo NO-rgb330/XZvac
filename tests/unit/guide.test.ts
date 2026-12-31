@@ -20,12 +20,15 @@ describe('user guide', () => {
       '12. MEDIA COMMANDS',
       '13. DEVELOPER AND SCRIPT COMMANDS',
       '14. OFFLINE, PERSISTENCE, LIMITS AND TROUBLESHOOTING',
+      '15. HEX ANALYSER TAB',
     ]) {
       expect(text).toContain(heading);
     }
     expect(text).toContain('start guide');
     expect(text).toContain('launch newtab media player');
     expect(text).toContain('launch newtab summariser');
+    expect(text).toContain('launch newtab hex analyser');
+    expect(text).toContain('hex <file> [offset]');
   });
 
   it('wraps long lines to the terminal width, capped at 100 columns', () => {

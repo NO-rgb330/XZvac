@@ -17,6 +17,7 @@ import type {
   PreviewRequest,
   PromptOpenRequest,
   ScreenKind,
+  TabOpenRequest,
   TabOpenResult,
   ToolTabKind,
 } from './shell/protocol';
@@ -49,6 +50,13 @@ const LOCKED_MESSAGE =
 interface CoreHandle {
   api: Comlink.Remote<CoreApi>;
   worker: Worker;
+}
+
+/** Tool tabs that use CSS variables follow the terminal theme. */
+function setHexTheme(bg: string, fg: string): void {
+  const style = document.documentElement.style;
+  style.setProperty('--hx-bg', bg);
+  style.setProperty('--hx-fg', fg);
 }
 
 function startCore(onError: (message: string) => void): CoreHandle {
@@ -765,10 +773,10 @@ async function main(): Promise<void> {
     setUploads(on: boolean) {
       setUploads(on);
     },
-    async openTab(kind: ToolTabKind): Promise<TabOpenResult> {
+    async openTab(kind: ToolTabKind, request?: TabOpenRequest): Promise<TabOpenResult> {
       try {
         const w = await ensureWorkspace();
-        return await w.open(kind);
+        return await w.open(kind, request);
       } catch (e) {
         return { ok: false, opened: false, title: '', error: `The tab could not be opened: ${(e as Error)?.message ?? String(e)}` };
       }
@@ -823,9 +831,12 @@ async function main(): Promise<void> {
     },
     applySetting(key: string, value: unknown) {
       switch (key) {
-        case 'theme':
-          handle.setTheme(themeFor(value));
+        case 'theme': {
+          const theme = themeFor(value);
+          handle.setTheme(theme);
+          setHexTheme(theme.background ?? '#0c0c0c', theme.foreground ?? '#cccccc');
           break;
+        }
         case 'font.size':
           if (typeof value === 'number' && Number.isFinite(value) && value >= 8 && value <= 40) {
             fontSize = value;
@@ -844,6 +855,7 @@ async function main(): Promise<void> {
           if (c && typeof c.bg === 'string' && typeof c.fg === 'string') {
             const base = themeFor('cmd');
             handle.setTheme({ ...base, background: c.bg, foreground: c.fg, cursor: c.fg });
+            setHexTheme(c.bg, c.fg);
           }
           break;
         }
