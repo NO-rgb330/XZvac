@@ -4,6 +4,8 @@ import { Sha256 } from '../lib/sha256';
 import type { HexWorkerApi } from '../hex/worker-api';
 import { BlobSource } from '../hex/source';
 import { searchSource } from '../hex/search';
+import { computeEntropyMap } from '../hex/entropy';
+import { scanStrings } from '../hex/strings';
 
 const HASH_CHUNK = 4 * 1024 * 1024;
 const SEARCH_CHUNK = 2 * 1024 * 1024;
@@ -43,6 +45,65 @@ const api: HexWorkerApi = {
     try {
       const source = new BlobSource(blob);
       const outcome = await searchSource(source, request, {
+        chunkSize: SEARCH_CHUNK,
+        cancelled: () => cancelled.has(jobId),
+        onProgress: (done, total, count) => {
+          const now = performance.now();
+          if (onProgress && (done >= total || now - lastProgress >= 100)) {
+            lastProgress = now;
+            onProgress(done, total, count);
+          }
+        },
+      });
+      cancelled.delete(jobId);
+      return { ok: true as const, ...outcome };
+    } catch (error) {
+      cancelled.delete(jobId);
+      return { ok: false as const, error: (error as Error)?.message ?? String(error) };
+    }
+  },
+
+  async entropy(blob: Blob, jobId: number, request, onProgress?, onMap?) {
+    let lastProgress = 0;
+    try {
+      const source = new BlobSource(blob);
+      const outcome = await computeEntropyMap(source, {
+        windowSize: request.windowSize,
+        bins: request.bins,
+        chunkSize: SEARCH_CHUNK,
+        cancelled: () => cancelled.has(jobId),
+        onProgress: (done, total, computed) => {
+          const now = performance.now();
+          if (onProgress && (done >= total || now - lastProgress >= 100)) {
+            lastProgress = now;
+            onProgress(done, total, computed);
+          }
+        },
+        onMap: (map, final) => {
+          if (onMap) onMap(map, final);
+        },
+      });
+      cancelled.delete(jobId);
+      return {
+        ok: true as const,
+        map: outcome.map,
+        cancelled: outcome.cancelled,
+        scanned: outcome.scanned,
+        total: outcome.total,
+      };
+    } catch (error) {
+      cancelled.delete(jobId);
+      return { ok: false as const, error: (error as Error)?.message ?? String(error) };
+    }
+  },
+
+  async strings(blob: Blob, jobId: number, request, onProgress?: (done: number, total: number, count: number) => void) {
+    let lastProgress = 0;
+    try {
+      const source = new BlobSource(blob);
+      const outcome = await scanStrings(source, {
+        minLength: request.minLength,
+        maxStrings: request.maxStrings,
         chunkSize: SEARCH_CHUNK,
         cancelled: () => cancelled.has(jobId),
         onProgress: (done, total, count) => {

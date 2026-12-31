@@ -29,6 +29,7 @@ export interface HexSelection {
 export interface HexGridEvents {
   onCursor(offset: number): void;
   onSelection(selection: HexSelection | undefined): void;
+  onView(start: number, end: number): void;
   onError(message: string): void;
 }
 
@@ -369,6 +370,10 @@ export class HexGrid {
     this.applySelection();
     this.host.dataset.topRow = String(this.topRow);
     this.host.dataset.cursor = String(this.cursor);
+    this.events.onView(
+      Math.min(this.fileLength, this.topRow * this.bytesPerRow),
+      Math.min(this.fileLength, (this.topRow + this.visibleRows) * this.bytesPerRow),
+    );
     if (!this.source || this.rowCount === 0 || this.topRow >= this.rowCount) return;
 
     const rows = Math.min(pool.length, this.rowCount - this.topRow);

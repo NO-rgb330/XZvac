@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { boot, bufferText, importFiles, run, runOut } from './helpers';
 
@@ -411,6 +412,7 @@ test('search finds patterns across chunk boundaries once and supports hex/text/n
   await page.fill('#hx-search-pattern', 'DE AD BE EF');
   await page.click('#hx-search-run');
   await expect(page.locator('#hx-search-count')).toHaveText('1 / 2');
+  await expect(page.locator('#hx-map-wrap')).toHaveAttribute('data-matches', '2');
   await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000064 (100)');
   await expect(page.locator('#hx-selection')).toHaveText('Selection: 0x00000064-0x00000067 (4 bytes)');
 
@@ -499,6 +501,7 @@ test('100 MB search stays fast in the worker and does not block the main thread'
     const dt = new DataTransfer();
     dt.items.add(file);
     const panel = document.getElementById('tab-hex')!;
+    (window as unknown as { __bigDropAt: number }).__bigDropAt = performance.now();
     panel.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
     panel.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
     await new Promise<void>((resolve, reject) => {
@@ -513,6 +516,22 @@ test('100 MB search stays fast in the worker and does not block the main thread'
     });
   });
   await expect(page.locator('#hx-file')).toHaveText('big100.bin');
+  await page.waitForFunction(
+    () => {
+      const wrap = document.getElementById('hx-map-wrap');
+      return !!wrap && !!wrap.dataset.windows && wrap.dataset.computed === wrap.dataset.windows && wrap.dataset.windows !== '0';
+    },
+    undefined,
+    { timeout: 30_000 },
+  );
+  const mapTiming = await page.evaluate(() => ({
+    ms: performance.now() - (window as unknown as { __bigDropAt: number }).__bigDropAt,
+    windows: document.getElementById('hx-map-wrap')?.dataset.windows ?? '',
+    bins: document.getElementById('hx-map-wrap')?.dataset.bins ?? '',
+  }));
+  console.log(`100 MB entropy map: ${mapTiming.ms.toFixed(1)} ms (${mapTiming.windows} windows, ${mapTiming.bins} bins)`);
+  expect(Number(mapTiming.windows)).toBe(25600);
+  expect(mapTiming.ms).toBeLessThan(3000);
   await expect(page.locator('#hx-sha')).toHaveText(/SHA-256: [0-9a-f]{64}/, { timeout: 60_000 });
   await page.click('#hx-find-toggle');
   await page.fill('#hx-search-pattern', 'DE AD BE EF');
@@ -545,6 +564,189 @@ test('100 MB search stays fast in the worker and does not block the main thread'
   expect(measured.count).toBe('0 / 0');
   expect(measured.elapsed).toBeLessThan(2500);
   expect(measured.longTasks.every((d) => d < 100)).toBe(true);
+});
+
+test('minimap shows entropy mean/max and byte classes with hover values and click seeking', async ({ page }) => {
+  test.setTimeout(120_000);
+  await boot(page);
+  await run(page, 'fileupload true');
+  await run(page, 'launch newtab hex analyser');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  const zeros = Buffer.alloc(4096);
+  const random = Buffer.alloc(4096);
+  let seed = 42;
+  for (let i = 0; i < random.length; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    random[i] = seed >>> 24;
+  }
+  await page.locator('#hx-file-input').setInputFiles({
+    name: 'map.bin',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.concat([zeros, random]),
+  });
+  await expect(page.locator('#hx-file')).toHaveText('map.bin');
+  await expect(page.locator('#hx-minimap')).toBeVisible();
+  await expect(page.locator('#hx-map-view')).toBeVisible();
+  const canvas = page.locator('#hx-minimap');
+  const box = (await canvas.boundingBox())!;
+  const titleAt = async (yFraction: number): Promise<string> => {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height * yFraction);
+    return (await canvas.getAttribute('title')) ?? '';
+  };
+  await expect
+    .poll(async () => titleAt(0.02), { timeout: 15_000 })
+    .toContain('padding or very repetitive');
+  await expect.poll(() => titleAt(0.02)).toMatch(/Mean entropy 0\.000 bits\/byte/);
+  await expect.poll(async () => titleAt(0.98), { timeout: 15_000 }).toMatch(/Mean entropy 7\.\d+ bits\/byte — compressed or encrypted/);
+
+  await page.selectOption('#hx-map-mode', 'entropy-max');
+  await expect.poll(async () => titleAt(0.98)).toMatch(/Max entropy 7\.\d+ bits\/byte — compressed or encrypted/);
+  await page.selectOption('#hx-map-mode', 'class');
+  await expect.poll(async () => titleAt(0.02)).toContain('Byte class: zero');
+  await expect.poll(async () => titleAt(0.98)).toContain('Byte class: high');
+
+  // Clicking the minimap jumps proportionally through the file and moves the view box.
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.75);
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00001800 (6144)');
+  await expect.poll(async () => parseFloat((await page.locator('#hx-map-view').evaluate((el) => (el as HTMLElement).style.top)) || '0')).toBeGreaterThan(50);
+  // Drag-seek on the minimap too.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.75);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.25);
+  await page.mouse.up();
+  await expect(page.locator('#hx-cursor')).toContainText('(2048)');
+});
+
+test('Strings drawer scans, masks secrets, filters with regex worker, exports and handles min length', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async () => undefined },
+      });
+    } catch {
+      /* ignore */
+    }
+  });
+  await boot(page);
+  await run(page, 'fileupload true');
+  await run(page, 'launch newtab hex analyser');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  const concat = (parts: Uint8Array[]): Buffer => Buffer.concat(parts.map((p) => Buffer.from(p)));
+  const ascii = (s: string): Uint8Array => Buffer.from(s, 'ascii');
+  const utf16 = (s: string, little: boolean): Uint8Array => {
+    const out = Buffer.alloc(s.length * 2);
+    for (let i = 0; i < s.length; i++) {
+      if (little) out.writeUInt16LE(s.charCodeAt(i), i * 2);
+      else out.writeUInt16BE(s.charCodeAt(i), i * 2);
+    }
+    return out;
+  };
+  const sep = Uint8Array.of(0xff, 0xff);
+  const data = concat([
+    ascii('HelloWorld'), sep,
+    ascii('http://example.com/x'), sep,
+    ascii('password=hunter2'), sep,
+    utf16('WideText', true), Uint8Array.of(0, 0), sep,
+    utf16('BearText', false), Uint8Array.of(0, 0), sep,
+    ascii('-----BEGIN CERTIFICATE-----'), sep,
+    ascii('C:\\Users\\me\\notes.txt'), sep,
+    ascii('v1.2.3'), sep,
+    ascii('MODE=production'), sep,
+    ascii('[    0.000000] Linux version 6.1.0'), sep,
+    ascii('=SUM(A1)'), sep,
+    ascii('a'.repeat(32) + '!'), sep,
+    ascii('B'.repeat(4100)), sep,
+  ]);
+  await page.locator('#hx-file-input').setInputFiles({ name: 'strings.bin', mimeType: 'application/octet-stream', buffer: data });
+  await expect(page.locator('#hx-file')).toHaveText('strings.bin');
+  await page.click('#hx-drawer-toggle');
+  await expect(page.locator('#hx-drawer')).toBeVisible();
+  await expect(page.locator('#hx-str-rows tr').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#hx-str-status')).toContainText('strings');
+  await expect(page.locator('.hx-str-table thead')).toContainText('Offset');
+  await expect(page.locator('.hx-str-table thead')).toContainText('Address');
+  await expect(page.locator('.hx-str-table thead')).toContainText('Length');
+  await expect(page.locator('.hx-str-table thead')).toContainText('Encoding');
+  await expect(page.locator('.hx-str-table thead')).toContainText('Category');
+  await expect(page.locator('.hx-str-table thead')).toContainText('Text');
+
+  const row = (text: string) => page.locator('#hx-str-rows tr', { hasText: text });
+  await expect(row('HelloWorld')).toContainText('ASCII');
+  await expect(row('HelloWorld')).toContainText('Other');
+  await expect(row('http://example.com/x')).toContainText('URLs and IPs');
+  await expect(row('C:\\Users\\me\\notes.txt')).toContainText('Paths');
+  await expect(row('MODE=production')).toContainText('Config keys');
+  await expect(row('-----BEGIN CERTIFICATE-----')).toContainText('Crypto and certificates');
+  await expect(row('[    0.000000] Linux version 6.1.0')).toContainText('Boot logs');
+  await expect(row('v1.2.3')).toContainText('Version strings');
+  await expect(row('WideText')).toContainText('UTF-16 LE');
+  await expect(row('BearText')).toContainText('UTF-16 BE');
+  await expect(row('BBBBBBBB')).toContainText('[cut]');
+
+  // Possible secrets are masked until clicked; the hidden text is not in the table DOM.
+  const secretRow = page.locator('#hx-str-rows tr', { hasText: 'Possible secrets' });
+  await expect(secretRow).toHaveCount(1);
+  await expect(secretRow.locator('.hx-str-reveal')).toBeVisible();
+  expect(await page.locator('#hx-str-rows').textContent()).not.toContain('hunter2');
+  await secretRow.locator('.hx-str-reveal').click();
+  await expect(secretRow).toContainText('password=hunter2');
+  // Clicking a row jumps the grid to that string and selects its bytes.
+  await row('HelloWorld').click();
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000000 (0)');
+  await expect(page.locator('#hx-selection')).toContainText('10 bytes');
+
+  // Category/text/regex filters.
+  await page.selectOption('#hx-str-cat', 'secret');
+  await expect(page.locator('#hx-str-rows tr')).toHaveCount(1);
+  await page.selectOption('#hx-str-cat', 'all');
+  await page.fill('#hx-str-filter', 'Hello');
+  await expect(page.locator('#hx-str-rows tr')).toHaveCount(1);
+  await expect(row('HelloWorld')).toBeVisible();
+  await page.fill('#hx-str-filter', '');
+  await expect(page.locator('#hx-str-rows tr')).toHaveCount(13);
+  await page.fill('#hx-str-regex', '^http');
+  await expect(page.locator('#hx-str-rows tr')).toHaveCount(1);
+  await expect(row('http://example.com/x')).toBeVisible();
+  await page.fill('#hx-str-regex', '(');
+  await expect(page.locator('#hx-str-empty')).toContainText('Regex error', { timeout: 10_000 });
+  await page.fill('#hx-str-regex', '^(a+)+$');
+  await expect(page.locator('#hx-str-empty')).toContainText('Regex took too long and was stopped.', { timeout: 10_000 });
+  await page.fill('#hx-str-regex', '');
+  await expect(page.locator('#hx-str-rows tr')).toHaveCount(13);
+
+  // CSV export protects formula cells and includes all six columns.
+  await page.fill('#hx-str-filter', '=SUM');
+  await expect(page.locator('#hx-str-rows tr')).toHaveCount(1);
+  const csvDownloadP = page.waitForEvent('download');
+  await page.click('#hx-str-export-csv');
+  const csvDownload = await csvDownloadP;
+  expect(csvDownload.suggestedFilename()).toBe('strings.csv');
+  const csv = readFileSync((await csvDownload.path())!, 'utf8');
+  expect(csv).toContain('offset,address,length,encoding,category,text');
+  expect(csv).toContain("'=SUM(A1)");
+  const txtDownloadP = page.waitForEvent('download');
+  await page.click('#hx-str-export-txt');
+  const txtDownload = await txtDownloadP;
+  expect(txtDownload.suggestedFilename()).toBe('strings.txt');
+  const txt = readFileSync((await txtDownload.path())!, 'utf8');
+  expect(txt).toContain('Offset\tAddress\tLength\tEncoding\tCategory\tText');
+  expect(txt).toContain('=SUM(A1)');
+
+  // Adjustable minimum length and rescan; closing the drawer with D works.
+  await page.fill('#hx-str-filter', '');
+  await page.fill('#hx-str-min', '14');
+  await page.click('#hx-str-scan');
+  await expect.poll(async () => (await page.locator('#hx-str-status').textContent()) ?? '', { timeout: 30_000 }).toMatch(/^\d[\d,]* strings/);
+  await expect(row('HelloWorld')).toHaveCount(0);
+  await expect(row('MODE=production')).toHaveCount(1);
+  await expect(page.locator('#hx-str-rows tr')).toHaveCount(8);
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('d');
+  await expect(page.locator('#hx-drawer')).toBeHidden();
+  await page.keyboard.press('d');
+  await expect(page.locator('#hx-drawer')).toBeVisible();
 });
 
 test('launch and the + menu open the Hex Analyser tab', async ({ page }) => {

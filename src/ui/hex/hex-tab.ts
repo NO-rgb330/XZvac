@@ -12,17 +12,12 @@ import { BlobSource, PagedSource, type ByteSource } from '../../hex/source';
 import { clampOffset, parseOffset } from '../../hex/offset';
 import { formatOffset, offsetDigits } from '../../hex/view';
 import type { HexSearchRequest, TextEncoding, NumberEndian } from '../../hex/search';
-import type { HexWorkerApi } from '../../hex/worker-api';
-import {
-  CLIPBOARD_LIMIT,
-  COPY_FORMATS,
-  copyAsBlob,
-  copyAsText,
-  copyExtension,
-  type CopyFormat,
-} from '../../hex/copyas';
+import type { EntropyMapData } from '../../hex/entropy';
+import type { HexStringsResponse, HexWorkerApi } from '../../hex/worker-api';
 import { HexGrid, type HexSelection } from './grid';
+import { HexMinimap, type MapMode } from './minimap';
 import type { HexInspector } from './inspector';
+import type { HexDrawer, StringsJob } from './drawer';
 import './hex.css';
 
 const HTML = `
@@ -37,6 +32,9 @@ const HTML = `
     <span class="spacer"></span>
     <label class="hx-field" for="hx-bpr">Bytes/row</label>
     <select id="hx-bpr" class="hx-select" aria-label="Bytes per row"><option value="8">8</option><option value="16" selected>16</option><option value="32">32</option></select>
+    <label class="hx-field" for="hx-map-mode">Map</label>
+    <select id="hx-map-mode" class="hx-select" aria-label="Minimap mode"><option value="entropy">Entropy mean</option><option value="entropy-max">Entropy max</option><option value="class">Byte class</option></select>
+    <button id="hx-drawer-toggle" class="hx-btn" type="button" aria-pressed="false" title="Open or close the Strings drawer (D)">Strings</button>
     <button id="hx-insp-toggle" class="hx-btn" type="button" aria-pressed="true" title="Show or hide the Inspector (I)">Inspector</button>
     <button id="hx-contrast" class="hx-btn" type="button" aria-pressed="false" title="High-contrast byte colours">Contrast</button>
     <span class="hx-badge" title="Files open read-only">Read-only</span>
@@ -51,7 +49,7 @@ const HTML = `
     <span class="spacer"></span>
     <button id="hx-find-toggle" class="hx-btn" type="button" title="Find bytes, text or a number (Ctrl+F)">Find</button>
     <label class="hx-field" for="hx-copy-fmt">Copy as</label>
-    <select id="hx-copy-fmt" class="hx-select" aria-label="Copy as format"></select>
+    <select id="hx-copy-fmt" class="hx-select" aria-label="Copy as format"><option value="hex">Hex (DE AD BE EF)</option><option value="plain">Plain (deadbeef)</option><option value="c">C array</option><option value="python">Python bytes</option><option value="base64">Base64</option><option value="text">Text</option></select>
     <button id="hx-copy-btn" class="hx-btn" type="button" title="Copy the selection (Ctrl+C)">Copy</button>
   </div>
   <div id="hx-findbar" class="hx-findbar" hidden>
@@ -88,10 +86,16 @@ const HTML = `
   </div>
   <div class="hx-body">
     <div id="hx-grid"></div>
+    <div id="hx-map-wrap" class="hx-map-wrap" hidden>
+      <canvas id="hx-minimap" class="hx-minimap" aria-label="Entropy and byte-class minimap"></canvas>
+      <div id="hx-map-view" class="hx-map-view"></div>
+    </div>
     <div id="hx-resize" class="hx-resize" role="separator" aria-orientation="vertical" title="Drag to resize the Inspector"></div>
     <aside id="hx-inspector" class="hx-inspector" aria-label="Inspector"></aside>
     <div id="hx-empty" class="hx-empty">Open any file with 'hex &lt;file&gt;', the Open button, or drop a file here.</div>
   </div>
+  <div id="hx-drawer-resize" class="hx-drawer-resize" hidden title="Drag to resize the Strings drawer"></div>
+  <section id="hx-drawer" class="hx-drawer" hidden aria-label="Strings"></section>
   <div id="hx-picker" class="hx-picker" hidden role="dialog" aria-modal="true" aria-label="Open a file from XZvac">
     <div class="hx-picker-box">
       <div class="hx-picker-head"><strong>Open a file from XZvac</strong><span id="hx-picker-count" class="hx-meta"></span><span class="spacer"></span><button id="hx-picker-close" class="hx-btn" type="button" aria-label="Close file picker">x</button></div>
@@ -103,6 +107,9 @@ const HTML = `
 
 const INSPECTOR_WIDTH_KEY = 'xzvac:hex:inspectorWidth';
 const DEFAULT_INSPECTOR_WIDTH = 360;
+const DRAWER_HEIGHT_KEY = 'xzvac:hex:drawerHeight';
+const MAP_MODE_KEY = 'xzvac:hex:mapMode';
+const DEFAULT_DRAWER_HEIGHT = 300;
 
 export class HexTab implements ToolController {
   readonly kind = 'hex' as const;
@@ -129,6 +136,12 @@ export class HexTab implements ToolController {
   private readonly copyFmtSel: HTMLSelectElement;
   private readonly inspectorEl: HTMLElement;
   private readonly resizeEl: HTMLElement;
+  private readonly mapWrap: HTMLElement;
+  private readonly mapModeSel: HTMLSelectElement;
+  private readonly drawerToggleBtn: HTMLButtonElement;
+  private readonly drawerEl: HTMLElement;
+  private readonly drawerResizeEl: HTMLElement;
+  private readonly minimap: HexMinimap;
   private readonly inspectorToggleBtn: HTMLButtonElement;
   private readonly findbar: HTMLElement;
   private readonly findToggleBtn: HTMLButtonElement;
@@ -149,6 +162,10 @@ export class HexTab implements ToolController {
   private inspector: HexInspector | undefined;
   private inspectorLoading = false;
   private inspectorOpen = true;
+  private drawer: HexDrawer | undefined;
+  private drawerLoading = false;
+  private drawerOpen = false;
+  private fileName = '';
 
   private source: ByteSource | undefined;
   private paged: PagedSource | undefined;
@@ -160,8 +177,13 @@ export class HexTab implements ToolController {
   private nextJob = 0;
   private activeHashJob = 0;
   private activeSearchJob = 0;
+  private activeStringsJob = 0;
   private worker: Worker | undefined;
   private workerApi: Comlink.Remote<HexWorkerApi> | undefined;
+  private mapWorker: Worker | undefined;
+  private mapWorkerApi: Comlink.Remote<HexWorkerApi> | undefined;
+  private activeMapJob = 0;
+  private mapSeq = 0;
   private pickerOpen = false;
   private pickerSeq = 0;
   private files: TabFileEntry[] = [];
@@ -196,6 +218,11 @@ export class HexTab implements ToolController {
     this.copyFmtSel = q<HTMLSelectElement>('hx-copy-fmt');
     this.inspectorEl = q('hx-inspector');
     this.resizeEl = q('hx-resize');
+    this.mapWrap = q('hx-map-wrap');
+    this.mapModeSel = q<HTMLSelectElement>('hx-map-mode');
+    this.drawerToggleBtn = q<HTMLButtonElement>('hx-drawer-toggle');
+    this.drawerEl = q('hx-drawer');
+    this.drawerResizeEl = q('hx-drawer-resize');
     this.inspectorToggleBtn = q<HTMLButtonElement>('hx-insp-toggle');
     this.findbar = q('hx-findbar');
     this.findToggleBtn = q<HTMLButtonElement>('hx-find-toggle');
@@ -213,12 +240,6 @@ export class HexTab implements ToolController {
     this.searchPrevBtn = q<HTMLButtonElement>('hx-search-prev');
     this.searchNextBtn = q<HTMLButtonElement>('hx-search-next');
 
-    for (const fmt of COPY_FORMATS) {
-      const opt = document.createElement('option');
-      opt.value = fmt.id;
-      opt.textContent = fmt.label;
-      this.copyFmtSel.append(opt);
-    }
     this.copyFmtSel.value = 'hex';
     this.applyInspectorWidth(this.loadInspectorWidth());
     this.setSearchMode();
@@ -253,8 +274,26 @@ export class HexTab implements ToolController {
         this.updateSelection(selection);
         this.refreshInspector();
       },
+      onView: (start, end) => this.minimap.updateView(start, end, this.fileLength),
       onError: (message) => this.msg(`Could not read bytes: ${message}`, true),
     });
+    this.minimap = new HexMinimap(this.mapWrap, {
+      onSeek: (offset) => {
+        if (!this.source) return;
+        const target = clampOffset(offset, this.fileLength);
+        this.grid.goToOffset(target);
+        this.msg(`Jumped to 0x${formatOffset(target, offsetDigits(this.fileLength))} via the minimap.`);
+      },
+    });
+    let mapMode: MapMode = 'entropy';
+    try {
+      const saved = localStorage.getItem(MAP_MODE_KEY);
+      if (saved === 'entropy' || saved === 'entropy-max' || saved === 'class') mapMode = saved;
+    } catch {
+      /* preference is optional */
+    }
+    this.mapModeSel.value = mapMode;
+    this.minimap.setMode(mapMode);
 
     q<HTMLButtonElement>('hx-open').addEventListener('click', () => {
       if (this.pickerOpen) this.closePicker();
@@ -290,6 +329,17 @@ export class HexTab implements ToolController {
     q<HTMLButtonElement>('hx-copy-btn').addEventListener('click', () => void this.copySelection());
     this.inspectorToggleBtn.addEventListener('click', () => this.toggleInspector());
     this.resizeEl.addEventListener('mousedown', (e) => this.startResize(e));
+    this.mapModeSel.addEventListener('change', () => {
+      const mode = this.mapModeSel.value as MapMode;
+      this.minimap.setMode(mode);
+      try {
+        localStorage.setItem(MAP_MODE_KEY, mode);
+      } catch {
+        /* preference is optional */
+      }
+    });
+    this.drawerToggleBtn.addEventListener('click', () => this.toggleDrawer());
+    this.drawerResizeEl.addEventListener('mousedown', (e) => this.startDrawerResize(e));
     this.findToggleBtn.addEventListener('click', () => {
       if (this.findbar.hidden) this.openFindbar();
       else this.closeFindbar();
@@ -353,6 +403,7 @@ export class HexTab implements ToolController {
   onShow(): void {
     this.shutdownFlag = false;
     this.grid.refreshLayout();
+    this.minimap.resize();
     this.grid.focus();
   }
 
@@ -383,19 +434,31 @@ export class HexTab implements ToolController {
     this.searchCancelBtn.hidden = true;
     this.closeFindbar();
     this.cancelHash();
+    this.cancelStringsJob();
+    this.cancelEntropyMap();
     this.workerApi = undefined;
     this.worker?.terminate();
     this.worker = undefined;
+    this.mapWorkerApi = undefined;
+    this.mapWorker?.terminate();
+    this.mapWorker = undefined;
     this.blob = undefined;
     this.paged?.invalidate();
     this.paged = undefined;
     this.source = undefined;
     this.path = undefined;
+    this.fileName = '';
     this.fileLength = 0;
     this.files = [];
     this.closePicker();
     this.inspector?.reset();
+    this.drawer?.shutdown();
+    this.drawerOpen = false;
+    this.drawerEl.hidden = true;
+    this.drawerResizeEl.hidden = true;
+    this.drawerToggleBtn.setAttribute('aria-pressed', 'false');
     this.grid.setSource(undefined);
+    this.minimap.setFile(0);
     this.fileEl.textContent = 'No file open';
     this.fileEl.title = '';
     this.sizeEl.textContent = '';
@@ -444,8 +507,11 @@ export class HexTab implements ToolController {
     this.matchTruncated = false;
     this.searchCountEl.textContent = '0 / 0';
     this.searchProgressEl.textContent = '';
+    this.cancelEntropyMap();
+    this.cancelStringsJob();
     this.blob = blob;
     this.path = path;
+    this.fileName = name;
     this.fileLength = blob.size;
     const source = new BlobSource(blob);
     const paged = new PagedSource(source);
@@ -469,11 +535,211 @@ export class HexTab implements ToolController {
     this.inspector?.reset();
     this.ensureInspector();
     this.refreshInspector();
+    this.minimap.setFile(blob.size);
+    this.drawer?.setFile(blob.size, name, this.drawerOpen);
     const start = (): void => {
       if (seq === this.fileSeq && !this.shutdownFlag) this.startHash(blob, seq);
     };
     if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(start, { timeout: 1000 });
     else window.setTimeout(start, 150);
+    window.setTimeout(() => {
+      if (seq === this.fileSeq && !this.shutdownFlag) this.startEntropyMap(blob, seq);
+    }, 150);
+  }
+
+  // ------------------------------------------------------------------ minimap / map worker
+
+  private cancelEntropyMap(): void {
+    this.mapSeq++;
+    if (this.activeMapJob && this.mapWorkerApi) {
+      void this.mapWorkerApi.cancel(this.activeMapJob).catch(() => undefined);
+    }
+    this.activeMapJob = 0;
+  }
+
+  private ensureMapWorker(): Comlink.Remote<HexWorkerApi> | undefined {
+    if (this.mapWorkerApi) return this.mapWorkerApi;
+    try {
+      const worker = new Worker(new URL('../../workers/hex.worker.ts', import.meta.url), {
+        type: 'module',
+        name: 'xzvac-hex-map',
+      });
+      worker.addEventListener('error', (e) => {
+        if (this.mapWorker !== worker) return;
+        this.mapWorker = undefined;
+        this.mapWorkerApi = undefined;
+        this.activeMapJob = 0;
+        worker.terminate();
+        this.msg(`The Hex map worker stopped: ${e.message || 'unknown error'}`, true);
+      });
+      this.mapWorker = worker;
+      this.mapWorkerApi = Comlink.wrap<HexWorkerApi>(worker);
+      return this.mapWorkerApi;
+    } catch (e) {
+      this.msg(`The Hex map worker could not start: ${(e as Error)?.message ?? String(e)}`, true);
+      return undefined;
+    }
+  }
+
+  private startEntropyMap(blob: Blob, seq: number): void {
+    this.cancelEntropyMap();
+    const api = this.ensureMapWorker();
+    if (!api) return;
+    const runSeq = this.mapSeq;
+    const jobId = ++this.nextJob;
+    this.activeMapJob = jobId;
+    const onMap = Comlink.proxy((map: EntropyMapData) => {
+      if (runSeq !== this.mapSeq || seq !== this.fileSeq || jobId !== this.activeMapJob) return;
+      this.minimap.setMap(map);
+    });
+    api.entropy(blob, jobId, { windowSize: 4096, bins: 1024 }, undefined, onMap).then(
+      (res) => {
+        if (runSeq !== this.mapSeq || seq !== this.fileSeq || jobId !== this.activeMapJob) return;
+        this.activeMapJob = 0;
+        if (res.ok) this.minimap.setMap(res.map);
+        else this.msg(`The minimap could not be built: ${res.error}`, true);
+      },
+      (error: unknown) => {
+        if (runSeq !== this.mapSeq || seq !== this.fileSeq || jobId !== this.activeMapJob) return;
+        this.activeMapJob = 0;
+        this.msg(`The minimap could not be built: ${(error as Error)?.message ?? String(error)}`, true);
+      },
+    );
+  }
+
+  // ------------------------------------------------------------------ Strings drawer
+
+  private cancelStringsJob(): void {
+    if (this.activeStringsJob && this.workerApi) {
+      const jobId = this.activeStringsJob;
+      this.activeStringsJob = 0;
+      void this.workerApi.cancel(jobId).catch(() => undefined);
+    }
+  }
+
+  private startStringsJob(minLength: number, onProgress: (done: number, total: number, count: number) => void): StringsJob {
+    const api = this.ensureWorker();
+    const blob = this.blob;
+    if (!api || !blob) {
+      const res: HexStringsResponse = { ok: false, error: 'Open a file first.' };
+      return { promise: Promise.resolve(res), cancel: () => undefined };
+    }
+    this.cancelStringsJob();
+    const jobId = ++this.nextJob;
+    const fileSeq = this.fileSeq;
+    this.activeStringsJob = jobId;
+    const progress = Comlink.proxy(onProgress);
+    const promise = api.strings(blob, jobId, { minLength, maxStrings: 100000 }, progress).then(
+      (res): HexStringsResponse => {
+        if (fileSeq === this.fileSeq && this.activeStringsJob === jobId) this.activeStringsJob = 0;
+        if (fileSeq !== this.fileSeq) return { ok: false, error: 'The file changed.' };
+        return res;
+      },
+      (error: unknown): HexStringsResponse => {
+        if (fileSeq === this.fileSeq && this.activeStringsJob === jobId) this.activeStringsJob = 0;
+        return { ok: false, error: (error as Error)?.message ?? String(error) };
+      },
+    );
+    return {
+      promise,
+      cancel: () => {
+        if (this.activeStringsJob === jobId) this.activeStringsJob = 0;
+        void api.cancel(jobId).catch(() => undefined);
+      },
+    };
+  }
+
+  private ensureDrawer(): void {
+    if (this.drawer || this.drawerLoading) return;
+    this.drawerLoading = true;
+    void import('./drawer')
+      .then(({ HexDrawer }) => {
+        this.drawerLoading = false;
+        if (this.drawer) return;
+        this.drawer = new HexDrawer(this.drawerEl, {
+          startStrings: (minLength, onProgress) => this.startStringsJob(minLength, onProgress),
+          onJump: (offset, length) => {
+            if (!this.source) return;
+            this.grid.selectRange(offset, offset + Math.max(1, length) - 1);
+            this.msg(`Jumped to string at 0x${formatOffset(offset, offsetDigits(this.fileLength))}.`);
+          },
+          onClose: () => this.closeDrawer(),
+        });
+        this.drawer.setFile(this.fileLength, this.fileName, this.drawerOpen);
+        if (this.drawerOpen) this.drawer.show();
+      })
+      .catch((e: unknown) => {
+        this.drawerLoading = false;
+        this.msg(`The Strings drawer could not load: ${(e as Error)?.message ?? String(e)}`, true);
+      });
+  }
+
+  private loadDrawerHeight(): number {
+    try {
+      const n = Number(localStorage.getItem(DRAWER_HEIGHT_KEY));
+      if (Number.isFinite(n) && n >= 140 && n <= 700) return Math.round(n);
+    } catch {
+      /* preference is optional */
+    }
+    return DEFAULT_DRAWER_HEIGHT;
+  }
+
+  private applyDrawerHeight(height: number): void {
+    const max = Math.max(140, Math.min(700, window.innerHeight - 180));
+    const clamped = Math.max(140, Math.min(max, Math.round(height)));
+    this.drawerEl.style.height = `${clamped}px`;
+  }
+
+  private openDrawer(): void {
+    if (!this.drawerOpen) {
+      this.drawerOpen = true;
+      this.drawerEl.hidden = false;
+      this.drawerResizeEl.hidden = false;
+      this.applyDrawerHeight(this.loadDrawerHeight());
+      this.drawerToggleBtn.setAttribute('aria-pressed', 'true');
+      this.grid.refreshLayout();
+      this.minimap.resize();
+    }
+    this.ensureDrawer();
+    if (this.drawer) this.drawer.show();
+  }
+
+  private closeDrawer(): void {
+    if (!this.drawerOpen) return;
+    this.drawerOpen = false;
+    this.drawerEl.hidden = true;
+    this.drawerResizeEl.hidden = true;
+    this.drawerToggleBtn.setAttribute('aria-pressed', 'false');
+    this.grid.refreshLayout();
+    this.minimap.resize();
+    if (!this.shutdownFlag) this.grid.focus();
+  }
+
+  private toggleDrawer(): void {
+    if (this.drawerOpen) this.closeDrawer();
+    else this.openDrawer();
+  }
+
+  private startDrawerResize(event: MouseEvent): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const wrapRect = this.wrapEl.getBoundingClientRect();
+    const move = (e: MouseEvent): void => {
+      this.applyDrawerHeight(wrapRect.bottom - e.clientY);
+      this.grid.refreshLayout();
+      this.minimap.resize();
+    };
+    const up = (): void => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      try {
+        localStorage.setItem(DRAWER_HEIGHT_KEY, String(Math.round(this.drawerEl.getBoundingClientRect().height)));
+      } catch {
+        /* preference is optional */
+      }
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
   }
 
   // ------------------------------------------------------------------ inspector / layout
@@ -576,6 +842,11 @@ export class HexTab implements ToolController {
     if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && key === 'i') {
       e.preventDefault();
       this.toggleInspector();
+      return;
+    }
+    if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && key === 'd') {
+      e.preventDefault();
+      this.toggleDrawer();
       return;
     }
     if (e.key === 'Escape') {
@@ -683,7 +954,8 @@ export class HexTab implements ToolController {
     const selection = this.grid.selection;
     const range = selection ?? { start: this.grid.cursorOffset, end: this.grid.cursorOffset };
     const count = range.end - range.start + 1;
-    const format = (this.copyFmtSel.value as CopyFormat) || 'hex';
+    const format = (this.copyFmtSel.value as 'hex' | 'plain' | 'c' | 'python' | 'base64' | 'text') || 'hex';
+    const { CLIPBOARD_LIMIT, copyAsBlob, copyAsText, copyExtension } = await import('../../hex/copyas');
     try {
       if (count > CLIPBOARD_LIMIT) {
         const blob = await copyAsBlob(this.paged, range.start, range.end + 1, format);
@@ -782,6 +1054,7 @@ export class HexTab implements ToolController {
     this.searchCountEl.textContent = '0 / 0';
     this.searchProgressEl.textContent = 'Searching 0%';
     this.searchCancelBtn.hidden = false;
+    this.minimap.setMatches([]);
     const blob = this.blob;
     const progress = Comlink.proxy((done: number, total: number, count: number) => {
       if (runSeq !== this.searchSeq || fileSeq !== this.fileSeq || jobId !== this.activeSearchJob) return;
@@ -808,6 +1081,7 @@ export class HexTab implements ToolController {
         this.matchLength = res.length;
         this.matchTruncated = res.truncated;
         this.matchIndex = this.matches.length ? 0 : -1;
+        this.minimap.setMatches(this.matches);
         this.searchProgressEl.textContent = res.truncated
           ? `Stopped at ${res.matches.length.toLocaleString('en-US')} matches (limit); scanned ${formatBytes(res.scanned)}.`
           : '';

@@ -32,6 +32,9 @@ describe('user guide', () => {
     expect(hexFlat).toContain('Copy as');
     expect(hexText).toContain('INSPECTOR');
     expect(hexText).toContain('SEARCH');
+    expect(hexText).toContain('MINIMAP');
+    expect(hexText).toContain('STRINGS DRAWER');
+    expect(hexFlat).toContain('compressed OR encrypted');
     expect(hexText).toContain('END OF XZVAC GUIDE');
     expect(text + '\n' + hexText).toContain('start guide');
     expect(text).toContain('launch newtab media player');

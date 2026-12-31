@@ -117,7 +117,7 @@ is uploaded, and the app keeps working offline after the first visit.
     128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
-  - **Hex Analyser** (milestone 2, read-only) - opens any file in a virtualised hex grid
+  - **Hex Analyser** (milestone 3, read-only) - opens any file in a virtualised hex grid
     without loading the whole file. Open with `hex <file> [offset]` (decimal, `0x` hex, or a
     suffix such as `64K`/`2M`), `launch newtab hex analyser`, the `+` menu, or **Open in Hex
     Analyser** in the IDE file tree. The toolbar shows file name, size, SHA-256 computed in a
@@ -141,12 +141,27 @@ is uploaded, and the app keeps working offline after the first visit.
     bytes/nibble wildcards (`48 8B ?? ??`, `4? ?F`), Text (ASCII/UTF-8/UTF-16 LE/BE with
     optional A-Z case folding) and Numbers (u16/u32/u64 LE/BE). Chunks overlap by the pattern
     length so boundary matches are found exactly once; results cap at 10,000 with a clear
-    note. Keyboard navigation also has Ctrl+Home/End, Alt+Left/Right jump history, Tab
-    column switching and Ctrl+G/Go to expressions (`0x400`, `64K`, `2M`, `+32`, `-16`,
-    `end`, `end-512`). Milestone 2 is still read-only: byte editing/save, minimap/entropy,
-    minimap match ticks, strings, signatures/carving, addresses, bookmarks/sessions/
-    templates, disassembly, diff and the `hexdump`/`strings`/`scan`/`entropy`/`carve`
-    commands come in later milestones.
+    note and appear as bright ticks on the minimap. The right-edge **minimap** canvas covers
+    the whole file with a visible-region box and Entropy mean / Entropy max / Byte class
+    modes; click or drag it to jump. A dedicated lazy worker scans 4096-byte windows
+    progressively (mean and max per row, six byte-class totals), and hover shows the exact
+    bits/byte with an honest label (compressed **or** encrypted above 7.2; entropy cannot
+    tell which) or the dominant byte class and percentage. **Strings** (toolbar button,
+    drawer, or `D`) scans ASCII, UTF-8 and UTF-16 LE/BE runs in the worker with adjustable
+    minimum length (default 4), progress and Cancel; columns are offset, address, length,
+    encoding, category and text, long runs are capped at 4096 characters and marked `[cut]`,
+    and results cap at 100,000 with a note. Category filters (URLs and IPs, paths, config
+    keys, crypto and certificates, boot logs, version strings, possible secrets, other),
+    encoding/text filters and a JavaScript regex filter run through a disposable regex
+    worker with a 3-second limit. Possible secrets are masked until clicked to reveal;
+    clicking a row jumps and selects the string. Export text or CSV (formula-leading cells
+    are prefixed with `'`). The bottom drawer and Inspector are resizable; width/height,
+    endian, contrast and map-mode preferences persist locally. Keyboard navigation also has
+    Ctrl+Home/End, Alt+Left/Right jump history, Tab column switching and Ctrl+G/Go to
+    expressions (`0x400`, `64K`, `2M`, `+32`, `-16`, `end`, `end-512`). Milestone 3 is
+    still read-only: byte editing/save, findings/signature scan and carving, addresses,
+    bookmarks/sessions/templates, disassembly, diff and the `hexdump`/`strings`/`scan`/
+    `entropy`/`carve` commands come in later milestones.
   - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
     (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8** and **v1.0.15**, and this release
     is saved as build **v1.0.16**; `builds` lists the saved builds and the active one. `change
@@ -223,8 +238,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 201 Vitest unit tests in 23 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
-npm run e2e        # 64 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 10 minutes)
+npm test           # 215 Vitest unit tests in 25 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as/entropy/strings, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
+npm run e2e        # 66 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 10 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -262,10 +277,12 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.5 KB | 15 KB |
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.4 KB | 15 KB |
 | `assets/cmd-hex-*.js` (Hex Analyser command) | 0.9 KB | 15 KB |
-| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI) | 11.7 KB (+ 1.9 KB CSS) | 15 KB (guard added) |
+| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI, minimap host) | 14.3 KB (+ 2.4 KB CSS) | 15 KB (guard added) |
 | `assets/cmd-inspector-*.js` (lazy Inspector + transform preview + XOR finder) | 6.0 KB | 15 KB (guard added) |
-| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 1.8 KB | 15 KB (guard added) |
-| `assets/hex.worker-*.js` (Hex SHA-256 and search worker) | 5.4 KB | 15 KB (guard added) |
+| `assets/cmd-drawer-*.js` (lazy Strings drawer, filters, export) | 4.1 KB | 15 KB (guard added) |
+| `assets/cmd-copyas-*.js` (lazy copy-as encoders/export Blob) | 1.0 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 2.6 KB | 15 KB (guard added) |
+| `assets/hex.worker-*.js` (Hex SHA-256, search, entropy map and strings worker) | 8.2 KB | 15 KB (guard added) |
 | `assets/disasm.worker-*.js` (reserved for the disassembly milestone) | not built yet | 15 KB (guard added) |
 | `assets/cmd-guide-*.js` (main in-app user guide) | 14.6 KB | 15 KB |
 | `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, review scanner, batches, undo, commits, issues, PRs, checks) | 15.0 KB | 15 KB |
@@ -379,7 +396,11 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
   500 MB drop (first rows, last byte and a 256 MB jump), selection/copy-as, the Inspector
   values/endian/click-copy, transform chaining/reordering, the XOR guess list, Hex/Text/Number
   search with a 2 MB chunk-boundary match, F3/Shift+F3, invalid patterns and the >1 MB
-  download path, plus a 100 MB worker search timing and long-task check. (The GitHub Pages
+  download path, plus a 100 MB worker search timing and long-task check (now also measuring
+  the 100 MB entropy map), the minimap's mean/max/byte-class hover values and click/drag
+  seeking, and the Strings drawer (encodings, categories, secret mask/reveal, row jump,
+  category/text/regex filters, invalid/catastrophic regex timeout, TXT/CSV downloads with
+  formula protection, adjustable minimum length and D toggle). (The GitHub Pages
   deployment itself runs through the workflow and is smoke-checked at the live URL.)
 
 ## Layout
@@ -390,10 +411,11 @@ public/               service worker, eval worker, skull art, icons, manifest, f
 src/main.ts           xterm, line editor, splash timing, MainApi implementation, lazy workspace loader
 src/ui/workspace.ts   tab strip + IDE, Summariser and Hex tool loading; lazy-loads the media tab
 src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
-src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid (grid.ts), lazy Inspector/transforms (inspector.ts) and hex.css
+src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid (grid.ts), minimap (minimap.ts), lazy Inspector/transforms (inspector.ts), lazy Strings drawer (drawer.ts) and hex.css
 src/ui/tool.ts        ToolController interface shared by the tab controllers
-src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search
-src/workers/hex.worker.ts  background SHA-256 + streaming search worker for the Hex Analyser
+src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search, entropy map, strings scan/categories/export
+src/workers/hex.worker.ts  background SHA-256, search, entropy-map and strings worker for the Hex Analyser
+src/workers/regex.worker.ts  disposable regex worker (also filters string texts with a UI timeout)
 src/commands/hex.ts, hex-guide.ts  lazy hex command + lazy detailed Hex Analyser guide section
 src/ui/recovery.ts    recovery box (only `launch help`), lazy-loaded with its own styles
 src/ui/prompt-drawer.ts + .css, prompt-diff-view.ts  Context Prompt Builder drawer (lazy chunk)

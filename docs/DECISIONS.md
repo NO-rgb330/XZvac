@@ -1330,6 +1330,92 @@ the same, with cross-cutting fixes and resource reductions.
   terminal hex commands remain for later milestones. OPFS-backed 500 MB timing and 1 GB
   memory delta are still unmeasured; scroll-frame distribution was not measured.
 
+## Hex Analyser milestone 3: entropy/byte-class minimap and Strings drawer
+
+- **Entropy map (`src/hex/entropy.ts`):** `entropy()` is the prompt's Shannon
+  formula; `entropyLabel()` implements the honest bands exactly (<1 padding or very
+  repetitive; 1–5 structured data or text; 5–7.2 often machine code; >7.2 compressed
+  or encrypted, with the UI wording never claiming which). Windows are 4096 bytes by
+  default and clamped to at least 1024; a partial tail window is measured on its actual
+  bytes. Windows are aggregated into at most 1024 bins (`bins = min(windows, 1024)`),
+  each holding a running mean, maximum and six byte-class totals plus `binWindows`.
+  Byte classes are exclusive: zero (`00`), erased (`FF`), printable (`20–7E`), whitespace
+  (`09 0A 0D`), control (other `01–1F` plus `7F`), high (`80–FE`). An early test caught
+  zero being counted in both zero and control; the control loop now starts at `01`.
+  `computeEntropyMap` streams aligned chunks (2 MB in the worker), reports progress and
+  publishes partial map snapshots at most once per 100 ms plus a final snapshot; a
+  cancelled scan returns its partial map with `cancelled: true`. Random 4 KB windows
+  measure above 7.2 bits/byte (unit test), plain zeros 0.
+- **Minimap (`src/ui/hex/minimap.ts` + CSS):** 46 px canvas strip right of the grid,
+  device-pixel-ratio aware and resized by ResizeObserver. Modes: Entropy mean, Entropy
+  max (so small islands are not hidden by averaging), Byte class (dominant class per
+  row). A separate `xzvac-hex-map` worker instance (same `hex.worker.ts` module/bundle)
+  runs the entropy job so map scanning never blocks interactive search/strings/hash
+  jobs; it starts 150 ms after a file opens and is cancelled on file change/shutdown.
+  The canvas colours are distinct in hue and brightness; hover updates `title` with the
+  exact bits/byte, window size, scan state, honest label, or dominant class name and
+  percentage. Click/drag seeks proportionally; the visible-region box is an HTML
+  overlay updated from the grid's `onView` range. Map jobs carry a run sequence, file
+  sequence and unique job id, so late partial maps are ignored. Search results now draw
+  bright ticks on the left edge of the map (`setMatches`, max 10,000) as the deferred
+  milestone-2 match-tick requirement; observability datasets (`data-computed`,
+  `data-windows`, `data-bins`, `data-matches`) are exposed on the map wrapper.
+- **Strings scanner (`src/hex/strings.ts`):** stateful streaming scanner, so arbitrary
+  chunk boundaries (unit-tested down to 1-byte reads) emit each run once and whole.
+  ASCII/UTF-8 shares one run with pending UTF-8 validation (lead/second-byte constraints,
+  invalid or non-printable sequences end the run); pure-ASCII runs are encoding `ascii`,
+  runs containing a valid printable multi-byte sequence are `utf8`. UTF-16 LE/BE uses a
+  zero-interleaved printable-ASCII heuristic (`XX 00` for LE, `00 XX` for BE) to avoid
+  turning ordinary ASCII text into bogus CJK pairs; it recognises ASCII-range wide
+  characters, not arbitrary non-ASCII UTF-16 text, which is documented as a limitation
+  rather than claimed as full Unicode wide-string detection. Runs are capped at 4096
+  characters (`truncated: true`, full byte length kept, the rest of the run consumed
+  without extra records); minimum length defaults to 4 and is adjustable 1–4096 in the
+  UI; results cap at 100,000 (`truncated` when stopped). Records carry offset, byte
+  length, encoding, category, text, truncated; sorted by offset. Categories (priority
+  order): secret, crypto, URL/IP, path, boot log, config key, version, other.
+- **Strings drawer (`src/ui/hex/drawer.ts`, lazy `cmd-drawer-*.js`):** opened by the
+  toolbar **Strings** button or `D`; resizable by dragging its top divider (persisted
+  140–700 px, clamped to the viewport), `x`/D closes. On open/new file it scans
+  automatically; Rescan button, adjustable min length, progress and Cancel (partial
+  results kept, late progress callbacks ignored once not scanning). Columns: Offset,
+  Address (shown as `—` until milestone 6 maps addresses), Length, Encoding, Category,
+  Text. 100 rows per page with Prev/Next. Category/encoding/text filters run locally;
+  regex filter is debounced 200 ms and runs in a disposable `regex.worker.ts` instance
+  extended with `kind: 'texts'` (`indices` response, maxMatches), killed after a
+  3-second limit with a clear "Regex took too long and was stopped." message. Possible
+  secrets are masked in the DOM until the reveal button is clicked; clicking a row
+  jumps/selects the string in the grid. Export text or CSV exports the current filtered
+  set; `csvCell` prefixes cells starting with `=`, `+`, `-` or `@` with `'` and escapes
+  quotes/commas/newlines. Text/CSV mark long runs with `… [cut]`. All file-derived text
+  is rendered via `textContent`.
+- **Budget work:** splitting `copyAs` into on-demand import (`cmd-copyas-*.js`, 1.0 KB)
+  freed room in the hot hex tab; added explicit 15 KB guard for `cmd-drawer-*.js`.
+  Current sizes: `cmd-hex-tab` 14.3 KB (+2.4 KB CSS), `cmd-drawer` 4.1 KB,
+  `cmd-inspector` 6.0 KB, `cmd-copyas` 1.0 KB, `cmd-hex-guide` 2.6 KB, `hex.worker`
+  8.2 KB, core worker 38.0 KB / 40 KB, index 126.7 KB / 130 KB, `cmd-guide` 14.6 KB /
+  15 KB, `index.html` 5.3 KB / 8 KB. No version bump; still 1.0.16.
+- **Tests and measurements:** new `tests/unit/hex-entropy.test.ts` (6 tests: entropy
+  values, label boundaries, random-4 KB high/zeros low, bin aggregation/partial map,
+  min window clamping and all six classes, progressive/cancelled maps) and
+  `tests/unit/hex-strings.test.ts` (8: category examples, encodings/columns,
+  every-small-chunk equality, 4096-char cut/min length/cap, invalid UTF-8/odd UTF-16
+  tails/cancel/empty, progress, CSV formula/escaping, text/CSV export). Unit suite:
+  **215 tests / 25 files**. E2E suite: **66 tests / 19 specs**, full run **66/66 passing
+  in 9.8 minutes** (added minimap mean/max/class hover and click/drag seek, and Strings
+  drawer scan/mask/reveal/filters/regex errors/timeout/export/rescan/D). Measured on
+  the same AMD Ryzen 7 8745HS / 32 GB / headless Chrome 159 machine: synthetic 500 MB
+  open first rows **146.4 ms**, drop handler **13.5 ms**, no app longtask over 50 ms,
+  jump to 256 MB **28.3 ms**; synthetic 100 MB entropy map **444.4 ms** for 25,600
+  windows / 1,024 bins (target under 3 s; previous focused run 480.4 ms); 100 MB zero-file
+  search **330.4 ms** final (252.8–330.4 ms across recent runs, target under 2 s) with
+  no longtask over 50 ms. Strings scan speed on multi-hundred-MB files was not measured.
+- **Not done in this milestone:** findings/signature scanner and carving (so the
+  minimap's Findings mode and the drawer's Findings tab wait for milestone 4),
+  editing/save/undo/patch, addresses, bookmarks/sessions/templates, disassembly, diff,
+  terminal hex commands, and the still-unmeasured OPFS-backed 500 MB timing, scroll-frame
+  distribution and 1 GB memory delta.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

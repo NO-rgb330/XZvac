@@ -9,6 +9,7 @@ const budgets = [
   // The Hex Analyser tab and its workers are lazy chunks capped like command chunks.
   [/^cmd-hex-tab-.*\.js$/, 15, 'assets'],
   [/^cmd-inspector-.*\.js$/, 15, 'assets'],
+  [/^cmd-drawer-.*\.js$/, 15, 'assets'],
   [/^cmd-hex-guide-.*\.js$/, 15, 'assets'],
   [/^hex\.worker-.*\.js$/, 15, 'assets'],
   [/^disasm\.worker-.*\.js$/, 15, 'assets'],

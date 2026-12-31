@@ -38,10 +38,33 @@ const GUIDE = String.raw`
   and masked bytes; Text supports ASCII/UTF-8/UTF-16 LE/BE with optional
   case-insensitive A-Z; Number supports u16/u32/u64 in LE or BE. Find runs in
   the worker with progress and Cancel; matches are highlighted and counted,
-  F3/Shift+F3 (or Prev/Next) walk them. Chunks overlap by the pattern length
-  so matches across chunk boundaries are found exactly once. Results stop at
-  10,000 matches and say when the limit is reached. Search is read-only;
-  replace arrives with editing.
+  F3/Shift+F3 (or Prev/Next) walk them, and bright ticks on the minimap show
+  where they are. Chunks overlap by the pattern length so matches across chunk
+  boundaries are found exactly once. Results stop at 10,000 matches and say
+  when the limit is reached. Search is read-only; replace arrives with editing.
+  MINIMAP: narrow canvas beside the grid covering the whole file, with a box
+  showing the visible region. 'Map' selects Entropy mean, Entropy max or Byte
+  class; click or drag the strip to jump. A separate lazy worker scans in
+  4096-byte windows progressively (mean and max per canvas row), so small
+  high-entropy islands are not hidden in max mode. Hover shows the exact
+  bits/byte, the honest label (below 1 padding/very repetitive, 1-5
+  structured/text, 5-7.2 often machine code, above 7.2 compressed OR
+  encrypted - entropy cannot tell which) or dominant byte class and
+  percentage. Byte classes are zero, erased flash, printable, whitespace,
+  control and high bytes; colour is never the only cue.
+  STRINGS DRAWER: click Strings or press D. Scan lists ASCII, UTF-8, UTF-16 LE
+  and BE runs; adjust Min length (default 4, 1-4096) then Scan; Cancel stops
+  and keeps what was found. Columns: offset, address, length, encoding,
+  category, text. Long runs are capped at 4096 characters and marked
+  [cut]; results cap at 100,000 and say so. Filter by category (URLs and IPs,
+  paths, config keys, crypto and certificates, boot logs, version strings,
+  possible secrets, other), encoding, text, and a JavaScript regular
+  expression. Regex runs in a disposable worker with a 3-second limit and
+  reports errors or that it was stopped. Possible secrets are masked until
+  clicked to reveal; click a row to jump/select the string in the grid.
+  Export text or CSV; CSV cells starting =, +, - or @ are prefixed with '.
+  The drawer and Inspector can be resized by dragging their dividers; the
+  width/height and contrast/endian/map-mode choices are remembered locally.
 
 ==============================================================================
                             END OF XZVAC GUIDE
