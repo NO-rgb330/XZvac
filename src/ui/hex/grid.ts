@@ -26,6 +26,13 @@ export interface HexSelection {
   end: number;
 }
 
+export interface GridAnnotation {
+  start: number;
+  end: number;
+  label: string;
+  shade?: number;
+}
+
 export interface HexGridEvents {
   onCursor(offset: number): void;
   onSelection(selection: HexSelection | undefined): void;
@@ -74,6 +81,7 @@ export class HexGrid {
   private column: 'hex' | 'text' = 'hex';
   private jumpHistory: number[] = [];
   private jumpIndex = -1;
+  private annotations: GridAnnotation[] = [];
 
   constructor(host: HTMLElement, private readonly events: HexGridEvents) {
     this.host = host;
@@ -131,6 +139,8 @@ export class HexGrid {
     this.selectionAnchor = undefined;
     this.dragAnchor = undefined;
     this.dragging = false;
+    this.annotations = [];
+    this.host.removeAttribute('title');
     this.jumpHistory = [this.cursor];
     this.jumpIndex = 0;
     this.wheelAcc = 0;
@@ -230,6 +240,13 @@ export class HexGrid {
     this.selectionAnchor = undefined;
     this.applySelection();
     this.emitSelection();
+  }
+
+  /** Named header field ranges for the selected finding (hover shows the label). */
+  setAnnotations(annotations: GridAnnotation[]): void {
+    this.annotations = annotations;
+    this.applyAnnotations();
+    if (!annotations.length) this.host.removeAttribute('title');
   }
 
   focus(): void {
@@ -368,6 +385,7 @@ export class HexGrid {
       }
     }
     this.applySelection();
+    this.applyAnnotations();
     this.host.dataset.topRow = String(this.topRow);
     this.host.dataset.cursor = String(this.cursor);
     this.events.onView(
@@ -402,6 +420,7 @@ export class HexGrid {
           }
         }
         this.applySelection();
+        this.applyAnnotations();
       },
       (error: unknown) => {
         if (token !== this.renderToken || this.destroyed) return;
@@ -437,6 +456,24 @@ export class HexGrid {
         const on = sel !== undefined && byteIndex >= sel.start && byteIndex <= sel.end && byteIndex < this.fileLength;
         row.hex[col]!.classList.toggle('hx-sel', on);
         row.text[col]!.classList.toggle('hx-sel', on);
+      }
+    }
+  }
+
+  private applyAnnotations(): void {
+    const pool = this.rowPool;
+    for (let i = 0; i < pool.length; i++) {
+      const row = pool[i]!;
+      if (row.el.hidden) continue;
+      const base = (this.topRow + i) * this.bytesPerRow;
+      for (let col = 0; col < this.bytesPerRow; col++) {
+        const byteIndex = base + col;
+        const ann = this.annotations.find((a) => byteIndex >= a.start && byteIndex <= a.end);
+        const n = ann ? ((ann.shade ?? 0) & 1) + 1 : 0;
+        for (const cell of [row.hex[col]!, row.text[col]!]) {
+          cell.classList.toggle('hx-field-1', n === 1);
+          cell.classList.toggle('hx-field-2', n === 2);
+        }
       }
     }
   }
@@ -605,7 +642,13 @@ export class HexGrid {
   }
 
   private onMouseMove(event: MouseEvent): void {
-    if (!this.dragging || this.dragAnchor === undefined || (event.buttons & 1) === 0) return;
+    if (!this.dragging || this.dragAnchor === undefined || (event.buttons & 1) === 0) {
+      const byte = this.cellAt(event.target);
+      const ann = byte === undefined ? undefined : this.annotations.find((a) => byte >= a.start && byte <= a.end);
+      if (ann) this.host.title = ann.label;
+      else this.host.removeAttribute('title');
+      return;
+    }
     const byte = this.cellAt(event.target);
     if (byte === undefined || byte === this.cursor) return;
     this.selectionAnchor = this.dragAnchor;

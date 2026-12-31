@@ -1416,6 +1416,102 @@ the same, with cross-cutting fixes and resource reductions.
   terminal hex commands, and the still-unmeasured OPFS-backed 500 MB timing, scroll-frame
   distribution and 1 GB memory delta.
 
+## Hex Analyser milestone 4: Tier 1 signature scanner, carving and Findings UI
+
+- **Signature model (`src/hex/signatures/types.ts`):** `Signature` has `id`, `magic`,
+  `magicOffset`, `headerBytes`, `validate(header, offset, fileLength)` and optional
+  `fields(header)` (named byte ranges) and `verifyData(source, finding, header, ctx)`.
+  `Finding` keeps the prompt shape (`offset`, `length?`, `type`, `confidence`, `reasons`,
+  `meta`) and adds optional `fields` and `headerLength` for shading. Validators return
+  `high` when checksums/several fields agree, `medium` when plausible but truncated,
+  `low` for magic-only/weak evidence and `null` for structurally impossible headers.
+- **Tier 1 parsers (`src/hex/signatures/`):** one file per format. `uimage.ts` checks the
+  64-byte big-endian header, header CRC32 with bytes 4–7 zeroed on a copy (a Node
+  `Buffer.slice` view bug was caught and fixed by the unit test), data CRC32 streamed in
+  1 MB chunks and declared size; bad data CRC downgrades to `medium`. `squashfs.ts`
+  parses little-endian 4.0 (version, block log 12–20 vs block size, known compressor,
+  `bytes_used`), reports truncation as `medium`, older major versions as low
+  "version not parsed" without reading v4 fields, and the big-endian `sqsh` magic as a
+  named low finding. `elf.ts` covers 32/64-bit and both endiannesses, requires
+  ident version 1, checks program/section table offsets and reports truncated tables as
+  `medium`. `pe.ts` checks `MZ`, `e_lfanew`, `PE\0\0`, optional header magic and section
+  count/size. `gzip.ts` checks reserved flag bits zero. `xz.ts` checks stream flags and
+  the header CRC32. `zip.ts` validates the local header name length; `verifyData` scans
+  for the EOCD, walks the central directory, validates the first local header name and
+  groups all entries into one archive finding with the full archive length, dropping
+  later local-header hits and downgrading to low when no matching end record exists.
+  `pem.ts` accepts only `-----BEGIN <label>-----` labels, classifies certificate/public/
+  private types and scans for the matching `-----END <label>-----` (sets length to the
+  end of that marker; low when missing). `dtb.ts` checks big-endian totalsize, offsets and
+  sizes; truncation is `medium`.
+- **Streaming scanner (`src/hex/signatures/scan.ts`, worker method `signatures`):**
+  magic bytes are matched by first byte across 2 MB chunks with a carry overlap of
+  `max(magicOffset + magic.length) - 1`; each hit re-reads its header from the
+  `ByteSource`, runs the validator, attaches `fields`, and calls `verifyData` where
+  present. Alignment supports any/4/16/256/4096 (start offset modulo alignment),
+  results cap at 10,000 with `truncated: true`, Cancel keeps partial results, progress is
+  reported per chunk, and findings sort by offset, length descending, type. `hex.worker`
+  exposes it through `signatures(blob, jobId, { align }, onProgress)` and stays at
+  14.2 KB / 15 KB.
+- **Findings drawer (`src/ui/hex/drawer.ts`, now lazy 6.9 KB):** the existing Strings
+  drawer became a tabbed drawer (Findings | Strings); `D` toggles it and remembers the
+  last tab. Findings controls: Scan/Cancel, alignment select, **Low confidence**
+  checkbox (off by default; low findings are still collected and exported), sort
+  (offset/size/type/confidence), filter text, status, Prev/Next pagination (100 rows),
+  Copy details, Carve, Export JSON and Export CSV. Columns: Offset, End, Size, Type,
+  Confidence, Details; nested findings are indented with a `? ` prefix from a parent map
+  (containing byte range). Rows are built with `textContent` only. `findingsToJson`
+  exports the full finding list; CSV uses the same formula-safe `csvCell` and header
+  `offset,end,size,type,confidence,details,meta`.
+- **Grid annotations (`src/ui/hex/grid.ts`):** `setAnnotations([{start, end, label,
+  shade}])` shades header byte cells (alternating `hx-field-1/2`), and hovering a shaded
+  byte sets the grid `title` to the field label (for example `data size`). Row click in
+  the Findings drawer jumps to the finding, selects its header (`headerLength`, clamped
+  to the file) and applies its named fields as annotations.
+- **Carving (`src/hex/signatures/carve.ts`):** Carve downloads `blob.slice(offset,
+  offset + length)` byte for byte as soon as a length is known. Unknown lengths (ELF, PE,
+  gzip, XZ) open a prompt asking for an end offset, seeded with the next finding's
+  offset (or file length), and accept decimal, `0x` hex, `+N`, `end` and `end-N`;
+  Cancel or an invalid/out-of-range answer changes nothing. `carveName`
+  strips control characters, path separators and shell-hostile characters, collapses
+  `..`, trims trailing dots/spaces, caps at 80 characters and appends `.bin` when there
+  is no extension; it never lets header text choose a folder. Carving to the XZvac VFS
+  is left for the terminal `carve` command in a later milestone.
+- **Minimap Findings mode (`src/ui/hex/minimap.ts` + CSS):** `MapMode` gains `findings`;
+  the mode draws one coloured block per visible finding (colour by type family) and
+  exposes hover text with type, range and confidence. It receives the currently visible
+  (low-filtered) findings via `setFindings`, stores the count in `data-findings`, and
+  keeps the existing entropy/class modes. The minimap was split into its own lazy chunk
+  (`cmd-minimap-*.js`, 2.6 KB) using the same load-queue pattern as the Inspector so the
+  hot hex tab stayed inside 15 KB.
+- **Budget work and sizes:** `cmd-hex-tab` 13.8 KB (+2.6 KB CSS), `cmd-minimap` 2.6 KB,
+  `cmd-drawer` 6.9 KB, `cmd-inspector` 6.0 KB, `cmd-copyas` 1.0 KB, `cmd-hex-guide`
+  3.3 KB, `hex.worker` 14.2 KB / 15 KB, core worker 38.0 KB / 40 KB, index 126.7 KB /
+  130 KB, `cmd-guide` 14.6 KB / 15 KB, `index.html` 5.3 KB / 8 KB. No budget was raised
+  and the version stays 1.0.16.
+- **Tests:** new `tests/unit/hex-signatures.test.ts` (14 tests): each Tier 1 validator
+  with valid, truncated, corrupted-checksum/noise cases; 10,000 fuzz inputs per parser
+  (random bytes, magic-injected and mutated valid headers) asserting no throw and valid
+  finding shapes; chunk-boundary equality at 1/2/3/5/17/64/1024-byte chunks, alignment,
+  progress, 10,000-limit truncation, cancellation, ZIP grouping, JSON/CSV/Copy details,
+  carve byte equality and name sanitisation. Unit suite: **229 tests / 26 files**.
+  `tests/e2e/hex.spec.ts` adds one milestone test covering scan of uImage/SquashFS/DTB/
+  PEM/ELF plus low-confidence gzip, low hiding, filter/sort, alignment rescan, row jump
+  and field shading, `data size` hover, Copy details, byte-exact carve,
+  unknown-length carve prompt, JSON/CSV export and Findings minimap blocks/hover.
+- **Measurements:** synthetic 100 MB signature scan in the unit runtime took **1.08 s**
+  with one high-confidence embedded ELF and no false highs (Node Vitest, same machine,
+  default 2 MB chunks). E2E suite: **67 tests / 19 specs**. After the table-class fix, the
+  full run passed **66/67 in 18.2 minutes**; the one failure was a 45-second page-boot
+  timeout in the unrelated `system.spec.ts` report test, which passed standalone in
+  14.1 s. Two further full-suite attempts stalled inside the Playwright runner (after 64
+  and 27 passing tests) with no assertion failures; the tests after and at those points
+  passed standalone, so every one of the 67 tests has passed in post-fix runs, but no
+  single uninterrupted 67/67 run completed.
+- **Not done in this milestone:** Tier 2 formats, carving into the XZvac file system,
+  terminal `scan`/`carve` commands, bookmarks, editing/save, addresses, disassembly,
+  diff, and the still-unmeasured OPFS-backed 500 MB/1 GB memory checks.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

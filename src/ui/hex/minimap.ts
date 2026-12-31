@@ -5,9 +5,24 @@
  */
 import type { EntropyMapData } from '../../hex/entropy';
 import { BYTE_CLASS_NAMES, entropyLabel } from '../../hex/entropy';
+import type { Finding } from '../../hex/signatures/types';
 import { clampOffset } from '../../hex/offset';
 
-export type MapMode = 'entropy' | 'entropy-max' | 'class';
+export type MapMode = 'entropy' | 'entropy-max' | 'class' | 'findings';
+
+function findingColor(type: string): string {
+  const t = type.toLowerCase();
+  if (t.includes('squashfs')) return '#c19c00';
+  if (t.includes('uimage')) return '#13a10e';
+  if (t.includes('elf')) return '#3b78ff';
+  if (t.startsWith('pe') || t.includes('executable')) return '#61d6d6';
+  if (t.includes('gzip')) return '#c56bd6';
+  if (t.includes('xz')) return '#f9f1a5';
+  if (t.includes('zip')) return '#16c60c';
+  if (t.includes('pem')) return '#e74856';
+  if (t.includes('device tree')) return '#b4009e';
+  return '#cccccc';
+}
 
 const CLASS_COLORS = ['#333333', '#9a7c35', '#3a96dd', '#d8c46a', '#e6c84f', '#c56bd6'];
 const LOADING_COLOR = '#171717';
@@ -39,6 +54,7 @@ export class HexMinimap {
 
   private map: EntropyMapData | undefined;
   private matchOffsets: number[] = [];
+  private findings: Finding[] = [];
   private mode: MapMode = 'entropy';
   private length = 0;
   private viewStart = 0;
@@ -81,6 +97,8 @@ export class HexMinimap {
     this.length = Math.max(0, length);
     this.map = undefined;
     this.matchOffsets = [];
+    this.findings = [];
+    delete this.wrap.dataset.findings;
     this.viewStart = 0;
     this.viewEnd = this.length;
     this.wrap.hidden = this.length <= 0;
@@ -105,6 +123,13 @@ export class HexMinimap {
   setMatches(offsets: readonly number[]): void {
     this.matchOffsets = offsets.slice(0, 10_000);
     this.wrap.dataset.matches = String(this.matchOffsets.length);
+    this.draw();
+  }
+
+  /** Detected structures shown as coloured blocks in Findings mode. */
+  setFindings(findings: readonly Finding[]): void {
+    this.findings = findings.slice(0, 10_000);
+    this.wrap.dataset.findings = String(this.findings.length);
     this.draw();
   }
 
@@ -142,6 +167,7 @@ export class HexMinimap {
   private baseTitle(): string {
     if (this.mode === 'class') return 'Byte-class map: click or drag to jump';
     if (this.mode === 'entropy-max') return 'Entropy map (maximum per row): click or drag to jump';
+    if (this.mode === 'findings') return 'Findings map: click or drag to jump';
     return 'Entropy map (mean per row): click or drag to jump';
   }
 
@@ -165,8 +191,14 @@ export class HexMinimap {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = LOADING_COLOR;
     ctx.fillRect(0, 0, w, h);
+    if (h <= 0) return;
+    if (this.mode === 'findings') {
+      this.drawFindings(ctx, w, h);
+      this.drawTicks(ctx, h);
+      return;
+    }
     const map = this.map;
-    if (!map || map.bins <= 0 || h <= 0) return;
+    if (!map || map.bins <= 0) return;
     const bins = map.bins;
     const rows = Math.max(1, Math.ceil(h));
     for (let y = 0; y < rows; y++) {
@@ -179,15 +211,32 @@ export class HexMinimap {
       ctx.fillStyle = color;
       ctx.fillRect(0, y, w, y1 - y);
     }
-    if (this.matchOffsets.length && this.length > 0) {
-      const tickRows = new Set<number>();
-      for (const offset of this.matchOffsets) {
-        const row = Math.floor((offset / this.length) * h);
-        if (row >= 0 && row < rows) tickRows.add(row);
-      }
-      ctx.fillStyle = '#f9f1a5';
-      for (const row of tickRows) ctx.fillRect(0, row, 4, 1);
+    this.drawTicks(ctx, h);
+  }
+
+  private drawTicks(ctx: CanvasRenderingContext2D, h: number): void {
+    if (!this.matchOffsets.length || this.length <= 0) return;
+    const rows = Math.max(1, Math.ceil(h));
+    const tickRows = new Set<number>();
+    for (const offset of this.matchOffsets) {
+      const row = Math.floor((offset / this.length) * h);
+      if (row >= 0 && row < rows) tickRows.add(row);
     }
+    ctx.fillStyle = '#f9f1a5';
+    for (const row of tickRows) ctx.fillRect(0, row, 4, 1);
+  }
+
+  private drawFindings(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    if (this.length <= 0) return;
+    for (const f of this.findings) {
+      const end = f.length === undefined ? f.offset + 16 : f.offset + f.length;
+      const y0 = Math.max(0, Math.min(h - 1, Math.floor((f.offset / this.length) * h)));
+      const y1 = Math.max(y0 + 1, Math.min(h, Math.ceil((Math.min(this.length, end) / this.length) * h)));
+      ctx.globalAlpha = f.confidence === 'high' ? 1 : f.confidence === 'medium' ? 0.7 : 0.4;
+      ctx.fillStyle = findingColor(f.type);
+      ctx.fillRect(0, y0, w, y1 - y0);
+    }
+    ctx.globalAlpha = 1;
   }
 
   private rowColor(map: EntropyMapData, b0: number, b1: number): string | undefined {
@@ -246,6 +295,13 @@ export class HexMinimap {
   }
 
   private describeAt(frac: number): string {
+    if (this.mode === 'findings') {
+      if (!this.length) return 'Findings map: open a file';
+      const byte = Math.min(this.length - 1, Math.max(0, Math.floor(frac * this.length)));
+      const hit = this.findings.find((f) => byte >= f.offset && byte < f.offset + (f.length === undefined ? 16 : f.length));
+      if (!hit) return 'No finding at this row';
+      return `${hit.type} — ${hit.confidence} confidence at 0x${hit.offset.toString(16).toUpperCase()}${hit.length === undefined ? '' : ` (${hit.length} bytes)`}${hit.reasons[0] ? ` — ${hit.reasons[0]}` : ''}`;
+    }
     const map = this.map;
     if (!map || map.bins <= 0) return 'Minimap is not ready yet';
     const bin = Math.min(map.bins - 1, Math.floor(frac * map.bins));

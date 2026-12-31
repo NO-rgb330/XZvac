@@ -36,6 +36,8 @@
 .hx-byte { display: inline-block; flex: none; white-space: pre; text-align: left; }
 .hx-char { display: inline-block; flex: none; width: 1ch; text-align: center; }
 .hx-gap { margin-left: 1ch; }
+.hx-field-1 { background: #14324f; }
+.hx-field-2 { background: #3a3116; }
 .hx-sel { background: #16325c; }
 .hx-clamp, .hx-byte.hx-cursor, .hx-char.hx-cursor { background: #2b579a; color: #ffffff !important; outline: 1px solid #6ea0e8; outline-offset: -1px; }
 .hx-grid[data-column="hex"] .hx-text .hx-cursor { outline: none; }
@@ -79,6 +81,10 @@
 .hx-drawer-resize:hover { background: #2b579a; }
 .hx-drawer { flex: none; display: flex; flex-direction: column; min-height: 140px; height: 300px; background: #0f0f0f; border-top: 1px solid #2a2a2a; color: #cccccc; font: 16px/1.25 var(--vga); overflow: hidden; }
 .hx-dw-head { display: flex; align-items: center; gap: 8px; flex: none; padding: 4px 8px; background: #101010; border-bottom: 1px solid #2a2a2a; color: #dddddd; white-space: nowrap; }
+.hx-dw-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: #9a9a9a; font: 16px/1.1 var(--vga); padding: 3px 8px; cursor: default; }
+.hx-dw-tab:hover { color: #ffffff; background: #151515; }
+.hx-dw-tab.active { color: #ffffff; border-bottom-color: #e74856; }
+.hx-dw-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .hx-dw-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; flex: none; padding: 4px 8px; background: #0c0c0c; border-bottom: 1px solid #1f1f1f; }
 .hx-dw-controls .hx-goto { width: 18ch; flex: 0 1 18ch; }
 .hx-dw-controls .hx-str-min { width: 6ch; flex: 0 0 6ch; min-width: 5ch; }
@@ -86,17 +92,24 @@
 .hx-str-status { min-width: 16ch; }
 .hx-str-wrap { position: relative; flex: 1; min-height: 0; overflow: auto; background: #0c0c0c; }
 .hx-str-wrap > .hx-empty { position: static; display: block; padding: 14px 10px; color: #8f8f8f; text-align: left; }
-.hx-str-table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 16px/1.25 var(--vga); }
-.hx-str-table th { position: sticky; top: 0; z-index: 1; padding: 3px 5px; background: #101010; border-bottom: 1px solid #2a2a2a; color: #9a9a9a; font-weight: normal; text-align: left; white-space: nowrap; }
+.hx-str-table, .hx-find-table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 16px/1.25 var(--vga); }
+.hx-str-table th, .hx-find-table th { position: sticky; top: 0; z-index: 1; padding: 3px 5px; background: #101010; border-bottom: 1px solid #2a2a2a; color: #9a9a9a; font-weight: normal; text-align: left; white-space: nowrap; }
 .hx-str-table th:nth-child(1) { width: 10ch; }
 .hx-str-table th:nth-child(2) { width: 4ch; }
 .hx-str-table th:nth-child(3) { width: 8ch; }
 .hx-str-table th:nth-child(4) { width: 10ch; }
 .hx-str-table th:nth-child(5) { width: 22ch; }
-.hx-str-table td { padding: 2px 5px; border-bottom: 1px solid #171717; vertical-align: top; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hx-str-table td, .hx-find-table td { padding: 2px 5px; border-bottom: 1px solid #171717; vertical-align: top; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hx-str-table td.hx-str-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; }
-.hx-str-table tbody tr { cursor: default; }
-.hx-str-table tbody tr:hover { background: #15233a; }
+.hx-str-table tbody tr, .hx-find-table tbody tr { cursor: default; }
+.hx-str-table tbody tr:hover, .hx-find-table tbody tr:hover { background: #15233a; }
+.hx-find-table th:nth-child(1) { width: 10ch; }
+.hx-find-table th:nth-child(2) { width: 10ch; }
+.hx-find-table th:nth-child(3) { width: 9ch; }
+.hx-find-table th:nth-child(4) { width: 27ch; }
+.hx-find-table th:nth-child(5) { width: 11ch; }
+.hx-find-table td.hx-find-details { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.hx-find-table tbody tr.active { background: #16325c; }
 .hx-str-reveal { border: 1px solid #555555; background: #1a1a1a; color: #d8c46a; font: 16px/1.15 var(--vga); padding: 0 4px; cursor: default; }
 .hx-str-reveal:hover { background: #2d2d2d; color: #ffffff; }
 .hx-dw-foot { display: flex; align-items: center; gap: 10px; flex: none; padding: 4px 8px; background: #101010; border-top: 1px solid #2a2a2a; overflow: hidden; white-space: nowrap; }

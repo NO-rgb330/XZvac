@@ -43,8 +43,9 @@ const GUIDE = String.raw`
   boundaries are found exactly once. Results stop at 10,000 matches and say
   when the limit is reached. Search is read-only; replace arrives with editing.
   MINIMAP: narrow canvas beside the grid covering the whole file, with a box
-  showing the visible region. 'Map' selects Entropy mean, Entropy max or Byte
-  class; click or drag the strip to jump. A separate lazy worker scans in
+  showing the visible region. 'Map' selects Entropy mean, Entropy max, Byte
+  class or Findings (coloured blocks per detected structure, hover for type,
+  offset and confidence); click or drag the strip to jump. A separate lazy worker scans in
   4096-byte windows progressively (mean and max per canvas row), so small
   high-entropy islands are not hidden in max mode. Hover shows the exact
   bits/byte, the honest label (below 1 padding/very repetitive, 1-5
@@ -63,7 +64,27 @@ const GUIDE = String.raw`
   reports errors or that it was stopped. Possible secrets are masked until
   clicked to reveal; click a row to jump/select the string in the grid.
   Export text or CSV; CSV cells starting =, +, - or @ are prefixed with '.
-  The drawer and Inspector can be resized by dragging their dividers; the
+  FINDINGS DRAWER: click Findings (D toggles the drawer and remembers the last
+  tab). Scan looks for Tier 1
+  structures: U-Boot uImage (header and data CRC32, declared size), SquashFS
+  4.0 (version, block log/size, compressor, size; older and big-endian
+  variants reported as low with 'version not parsed'), ELF 32/64 (class,
+  endianness, header/table offsets), PE (PE\0\0 at e_lfanew, section count),
+  gzip (reserved flag bits), XZ (header CRC32), ZIP (name length, entries
+  grouped by the end record into one archive finding), PEM (matching END line,
+  certificate/public/private classification) and Device Tree Blob (total size
+  and offsets). Alignment can be any, 4, 16, 256 or 4096 (flash); results cap
+  at 10,000 and say so; Cancel keeps what was found. Low confidence matches
+  (magic only, weak or truncated headers) are hidden until Low confidence is
+  ticked. Columns: offset, end, size, type, confidence, details; sort, filter
+  and search, nested findings are indented under their container. Click a row
+  to jump, select the header and shade its named fields; hovering a shaded
+  byte shows the field name (for example 'data size'). Actions: Copy details,
+  Carve, Export JSON, Export CSV. Carve downloads the finding bytes exactly;
+  when the length is unknown (ELF, PE, gzip, XZ) it asks for an end offset and
+  suggests the next finding's offset. A carved name taken from a header is
+  sanitised (no path separators, control characters or folders). The drawer
+  and Inspector can be resized by dragging their dividers; the
   width/height and contrast/endian/map-mode choices are remembered locally.
 
 ==============================================================================

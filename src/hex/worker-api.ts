@@ -1,6 +1,7 @@
 import type { HexSearchRequest, HexSearchResponse } from './search';
 import type { EntropyMapData } from './entropy';
 import type { HexString } from './strings';
+import type { Finding } from './signatures/types';
 
 export interface HexEntropyRequest {
   windowSize: number;
@@ -25,6 +26,23 @@ export type HexStringsResponse =
       scanned: number;
       total: number;
       minLength: number;
+    }
+  | { ok: false; error: string };
+
+export interface HexSignaturesRequest {
+  /** 1 = any offset, otherwise only structure starts aligned to this byte count. */
+  align: number;
+}
+
+export type HexSignaturesResponse =
+  | {
+      ok: true;
+      findings: Finding[];
+      truncated: boolean;
+      cancelled: boolean;
+      scanned: number;
+      total: number;
+      align: number;
     }
   | { ok: false; error: string };
 
@@ -60,5 +78,12 @@ export interface HexWorkerApi {
     request: HexStringsRequest,
     onProgress?: (done: number, total: number, count: number) => void,
   ): Promise<HexStringsResponse>;
+  /** Tier 1 signature scan with optional alignment and full-data verification. */
+  signatures(
+    blob: Blob,
+    jobId: number,
+    request: HexSignaturesRequest,
+    onProgress?: (done: number, total: number, count: number) => void,
+  ): Promise<HexSignaturesResponse>;
   cancel(jobId: number): void;
 }

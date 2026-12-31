@@ -749,6 +749,233 @@ test('Strings drawer scans, masks secrets, filters with regex worker, exports an
   await expect(page.locator('#hx-drawer')).toBeVisible();
 });
 
+function fixtureCrc32(data: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const b of data) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  }
+  return (~c) >>> 0;
+}
+
+function fixtureUImage(data: Buffer, name = 'kernel'): Buffer {
+  const h = Buffer.alloc(64);
+  h.set([0x27, 0x05, 0x19, 0x56], 0);
+  h.writeUInt32BE(0x12345678, 8);
+  h.writeUInt32BE(data.length, 12);
+  h.writeUInt32BE(0x80008000, 16);
+  h.writeUInt32BE(0x80008000, 20);
+  h.writeUInt32BE(fixtureCrc32(data), 24);
+  h[28] = 5;
+  h[29] = 2;
+  h[30] = 2;
+  h[31] = 1;
+  h.write(name, 32, 'ascii');
+  const zeroed = Buffer.from(h);
+  zeroed.fill(0, 4, 8);
+  h.writeUInt32BE(fixtureCrc32(zeroed), 4);
+  return Buffer.concat([h, data]);
+}
+
+function fixtureSquashfs(used = 160): Buffer {
+  const b = Buffer.alloc(used);
+  b.write('hsqs', 0, 'ascii');
+  b.writeUInt32LE(42, 4);
+  b.writeUInt32LE(1 << 17, 12);
+  b.writeUInt16LE(4, 20);
+  b.writeUInt16LE(17, 22);
+  b.writeUInt16LE(4, 28);
+  b.writeUInt16LE(0, 30);
+  b.writeBigUInt64LE(BigInt(used), 40);
+  return b;
+}
+
+function fixtureDtb(total = 96): Buffer {
+  const b = Buffer.alloc(total);
+  b.writeUInt32BE(0xd00dfeed, 0);
+  b.writeUInt32BE(total, 4);
+  b.writeUInt32BE(48, 8);
+  b.writeUInt32BE(80, 12);
+  b.writeUInt32BE(40, 16);
+  b.writeUInt32BE(17, 20);
+  b.writeUInt32BE(16, 24);
+  b.writeUInt32BE(16, 32);
+  b.writeUInt32BE(24, 36);
+  return b;
+}
+
+function fixtureElf64(): Buffer {
+  const b = Buffer.alloc(120);
+  b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
+  b.writeUInt16LE(2, 16);
+  b.writeUInt16LE(62, 18);
+  b.writeUInt32LE(1, 20);
+  b.writeBigUInt64LE(0x401000n, 24);
+  b.writeBigUInt64LE(64n, 32);
+  b.writeBigUInt64LE(0n, 40);
+  b.writeUInt16LE(64, 52);
+  b.writeUInt16LE(56, 54);
+  b.writeUInt16LE(1, 56);
+  b.writeUInt16LE(64, 58);
+  return b;
+}
+
+test('Findings scanner detects tier 1 fixtures, annotates fields, carves bytes, exports and shows minimap blocks', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.defineProperty(window, '__hexCopied', { value: copied, configurable: true });
+    try {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => void copied.push(t) } });
+    } catch {
+      /* ignore */
+    }
+  });
+  await boot(page);
+  await run(page, 'fileupload true');
+  await run(page, 'launch newtab hex analyser');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  const img = fixtureUImage(Buffer.from('payload'));
+  const squash = fixtureSquashfs(160);
+  const dtb = fixtureDtb(96);
+  const pem = Buffer.from('-----BEGIN CERTIFICATE-----\nQUJDREVGR0g=\n-----END CERTIFICATE-----\n', 'ascii');
+  const lowGzip = Buffer.from([0x1f, 0x8b, 0x08, 0x20, 0, 0, 0, 0, 0, 3]);
+  const elf = fixtureElf64();
+  const pad = (n: number, byte: number): Buffer => Buffer.alloc(n, byte);
+  const header = pad(16, 0xaa);
+  const afterImg = Buffer.concat([header, img]);
+  const squashOff = 100;
+  const dtbOff = squashOff + squash.length + 4;
+  const pemOff = dtbOff + dtb.length;
+  const gzipOff = pemOff + pem.length;
+  const elfOff = gzipOff + lowGzip.length;
+  expect(img.length).toBe(71);
+  expect(elfOff).toBeGreaterThan(gzipOff);
+  const data = Buffer.concat([
+    header,
+    img,
+    pad(squashOff - afterImg.length, 0xbb),
+    squash,
+    pad(4, 0xcc),
+    dtb,
+    pem,
+    lowGzip,
+    elf,
+  ]);
+  await page.locator('#hx-file-input').setInputFiles({ name: 'firmware.bin', mimeType: 'application/octet-stream', buffer: data });
+  await expect(page.locator('#hx-file')).toHaveText('firmware.bin');
+  await page.click('#hx-findings-toggle');
+  await expect(page.locator('#hx-dw-panel-findings')).toBeVisible();
+  await expect(page.locator('#hx-sig-rows tr').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#hx-sig-status')).toContainText('finding');
+  const rows = page.locator('#hx-sig-rows tr');
+  // High confidence findings: uImage, SquashFS, DTB, PEM, ELF. Low gzip is hidden by default.
+  await expect(rows).toHaveCount(5);
+  const row = (text: string) => page.locator('#hx-sig-rows tr', { hasText: text });
+  await expect(row('U-Boot uImage')).toContainText('00000010');
+  await expect(row('U-Boot uImage')).toContainText('00000057');
+  await expect(row('U-Boot uImage')).toContainText('71 B');
+  await expect(row('U-Boot uImage')).toContainText('data CRC32 ok');
+  await expect(row('SquashFS 4.0')).toContainText(squashOff.toString(16).toUpperCase().padStart(8, '0'));
+  await expect(row('SquashFS 4.0')).toContainText('160 B');
+  await expect(row('Device Tree Blob (DTB)')).toContainText('96 B');
+  await expect(row('PEM certificate')).toContainText('high');
+  await expect(row('ELF 64-bit little-endian')).toContainText('high');
+  await expect(page.locator('#hx-sig-rows')).not.toContainText('gzip stream');
+
+  // Low-confidence results appear only when the checkbox is enabled.
+  await page.check('#hx-sig-low');
+  await expect(rows).toHaveCount(6);
+  await expect(row('gzip stream')).toContainText('low');
+  await page.uncheck('#hx-sig-low');
+  await expect(rows).toHaveCount(5);
+
+  // Filtering and sorting.
+  await page.fill('#hx-sig-filter', 'squash');
+  await expect(rows).toHaveCount(1);
+  await expect(row('SquashFS 4.0')).toBeVisible();
+  await page.fill('#hx-sig-filter', '');
+  await page.selectOption('#hx-sig-sort', 'size');
+  await expect(rows.first()).toContainText('SquashFS 4.0');
+  await page.selectOption('#hx-sig-sort', 'offset');
+  await expect(rows.first()).toContainText('U-Boot uImage');
+
+  // Alignment option rescans and excludes unaligned structures.
+  await page.selectOption('#hx-sig-align', '4096');
+  await page.click('#hx-sig-scan');
+  await expect(page.locator('#hx-sig-empty')).toContainText('No known structures found.', { timeout: 20_000 });
+  await page.selectOption('#hx-sig-align', '1');
+  await page.click('#hx-sig-scan');
+  await expect(rows).toHaveCount(5, { timeout: 20_000 });
+
+  // Selecting a finding jumps, selects the header and shades named fields; hover reports field names.
+  await row('U-Boot uImage').click();
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000010 (16)');
+  await expect(page.locator('#hx-selection')).toHaveText('Selection: 0x00000010-0x0000004F (64 bytes)');
+  await expect.poll(() => page.locator('#hx-grid .hx-byte.hx-field-1, #hx-grid .hx-byte.hx-field-2').count()).toBeGreaterThan(10);
+  const dataSizeCell = page.locator('#hx-grid .hx-row:not([hidden])').first().locator('.hx-byte').nth(12);
+  await dataSizeCell.hover();
+  await expect(page.locator('#hx-grid')).toHaveAttribute('title', 'data size');
+  await expect(page.locator('#hx-sig-msg')).toContainText('U-Boot uImage');
+
+  // Copy details.
+  await page.click('#hx-sig-copy');
+  const copied = await page.evaluate(() => (window as unknown as { __hexCopied: string[] }).__hexCopied);
+  expect(copied.at(-1)).toContain('Type: U-Boot uImage');
+  expect(copied.at(-1)).toContain('Confidence: high');
+  expect(copied.at(-1)).toContain('data CRC32 ok');
+  await expect(page.locator('#hx-sig-msg')).toContainText('Copied details');
+
+  // Carve a known-length fixture byte for byte.
+  const imgDlP = page.waitForEvent('download');
+  await page.click('#hx-sig-carve');
+  const imgDl = await imgDlP;
+  expect(imgDl.suggestedFilename()).toBe('kernel.bin');
+  expect(readFileSync((await imgDl.path())!)).toEqual(img);
+  await expect(page.locator('#hx-msg')).toContainText('Carved 71 B');
+
+  // Carve an unknown-length ELF: asks for an end offset and suggests the next finding/file length.
+  await row('ELF 64-bit little-endian').click();
+  await expect(page.locator('#hx-sig-carve')).toBeEnabled();
+  let promptInfo: { message: string; defaultValue: string } | undefined;
+  page.once('dialog', async (dialog) => {
+    promptInfo = { message: dialog.message(), defaultValue: dialog.defaultValue() };
+    await dialog.accept(dialog.defaultValue());
+  });
+  const elfDlP = page.waitForEvent('download');
+  await page.click('#hx-sig-carve');
+  const elfDl = await elfDlP;
+  expect(promptInfo?.message).toContain('Length unknown for ELF 64-bit little-endian');
+  expect(promptInfo?.message).toContain('Next finding starts at');
+  expect(promptInfo?.defaultValue).toBe(String(data.length));
+  expect(elfDl.suggestedFilename()).toBe('elf 64-bit little-endian.bin');
+  expect(readFileSync((await elfDl.path())!)).toEqual(data.subarray(elfOff));
+
+  // JSON and CSV exports include all findings (including low confidence).
+  const jsonP = page.waitForEvent('download');
+  await page.click('#hx-sig-json');
+  const jsonDl = await jsonP;
+  expect(jsonDl.suggestedFilename()).toBe('findings.json');
+  const parsed = JSON.parse(readFileSync((await jsonDl.path())!, 'utf8')) as Array<{ type: string }>;
+  expect(parsed).toHaveLength(6);
+  expect(parsed.map((f) => f.type)).toContain('U-Boot uImage');
+  const csvP = page.waitForEvent('download');
+  await page.click('#hx-sig-csv');
+  const csvDl = await csvP;
+  expect(csvDl.suggestedFilename()).toBe('findings.csv');
+  const csv = readFileSync((await csvDl.path())!, 'utf8');
+  expect(csv).toContain('offset,end,size,type,confidence,details,meta');
+  expect(csv).toContain('U-Boot uImage');
+  expect(csv).toContain('SquashFS 4.0');
+
+  // Findings minimap mode shows coloured blocks and hover details; low results follow the checkbox.
+  await expect(page.locator('#hx-map-wrap')).toHaveAttribute('data-findings', '5');
+  await page.selectOption('#hx-map-mode', 'findings');
+  const mapBox = (await page.locator('#hx-minimap').boundingBox())!;
+  await page.mouse.move(mapBox.x + mapBox.width / 2, mapBox.y + mapBox.height * ((squashOff + 80) / data.length));
+  await expect(page.locator('#hx-minimap')).toHaveAttribute('title', /SquashFS 4\.0 — high confidence/);
+});
+
 test('launch and the + menu open the Hex Analyser tab', async ({ page }) => {
   test.setTimeout(120_000);
   await boot(page);

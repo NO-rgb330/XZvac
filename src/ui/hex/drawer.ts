@@ -12,7 +12,16 @@ import {
   type HexString,
   type StringCategoryFilter,
 } from '../../hex/strings';
-import type { HexStringsResponse } from '../../hex/worker-api';
+import type { HexSignaturesResponse, HexStringsResponse } from '../../hex/worker-api';
+import type { Finding } from '../../hex/signatures/types';
+import {
+  findingDetails,
+  findingEnd,
+  findingSize,
+  findingSummary,
+  findingsToCsv,
+  findingsToJson,
+} from '../../hex/signatures/export';
 import type { RegexResponse, RegexTextsRequest } from '../../workers/regex.worker';
 import { formatOffset, offsetDigits } from '../../hex/view';
 
@@ -21,19 +30,76 @@ export interface StringsJob {
   cancel: () => void;
 }
 
+export interface FindingsJob {
+  promise: Promise<HexSignaturesResponse>;
+  cancel: () => void;
+}
+
+export type DrawerTab = 'findings' | 'strings';
+
 export interface HexDrawerCallbacks {
   startStrings(minLength: number, onProgress: (done: number, total: number, count: number) => void): StringsJob;
+  startFindings(align: number, onProgress: (done: number, total: number, count: number) => void): FindingsJob;
+  /** Visible (show-low-filtered) findings for the minimap's Findings mode. */
+  onFindings(findings: Finding[]): void;
+  onShowFinding(finding: Finding): void;
+  onCarve(finding: Finding, suggestedEnd: number): void;
+  copy(text: string): Promise<boolean>;
   onJump(offset: number, length: number): void;
   onClose(): void;
 }
 
 const HTML = `
-<div class="hx-dw-head">
-  <strong>Strings</strong>
+<div class="hx-dw-head" role="tablist" aria-label="Hex drawer tabs">
+  <button id="hx-dw-tab-findings" class="hx-dw-tab" type="button" role="tab" aria-selected="false">Findings</button>
+  <button id="hx-dw-tab-strings" class="hx-dw-tab active" type="button" role="tab" aria-selected="true">Strings</button>
   <span id="hx-str-sub" class="hx-meta"></span>
   <span class="spacer"></span>
-  <button id="hx-str-close" class="hx-btn" type="button" aria-label="Close strings drawer">x</button>
+  <button id="hx-str-close" class="hx-btn" type="button" aria-label="Close drawer">x</button>
 </div>
+<div id="hx-dw-panel-findings" class="hx-dw-panel" role="tabpanel" aria-label="Findings" hidden>
+  <div class="hx-dw-controls">
+    <button id="hx-sig-scan" class="hx-btn hx-primary" type="button">Scan</button>
+    <button id="hx-sig-cancel" class="hx-btn" type="button" hidden>Cancel</button>
+    <label class="hx-field" for="hx-sig-align">Alignment</label>
+    <select id="hx-sig-align" class="hx-select" aria-label="Signature scan alignment">
+      <option value="1">Any offset</option>
+      <option value="4">Aligned (4)</option>
+      <option value="16">Aligned (16)</option>
+      <option value="256">Aligned (256)</option>
+      <option value="4096">Aligned (4096 flash)</option>
+    </select>
+    <label class="hx-check" title="Include low-confidence matches"><input id="hx-sig-low" type="checkbox"> Low confidence</label>
+    <label class="hx-field" for="hx-sig-sort">Sort</label>
+    <select id="hx-sig-sort" class="hx-select" aria-label="Sort findings">
+      <option value="offset">Offset</option>
+      <option value="size">Size</option>
+      <option value="type">Type</option>
+      <option value="confidence">Confidence</option>
+    </select>
+    <input id="hx-sig-filter" class="hx-goto hx-str-filter" type="search" placeholder="Filter findings" aria-label="Filter findings" spellcheck="false" autocomplete="off">
+    <span id="hx-sig-status" class="hx-meta hx-str-status" role="status"></span>
+    <span class="spacer"></span>
+    <button id="hx-sig-copy" class="hx-btn" type="button" disabled>Copy details</button>
+    <button id="hx-sig-carve" class="hx-btn" type="button" disabled>Carve</button>
+    <button id="hx-sig-json" class="hx-btn" type="button">Export JSON</button>
+    <button id="hx-sig-csv" class="hx-btn" type="button">Export CSV</button>
+  </div>
+  <div class="hx-str-wrap">
+    <table class="hx-find-table">
+      <thead><tr><th>Offset</th><th>End</th><th>Size</th><th>Type</th><th>Confidence</th><th>Details</th></tr></thead>
+      <tbody id="hx-sig-rows"></tbody>
+    </table>
+    <div id="hx-sig-empty" class="hx-empty">Click Scan to look for known binary structures.</div>
+  </div>
+  <div class="hx-dw-foot">
+    <button id="hx-sig-prev" class="hx-btn" type="button">Prev</button>
+    <span id="hx-sig-page" class="hx-meta">0 / 0</span>
+    <button id="hx-sig-next" class="hx-btn" type="button">Next</button>
+    <span id="hx-sig-msg" class="hx-meta hx-str-msg"></span>
+  </div>
+</div>
+<div id="hx-dw-panel-strings" class="hx-dw-panel" role="tabpanel" aria-label="Strings">
 <div class="hx-dw-controls">
   <label class="hx-field" for="hx-str-min">Min length</label>
   <input id="hx-str-min" class="hx-goto hx-str-min" type="number" min="1" max="4096" value="4" aria-label="Minimum string length">
@@ -62,6 +128,7 @@ const HTML = `
   <span id="hx-str-page" class="hx-meta">0 / 0</span>
   <button id="hx-str-next" class="hx-btn" type="button">Next</button>
   <span id="hx-str-msg" class="hx-meta hx-str-msg"></span>
+</div>
 </div>`;
 
 const PAGE_SIZE = 100;
@@ -75,6 +142,10 @@ function hideLabel(el: HTMLElement): void {
 }
 
 export class HexDrawer {
+  private readonly tabFindingsBtn: HTMLButtonElement;
+  private readonly tabStringsBtn: HTMLButtonElement;
+  private readonly findingsPanel: HTMLElement;
+  private readonly stringsPanel: HTMLElement;
   private readonly subEl: HTMLElement;
   private readonly minInput: HTMLInputElement;
   private readonly scanBtn: HTMLButtonElement;
@@ -90,7 +161,24 @@ export class HexDrawer {
   private readonly msgEl: HTMLElement;
   private readonly prevBtn: HTMLButtonElement;
   private readonly nextBtn: HTMLButtonElement;
+  // Findings tab.
+  private readonly sigScanBtn: HTMLButtonElement;
+  private readonly sigCancelBtn: HTMLButtonElement;
+  private readonly sigAlignSel: HTMLSelectElement;
+  private readonly sigLowChk: HTMLInputElement;
+  private readonly sigSortSel: HTMLSelectElement;
+  private readonly sigFilterInput: HTMLInputElement;
+  private readonly sigStatusEl: HTMLElement;
+  private readonly sigRowsEl: HTMLElement;
+  private readonly sigEmptyEl: HTMLElement;
+  private readonly sigPageEl: HTMLElement;
+  private readonly sigMsgEl: HTMLElement;
+  private readonly sigPrevBtn: HTMLButtonElement;
+  private readonly sigNextBtn: HTMLButtonElement;
+  private readonly sigCopyBtn: HTMLButtonElement;
+  private readonly sigCarveBtn: HTMLButtonElement;
 
+  private activeTab: DrawerTab = 'strings';
   private fileLength = 0;
   private fileName = '';
   private strings: HexString[] = [];
@@ -110,9 +198,26 @@ export class HexDrawer {
   private regexWorker: Worker | undefined;
   private regexError = '';
 
+  // Findings state.
+  private findings: Finding[] = [];
+  private filteredFindings: Finding[] = [];
+  private findingPage = 0;
+  private findingSelected: Finding | undefined;
+  private findingsScanning = false;
+  private findingsScanned = false;
+  private findingsTruncated = false;
+  private findingsCancelled = false;
+  private findingScanToken = 0;
+  private findingCancel: (() => void) | undefined;
+  private nesting = new Map<Finding, number>();
+
   constructor(root: HTMLElement, private readonly callbacks: HexDrawerCallbacks) {
     root.innerHTML = HTML;
     const q = <T extends HTMLElement>(id: string): T => root.querySelector('#' + id) as T;
+    this.tabFindingsBtn = q<HTMLButtonElement>('hx-dw-tab-findings');
+    this.tabStringsBtn = q<HTMLButtonElement>('hx-dw-tab-strings');
+    this.findingsPanel = q('hx-dw-panel-findings');
+    this.stringsPanel = q('hx-dw-panel-strings');
     this.subEl = q('hx-str-sub');
     this.minInput = q<HTMLInputElement>('hx-str-min');
     this.scanBtn = q<HTMLButtonElement>('hx-str-scan');
@@ -128,7 +233,48 @@ export class HexDrawer {
     this.msgEl = q('hx-str-msg');
     this.prevBtn = q<HTMLButtonElement>('hx-str-prev');
     this.nextBtn = q<HTMLButtonElement>('hx-str-next');
+    this.sigScanBtn = q<HTMLButtonElement>('hx-sig-scan');
+    this.sigCancelBtn = q<HTMLButtonElement>('hx-sig-cancel');
+    this.sigAlignSel = q<HTMLSelectElement>('hx-sig-align');
+    this.sigLowChk = q<HTMLInputElement>('hx-sig-low');
+    this.sigSortSel = q<HTMLSelectElement>('hx-sig-sort');
+    this.sigFilterInput = q<HTMLInputElement>('hx-sig-filter');
+    this.sigStatusEl = q('hx-sig-status');
+    this.sigRowsEl = q('hx-sig-rows');
+    this.sigEmptyEl = q('hx-sig-empty');
+    this.sigPageEl = q('hx-sig-page');
+    this.sigMsgEl = q('hx-sig-msg');
+    this.sigPrevBtn = q<HTMLButtonElement>('hx-sig-prev');
+    this.sigNextBtn = q<HTMLButtonElement>('hx-sig-next');
+    this.sigCopyBtn = q<HTMLButtonElement>('hx-sig-copy');
+    this.sigCarveBtn = q<HTMLButtonElement>('hx-sig-carve');
     hideLabel(this.emptyEl);
+    hideLabel(this.sigEmptyEl);
+
+    this.tabFindingsBtn.addEventListener('click', () => this.setTab('findings'));
+    this.tabStringsBtn.addEventListener('click', () => this.setTab('strings'));
+    this.sigScanBtn.addEventListener('click', () => this.startFindingsScan());
+    this.sigCancelBtn.addEventListener('click', () => this.cancelFindingsScan());
+    this.sigLowChk.addEventListener('change', () => this.onFindingFilterChange());
+    this.sigSortSel.addEventListener('change', () => this.onFindingFilterChange());
+    this.sigFilterInput.addEventListener('input', () => this.onFindingFilterChange());
+    this.sigPrevBtn.addEventListener('click', () => {
+      if (this.findingPage > 0) {
+        this.findingPage--;
+        this.renderFindings();
+      }
+    });
+    this.sigNextBtn.addEventListener('click', () => {
+      if ((this.findingPage + 1) * PAGE_SIZE < this.filteredFindings.length) {
+        this.findingPage++;
+        this.renderFindings();
+      }
+    });
+    this.sigCopyBtn.addEventListener('click', () => this.copyFindingDetails());
+    this.sigCarveBtn.addEventListener('click', () => this.carveSelected());
+    q<HTMLButtonElement>('hx-sig-json').addEventListener('click', () => this.exportFindings('json'));
+    q<HTMLButtonElement>('hx-sig-csv').addEventListener('click', () => this.exportFindings('csv'));
+    this.sigRowsEl.addEventListener('click', (e) => this.onFindingClick(e));
 
     for (const cat of STRING_CATEGORIES) {
       const o = document.createElement('option');
@@ -194,13 +340,15 @@ export class HexDrawer {
     this.rowsEl.addEventListener('click', (e) => this.onRowClick(e));
   }
 
-  /** New file or new scan context. If autoScan is true (drawer open), scanning starts. */
+  /** New file or new scan context. If autoScan is true (drawer open), the active tab scans. */
   setFile(length: number, name: string, autoScan: boolean): void {
     this.scanToken++;
     this.stopScan();
     this.stopRegex();
     this.filterToken++;
     this.regexError = '';
+    this.findingScanToken++;
+    this.stopFindingsScan();
     this.fileLength = Math.max(0, length);
     this.fileName = name;
     this.strings = [];
@@ -219,22 +367,332 @@ export class HexDrawer {
     this.encSel.value = 'all';
     this.minInput.value = '4';
     this.setMessage('');
+    this.resetFindingsState();
+    this.callbacks.onFindings([]);
     this.subEl.textContent = name ? `${name} (${length.toLocaleString('en-US')} bytes)` : '';
     this.setStatus('');
+    this.setFindingStatus('');
+    this.setFindingMessage('');
     this.render();
-    if (autoScan && this.fileLength > 0) this.startScan();
+    this.renderFindings();
+    if (autoScan && this.fileLength > 0) {
+      if (this.activeTab === 'findings') this.startFindingsScan();
+      else this.startScan();
+    }
   }
 
-  /** Called after the drawer becomes visible. */
-  show(): void {
-    if (this.fileLength > 0 && !this.hasScanned && !this.scanning) this.startScan();
+  /** Called after the drawer becomes visible, optionally switching tab first. */
+  show(tab?: DrawerTab): void {
+    if (tab) this.activeTab = tab;
+    this.activateTab();
+  }
+
+  private setTab(tab: DrawerTab): void {
+    this.activeTab = tab;
+    this.activateTab();
+  }
+
+  private activateTab(): void {
+    const findings = this.activeTab === 'findings';
+    this.tabFindingsBtn.classList.toggle('active', findings);
+    this.tabFindingsBtn.setAttribute('aria-selected', findings ? 'true' : 'false');
+    this.tabStringsBtn.classList.toggle('active', !findings);
+    this.tabStringsBtn.setAttribute('aria-selected', findings ? 'false' : 'true');
+    this.findingsPanel.hidden = !findings;
+    this.stringsPanel.hidden = findings;
+    if (findings) {
+      if (this.fileLength > 0 && !this.findingsScanned && !this.findingsScanning) this.startFindingsScan();
+      else this.renderFindings();
+    } else if (this.fileLength > 0 && !this.hasScanned && !this.scanning) this.startScan();
     else this.render();
+  }
+
+  // ------------------------------------------------------------------ findings scanning / filtering
+
+  private resetFindingsState(): void {
+    this.findings = [];
+    this.filteredFindings = [];
+    this.findingSelected = undefined;
+    this.nesting.clear();
+    this.findingPage = 0;
+    this.findingsScanning = false;
+    this.findingsScanned = false;
+    this.findingsTruncated = false;
+    this.findingsCancelled = false;
+    this.findingCancel = undefined;
+    this.sigCancelBtn.hidden = true;
+    this.sigScanBtn.disabled = false;
+    this.sigLowChk.checked = false;
+    this.sigSortSel.value = 'offset';
+    this.sigFilterInput.value = '';
+    this.sigAlignSel.value = '1';
+  }
+
+  private stopFindingsScan(): void {
+    const cancel = this.findingCancel;
+    this.findingCancel = undefined;
+    if (cancel) cancel();
+  }
+
+  private cancelFindingsScan(): void {
+    if (!this.findingsScanning) return;
+    this.stopFindingsScan();
+    this.setFindingStatus('Cancelling...');
+  }
+
+  private startFindingsScan(): void {
+    if (this.fileLength <= 0) {
+      this.setFindingStatus('Open a file first.', true);
+      return;
+    }
+    this.findingScanToken++;
+    this.stopFindingsScan();
+    this.findings = [];
+    this.filteredFindings = [];
+    this.findingSelected = undefined;
+    this.nesting.clear();
+    this.findingPage = 0;
+    this.findingsScanning = true;
+    this.findingsScanned = false;
+    this.findingsTruncated = false;
+    this.findingsCancelled = false;
+    this.setFindingMessage('');
+    this.sigCancelBtn.hidden = false;
+    this.sigScanBtn.disabled = true;
+    this.callbacks.onFindings([]);
+    this.setFindingStatus('Scanning 0%...');
+    this.renderFindings();
+    const token = this.findingScanToken;
+    const align = Math.max(1, Math.floor(Number(this.sigAlignSel.value) || 1));
+    const job = this.callbacks.startFindings(align, (done, total, count) => {
+      if (token !== this.findingScanToken || !this.findingsScanning) return;
+      const pct = total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : 100;
+      this.setFindingStatus(`Scanning ${pct}% — ${count} finding${count === 1 ? '' : 's'}`);
+    });
+    this.findingCancel = job.cancel;
+    job.promise.then(
+      (res) => {
+        if (token !== this.findingScanToken) return;
+        this.findingsScanning = false;
+        this.findingCancel = undefined;
+        this.sigCancelBtn.hidden = true;
+        this.sigScanBtn.disabled = false;
+        if (!res.ok) {
+          this.findingsScanned = false;
+          this.setFindingStatus(res.error || 'Scan failed.', true);
+          this.renderFindings();
+          return;
+        }
+        this.findings = res.findings;
+        this.findingsTruncated = res.truncated;
+        this.findingsCancelled = res.cancelled;
+        this.findingsScanned = true;
+        const n = this.findings.length.toLocaleString('en-US');
+        this.setFindingStatus(
+          res.cancelled
+            ? `Scan cancelled — ${n} finding${this.findings.length === 1 ? '' : 's'}`
+            : `${n} finding${this.findings.length === 1 ? '' : 's'}${res.truncated ? ' (cap reached)' : ''}`,
+        );
+        this.findingPage = 0;
+        this.updateNesting();
+        this.applyFindingFilters();
+      },
+      (error: unknown) => {
+        if (token !== this.findingScanToken) return;
+        this.findingsScanning = false;
+        this.findingCancel = undefined;
+        this.sigCancelBtn.hidden = true;
+        this.sigScanBtn.disabled = false;
+        this.findingsScanned = false;
+        this.setFindingStatus(`Scan failed: ${(error as Error)?.message ?? String(error)}`, true);
+        this.renderFindings();
+      },
+    );
+  }
+
+  private updateNesting(): void {
+    this.nesting.clear();
+    if (this.findings.length > 2000) return;
+    for (const f of this.findings) {
+      const fEnd = f.offset + (f.length ?? 0);
+      let depth = 0;
+      for (const p of this.findings) {
+        if (p === f || p.length === undefined) continue;
+        const pEnd = p.offset + p.length;
+        if (p.offset <= f.offset && pEnd >= fEnd && (p.offset < f.offset || p.length > (f.length ?? 0))) depth++;
+      }
+      if (depth > 0) this.nesting.set(f, depth);
+    }
+  }
+
+  private findingHaystack(f: Finding): string {
+    const meta = Object.entries(f.meta).map(([k, v]) => `${k}=${v}`).join(' ');
+    return `${f.type} ${f.confidence} ${f.reasons.join(' ')} ${meta} 0x${f.offset.toString(16)}`.toLowerCase();
+  }
+
+  private applyFindingFilters(): void {
+    const showLow = this.sigLowChk.checked;
+    const needle = this.sigFilterInput.value.trim().toLowerCase();
+    const list = this.findings.filter(
+      (f) => (showLow || f.confidence !== 'low') && (!needle || this.findingHaystack(f).includes(needle)),
+    );
+    const sort = this.sigSortSel.value;
+    const rank = { high: 3, medium: 2, low: 1 } as const;
+    list.sort((a, b) => {
+      if (sort === 'size') return (b.length ?? -1) - (a.length ?? -1) || a.offset - b.offset;
+      if (sort === 'type') return a.type.localeCompare(b.type) || a.offset - b.offset;
+      if (sort === 'confidence') return rank[b.confidence] - rank[a.confidence] || a.offset - b.offset;
+      return a.offset - b.offset || (b.length ?? 0) - (a.length ?? 0) || a.type.localeCompare(b.type);
+    });
+    this.filteredFindings = list;
+    this.callbacks.onFindings(this.findings.filter((f) => showLow || f.confidence !== 'low'));
+    this.renderFindings();
+  }
+
+  private onFindingFilterChange(): void {
+    this.findingPage = 0;
+    this.applyFindingFilters();
+  }
+
+  private renderFindings(): void {
+    if (this.findingsScanning) {
+      this.sigRowsEl.replaceChildren();
+      this.sigEmptyEl.hidden = false;
+      this.sigEmptyEl.textContent = 'Scanning...';
+      this.sigPageEl.textContent = '0 / 0';
+      this.sigPrevBtn.disabled = true;
+      this.sigNextBtn.disabled = true;
+      this.sigCopyBtn.disabled = true;
+      this.sigCarveBtn.disabled = true;
+      return;
+    }
+    const total = this.filteredFindings.length;
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    if (this.findingPage >= pages) this.findingPage = pages - 1;
+    if (this.findingPage < 0) this.findingPage = 0;
+    const start = this.findingPage * PAGE_SIZE;
+    const end = Math.min(total, start + PAGE_SIZE);
+    this.sigPrevBtn.disabled = this.findingPage <= 0;
+    this.sigNextBtn.disabled = end >= total;
+    this.sigPageEl.textContent = total ? `${start + 1}-${end} of ${total}` : '0 / 0';
+    const selectedVisible = this.findingSelected !== undefined && this.filteredFindings.includes(this.findingSelected);
+    this.sigCopyBtn.disabled = !selectedVisible;
+    this.sigCarveBtn.disabled = !selectedVisible;
+    this.sigRowsEl.replaceChildren();
+    if (!total) {
+      this.sigEmptyEl.hidden = false;
+      if (!this.findingsScanned) this.sigEmptyEl.textContent = 'Click Scan to look for known binary structures.';
+      else if (this.findings.length === 0) this.sigEmptyEl.textContent = 'No known structures found.';
+      else this.sigEmptyEl.textContent = 'No findings match the filter.';
+      return;
+    }
+    this.sigEmptyEl.hidden = true;
+    const digits = offsetDigits(this.fileLength);
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      const f = this.filteredFindings[i]!;
+      const tr = document.createElement('tr');
+      tr.dataset.index = String(i);
+      if (f === this.findingSelected) tr.className = 'active';
+      const cell = (text: string): HTMLTableCellElement => {
+        const td = document.createElement('td');
+        td.textContent = text;
+        return td;
+      };
+      const endOff = findingEnd(f);
+      const depth = this.nesting.get(f) ?? 0;
+      const typeText = `${'  '.repeat(Math.min(depth, 6))}${depth ? '↳ ' : ''}${f.type}`;
+      const details = findingDetails(f);
+      const detailsCell = cell(details);
+      detailsCell.className = 'hx-find-details';
+      detailsCell.title = details;
+      tr.title = 'Click to jump to this structure';
+      tr.append(
+        cell(formatOffset(f.offset, digits)),
+        cell(endOff === undefined ? '—' : formatOffset(endOff, digits)),
+        cell(findingSize(f)),
+        cell(typeText),
+        cell(f.confidence),
+        detailsCell,
+      );
+      frag.append(tr);
+    }
+    this.sigRowsEl.append(frag);
+  }
+
+  private onFindingClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement | null;
+    const tr = target?.closest('tr[data-index]') as HTMLTableRowElement | null;
+    if (!tr) return;
+    const f = this.filteredFindings[Number(tr.dataset.index)];
+    if (!f) return;
+    this.findingSelected = f;
+    this.renderFindings();
+    this.callbacks.onShowFinding(f);
+    this.setFindingMessage(`${f.type} at 0x${f.offset.toString(16).toUpperCase()} — ${f.confidence} confidence.`);
+  }
+
+  private nextFindingOffset(f: Finding): number {
+    let best = Number.POSITIVE_INFINITY;
+    for (const x of this.findings) {
+      if (x.offset > f.offset && x.offset < best) best = x.offset;
+    }
+    return Number.isFinite(best) ? best : this.fileLength;
+  }
+
+  private copyFindingDetails(): void {
+    const f = this.findingSelected;
+    if (!f) return;
+    void this.callbacks.copy(findingSummary(f)).then(
+      (ok) => {
+        if (ok) this.setFindingMessage(`Copied details for ${f.type}.`);
+        else this.setFindingMessage('The clipboard is blocked by the browser.', true);
+      },
+      () => this.setFindingMessage('The clipboard is blocked by the browser.', true),
+    );
+  }
+
+  private carveSelected(): void {
+    const f = this.findingSelected;
+    if (!f) return;
+    this.callbacks.onCarve(f, this.nextFindingOffset(f));
+  }
+
+  private exportFindings(kind: 'json' | 'csv'): void {
+    if (!this.findings.length) {
+      this.setFindingMessage('Nothing to export.', true);
+      return;
+    }
+    const content = kind === 'json' ? findingsToJson(this.findings) : findingsToCsv(this.findings);
+    const blob = new Blob([content], { type: kind === 'json' ? 'application/json' : 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `findings.${kind}`;
+    a.style.display = 'none';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.setFindingMessage(`Exported ${this.findings.length.toLocaleString('en-US')} findings as ${kind.toUpperCase()}.`);
+  }
+
+  private setFindingStatus(text: string, err = false): void {
+    this.sigStatusEl.textContent = text;
+    this.sigStatusEl.classList.toggle('err', err);
+  }
+
+  private setFindingMessage(text: string, err = false): void {
+    this.sigMsgEl.textContent = text;
+    this.sigMsgEl.classList.toggle('err', err);
   }
 
   shutdown(): void {
     this.scanToken++;
     this.stopScan();
     this.stopRegex();
+    this.findingScanToken++;
+    this.stopFindingsScan();
     if (this.regexDebounce !== undefined) {
       clearTimeout(this.regexDebounce);
       this.regexDebounce = undefined;
