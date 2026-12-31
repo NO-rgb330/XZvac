@@ -212,6 +212,34 @@ test('GitHub-style IDE: repositories, folders, file copy/paste/move/delete, comm
   await expect(page.locator('#gh-repo-count')).toHaveText('3 / 1000');
 });
 
+test('IDE: a binary file can be selected and deleted from the tree', async ({ page }) => {
+  test.setTimeout(120_000);
+  page.on('dialog', (d) => void d.accept());
+  await boot(page);
+  await run(page, 'launch newtab ide');
+  const png = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+  ]);
+  await page.locator('#gh-upload-input').setInputFiles([{ name: 'pixel.png', mimeType: 'image/png', buffer: png }]);
+  await expect(page.locator('#nt-msg')).toContainText('Imported 1 file');
+  const row = page.locator('#nt-files .tool-item', { hasText: 'pixel.png' });
+  await expect(row).toBeVisible();
+
+  // Clicking a non-text file selects it even though the editor cannot open it.
+  await row.click();
+  await expect(page.locator('#nt-msg')).toContainText("isn't a text file");
+  await expect(row).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#gh-delete')).toBeEnabled();
+
+  await page.click('#gh-delete');
+  await expect(page.locator('#nt-msg')).toContainText("Deleted 'pixel.png'");
+  await expect(page.locator('#nt-files .tool-item', { hasText: 'pixel.png' })).toHaveCount(0);
+});
+
 test('saved builds and change version switch between v1.0.2 and v1.0.16', async ({ page }) => {
   test.setTimeout(150_000);
   await boot(page);

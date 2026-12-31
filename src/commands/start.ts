@@ -3,11 +3,17 @@ import { CliError } from '../shell/errors';
 import { sanitize } from '../shell/format';
 import { sniff, looksBinary, describeMime, extensionOf, isTextMime, mimeFromName } from '../media/sniff';
 import { requireArgs, requireFile } from './helpers';
+import { ArraySource, runPager } from './pager';
 
 const PREVIEW_LIMIT = 1024 * 1024;
 
 export default {
   async run(ctx: Ctx): Promise<number> {
+    if (ctx.args.rest.length === 1 && ctx.args.rest[0]!.toLowerCase() === 'guide') {
+      const { guideLines } = await import('./guide');
+      await runPager(ctx, new ArraySource(guideLines(ctx.cols)), { title: 'XZvac User Guide' });
+      return 0;
+    }
     requireArgs(ctx, 1, 'start holiday.jpg');
     const input = ctx.args.rest[0]!;
     const { node } = requireFile(ctx, input);

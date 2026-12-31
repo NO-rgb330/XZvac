@@ -1138,6 +1138,31 @@ the same, with cross-cutting fixes and resource reductions.
   `index.html` 5.3 KB / 8 KB; `xz-notepad` 37.5 KB gzip (+4.3 KB CSS), `xz-shiki` 41.5 KB,
   `xz-engine` 69.4 KB.
 
+## v1.0.16 follow-up: binary file selection in the IDE and the full user guide
+
+- **Non-text files in the IDE tree:** clicking a binary/non-text file previously stopped at the
+  failed `tabReadText` and left nothing selected, so Delete, Copy, Move and Rename stayed
+  disabled unless the row was modifier-clicked. `NotepadTab.openFile` now selects the clicked
+  row (`selectSingle`, anchor, tree re-render and toolbar state refresh) when the text read
+  fails, keeps the explanatory error, and moves the unsaved-changes confirmation after a
+  successful read. Backend deletes already handled any inode, so no core-worker change was
+  needed. E2E `github-ide.spec.ts` uploads a PNG, clicks it, verifies selection and an enabled
+  Delete button, and deletes it through the toolbar.
+- **In-app user guide:** `start guide` (and its `open` alias) lazy-loads
+  `src/commands/guide.ts` in its own content-hashed `cmd-guide-*.js` chunk and displays the
+  wrapped text through the existing pager (`src/commands/pager.ts` is already in the core
+  worker). The guide covers the terminal and line editor, paths/storage, every file and media
+  command, editing tools, all IDE sections, the media player, the deterministic Summariser v3,
+  Prompt Builder and Apply patch, checkpoints/backup/import/share, system/verify/BIOS/settings,
+  saved builds, media commands, developer commands, keyboard shortcuts, limits and
+  troubleshooting. `start`'s registry metadata and `help` point to it; the `start guide`
+  interception runs before argument/file resolution so it takes no path. Pager search (`/`),
+  scrolling, `q`/`Esc` and wrapping (capped at 100 columns) are covered by
+  `tests/unit/guide.test.ts` and the new `files.spec.ts` E2E test (including the `open guide`
+  alias). The guide chunk is 14.6 KB gzip against the 15 KB lazy-command budget; core worker is
+  37.8 KB / 40 KB, index 126.5 KB / 130 KB, verify worker 18.3 KB / 20 KB and `index.html`
+  5.3 KB / 8 KB. Unit suite 172 tests / 20 files; E2E suite 57 tests / 18 specs.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

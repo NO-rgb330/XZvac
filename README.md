@@ -41,7 +41,9 @@ is uploaded, and the app keeps working offline after the first visit.
     File operations batch recursive copies/moves into single VFS applies; deletes are soft deletes
     kept in a hidden undo area, and Undo/Redo restores up to 30 operations per repository. The
     editor has an inline **Preview** pane (rendered Markdown or safe first-lines preview, live
-    while typing small files); Issues/PRs/Commits/Actions/Releases metadata loads lazily only when
+    while typing small files). Non-text and binary files still appear in the tree and can be
+    selected, renamed, moved, copied and deleted; clicking one shows why it cannot open in the
+    editor without blocking tree actions. Issues/PRs/Commits/Actions/Releases metadata loads lazily only when
     its tab opens; Shiki token arrays are cached per language+text window; and per-repo file counts
     are cached in `ide.state.v1` keyed by the persisted VFS revision.
     Saving is still direct to the VFS (`Ctrl+S`), and **Commit changes** records the working
@@ -151,7 +153,10 @@ is uploaded, and the app keeps working offline after the first visit.
 - **Files:** `dir`, `cd`, `copy`, `move`, `md`, `del`, `trash`/`undelete`, `type`, `more`,
   `findstr`, `search`, `tree`, `size`, `space`, `info`, `stat`.
 - **Editing:** `nano` (in-terminal, alternate screen, grapheme-aware, undo/redo ranges, drafts),
-  `notepad` (the classic overlay editor), `start` previews.
+  `notepad` (the classic overlay editor), `start` previews, and `start guide` (or `open guide`)
+  to read the full in-app user guide in the pager. The guide covers every command, the IDE,
+  media player, Summariser, Prompt Builder, BIOS, shortcuts, limits and troubleshooting; it is
+  loaded on demand in its own lazy chunk and works offline.
 - **Media commands:** `probe`, `thumbnail`, `convert` (WebP/JPEG/PNG), `rotate`, `ascii`,
   `optimize` (`--dry-run`, `-y`, and optional idle reclaim with `optimize.auto on`).
 - **Checkpoints and words:** `summary` (workspace, one file, or two checkpoints), `commit`
@@ -186,7 +191,7 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 164 Vitest unit tests in 18 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, helpers)
+npm test           # 172 Vitest unit tests in 20 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
 npm run e2e        # 55 Playwright tests in 18 specs in real Chrome against a fresh build + preview (about 8 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list

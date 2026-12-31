@@ -122,6 +122,30 @@ test('more pages a long text file on the alternate screen and q returns', async 
   await waitForText(page, 'C:\\home\\user>');
 });
 
+test('start guide opens the full user guide in the pager and open guide is an alias', async ({ page }) => {
+  await boot(page);
+  await startCommand(page, 'start guide');
+  await page.waitForFunction(() => window.__xzvac?.alt?.() === true, undefined, { timeout: 10_000 });
+  const firstScreen = () => page.evaluate(() => window.__xzvac!.screen());
+  await expect.poll(firstScreen).toContain('XZvac USER GUIDE');
+  await expect.poll(firstScreen).toContain('HOW TO READ THIS GUIDE');
+
+  // Search jumps to a later section; q closes the pager.
+  await page.keyboard.type('/6. THE IDE TAB');
+  await page.keyboard.press('Enter');
+  await expect.poll(firstScreen).toContain('6. THE IDE TAB: A LOCAL GITHUB-STYLE WORKSPACE');
+  await page.keyboard.press('q');
+  await page.waitForFunction(() => window.__xzvac?.alt?.() === false && window.__xzvac?.busy?.() === false);
+  await waitForText(page, 'C:\\home\\user>');
+
+  // 'open' is an alias for 'start'.
+  await startCommand(page, 'open guide');
+  await page.waitForFunction(() => window.__xzvac?.alt?.() === true, undefined, { timeout: 10_000 });
+  await expect.poll(firstScreen).toContain('XZvac USER GUIDE');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => window.__xzvac?.alt?.() === false && window.__xzvac?.busy?.() === false);
+});
+
 test('ping times same-origin HTTPS requests and says it is not ICMP', async ({ page }) => {
   await boot(page);
   const out = await runOut(page, 'ping -c 2', 30_000);

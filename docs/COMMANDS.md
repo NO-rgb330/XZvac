@@ -23,7 +23,7 @@ Type `help <command>` in XZvac for details.
 | `pwd` |  | Files | Show where you are | `pwd` | core worker |
 | `recent` |  | Files | Lists recently changed files | `recent [count]` | core worker |
 | `ren` |  | Files | Renames a file or folder in place | `ren <name> <new name>` | core worker |
-| `start` | open | Files | Opens a preview of a file | `start <file>` | core worker |
+| `start` | open | Files | Opens a preview of a file, or the full user guide | `start <file> \| start guide` | core worker |
 | `trash` |  | Files | Moves files to the trash, or lists the trash | `trash [name]` | core worker |
 | `type` | cat | Files | Shows a text file | `type <file>` | core worker |
 | `undelete` |  | Files | Restores a file from the trash | `undelete <name>` | core worker |

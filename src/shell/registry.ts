@@ -166,7 +166,8 @@ export const manifest: Meta[] = [
   },
   {
     name: 'start', alias: ['open'], tier: 'beginner', group: 'Files', listed: true, label: 'Open a preview',
-    summary: 'Opens a preview of a file', usage: 'start <file>', note: 'Esc closes the preview. HTML and SVG are shown safely, never run.',
+    summary: 'Opens a preview of a file or the full user guide', usage: 'start <file> | start guide',
+    note: "Esc closes the preview. HTML and SVG are shown safely, never run. 'start guide' opens this full guide in the pager.",
     load: statik(start),
   },
   {

@@ -1696,14 +1696,22 @@ export class NotepadTab implements NotepadController {
 
   private async openFile(path: string, rel?: string): Promise<void> {
     if (this.busy) return;
-    if (this.dirty && !confirm('Discard the unsaved changes in this tab?')) return;
     this.busy = true;
     try {
       const res = await this.core.tabReadText(path);
       if (!res.ok) {
+        // Binary and other non-text files cannot open in the editor, but they can
+        // still be selected in the tree so Delete, Copy, Move and Rename work.
+        if (rel) {
+          this.selectSingle(rel, false);
+          this.anchorPath = rel;
+          this.renderTree();
+          this.updateTreeActions();
+        }
         this.msg(res.error, true);
         return;
       }
+      if (this.dirty && !confirm('Discard the unsaved changes in this tab?')) return;
       this.doc = { path: res.path, name: res.name, eol: res.eol, bom: res.bom, readOnly: false, language: res.language };
       this.docRepoId = this.currentRepoId;
       this.docRel = rel ?? this.relFromFull(res.path);

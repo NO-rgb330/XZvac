@@ -27,6 +27,7 @@ function beginnerHelp(): string {
     lines.push('');
   }
   lines.push("Type 'help <command>' for details, or 'help --all' for more.");
+  lines.push("Type 'start guide' for the full user guide.");
   return lines.join('\n') + '\n';
 }
 
