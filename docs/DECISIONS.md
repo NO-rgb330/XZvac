@@ -1107,6 +1107,37 @@ roadmap, all still deterministic, offline and AI-free.
   `index.html` 5.3 KB / 8 KB; `xz-notepad` 37.1 KB gzip (+4.3 KB CSS), `xz-shiki` 41.5 KB,
   `xz-engine` 68.5 KB.
 
+## v1.0.16: audit fixes, engine hardening, memory and performance optimisations
+
+Version bumped to **1.0.16**; saved builds now list v1.0.2, v1.0.6, v1.0.8, v1.0.15 and
+**v1.0.16** (bundled code 1.0.16; `change version` can switch to any saved build). This is an
+audit release: behaviour, deterministic/offline/no-AI guarantees and saved-build identities stay
+the same, with cross-cutting fixes and resource reductions.
+
+- **Engine correctness and performance:** route handlers are captured after the path argument
+  (including a trailing semicolon); Python `__all__` exports read real literals; comment parsing is
+  language-aware and handles inline block comments; commit validation keeps the first body line
+  and rejects generic scopes (`index`, `main`, `mod`, `lib`, `app`). Import resolution caches
+  prepared alias/package/Go/Python indexes; symbol reference scanning tokenises masked lines once;
+  symbol maps/markdown headings/JSON blocks precompute structure and comparisons cache tokens;
+  `findImpacted` uses count maps; Myers diff skips empty sides; intraline lines cache tokens;
+  report/context/signal lookups use `reportByPath` maps.
+- **Review scanner fixes:** stable fingerprints and new/fixed classification, accurate evidence
+  and config handling, and the semantic-lite/cross-file passes share the prepared engine data.
+- **VFS, workers and UI:** VFS GC/snapshot/journal recovery and text-cache handling tightened;
+  core worker mutates behind guards, persists history and blocks idle release races; notepad/editor
+  replaceAll, undo, gutter and cursor races fixed; prompt/workspace listeners cleaned up; media
+  queue duplicate checks use a Set; **nano drafts are keyed by full path** so same-named files in
+  different folders cannot overwrite each other; verify worker reads BIOS settings via DB only and
+  runs DB/OPFS reads in parallel.
+- **IDE core:** review caches are bounded and cleared per repo; issue evidence memoises commit/PR
+  links and working-tree fingerprints; the chunk still fits its 15 KB gzip budget after compaction.
+- **Tests:** unit suite **170 tests / 19 files** (added `audit.test.ts` regression coverage);
+  E2E suite **55 tests / 18 specs** all passing. Budgets: `cmd-ide-core` 15.0 KB / 15 KB,
+  core worker 37.7 KB / 40 KB, index 126.5 KB / 130 KB, verify worker 18.3 KB / 20 KB,
+  `index.html` 5.3 KB / 8 KB; `xz-notepad` 37.5 KB gzip (+4.3 KB CSS), `xz-shiki` 41.5 KB,
+  `xz-engine` 69.4 KB.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

@@ -275,6 +275,8 @@ class WorkspaceImpl implements Workspace {
     }
     if (kind === 'media') {
       const { MediaTab } = await import('./media-tab');
+      const already = this.tools.media;
+      if (already) return already;
       const tool = new MediaTab(this.opts.core);
       this.tools.media = tool;
       return tool;

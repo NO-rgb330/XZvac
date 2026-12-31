@@ -19,7 +19,7 @@ import { SYS_IDS, ROOT_ID } from '../vfs/types';
 import { textCache } from '../vfs/textcache';
 import { BUILD_SETTING, resolveActiveVersion } from './builds';
 
-const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.15';
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.16';
 const HISTORY_MAX = 1000;
 
 let main: MainApi | null = null;
@@ -35,6 +35,8 @@ let rows = 24;
 let history: string[] = [];
 let shuttingDown = false;
 let orphanScanTimer: ReturnType<typeof setTimeout> | undefined;
+let busyOps = 0;
+let idleRunning = false;
 
 const state: SessionState = {
   unknownHintShown: false,
@@ -55,6 +57,22 @@ function requireMain(): MainApi {
 function requireVfs(): Vfs {
   if (!vfs) throw new Error('XZvac storage is not open.');
   return vfs;
+}
+
+/** Mark a mutating tool/import operation busy so idle GC never runs alongside it. */
+async function guarded<T>(fn: () => Promise<T>): Promise<T> {
+  if (shuttingDown) throw new Error('XZvac is shutting down.');
+  while (idleRunning) await new Promise((r) => setTimeout(r, 10));
+  busyOps++;
+  if (orphanScanTimer !== undefined) {
+    clearTimeout(orphanScanTimer);
+    orphanScanTimer = undefined;
+  }
+  try {
+    return await fn();
+  } finally {
+    busyOps--;
+  }
 }
 
 async function persistHistory(): Promise<void> {
@@ -235,30 +253,35 @@ async function boot(mainApi: MainApi): Promise<BootReport> {
       void localKeys;
     },
     async releaseIdle() {
-      if (shuttingDown || !vfs || !ioPool || currentCtl) return;
-      await offerOldModelCleanup();
-      await vfs.commitNow().catch(() => undefined);
-      await scanOrphans(true, false).catch((e) => logError(e, 'idle orphan scan'));
-      ioPool.releaseIdle();
-      const { releaseImagePool } = await import('../media/image-pool');
-      releaseImagePool();
-      await vfs.quota.refresh().catch(() => undefined);
-      // Background reclamation (section 15.4): only when the user opted in, and only while idle.
-      if (!shuttingDown && vfs && !currentCtl && vfs.getSetting<string>('optimize.auto', 'ask') === 'on') {
-        try {
-          const { reclaimOne } = await import('../commands/optimize-lib');
-          const quiet: Ctx = { ...baseForExec, name: 'optimize', args: { flags: {}, rest: [] }, rawTokens: [], rawLine: '' };
-          for (let i = 0; i < 25 && !currentCtl && !shuttingDown; i++) {
-            const res = await reclaimOne(quiet);
-            if (!res) break;
-            addLog('info', `optimize: converted ${res.before.name} to ${res.after.name} (${res.before.size} -> ${res.after.size} bytes)`);
-            await vfs.commitNow().catch(() => undefined);
+      if (shuttingDown || !vfs || !ioPool || currentCtl || busyOps || idleRunning) return;
+      idleRunning = true;
+      try {
+        await offerOldModelCleanup();
+        await vfs.commitNow().catch(() => undefined);
+        await scanOrphans(true, false).catch((e) => logError(e, 'idle orphan scan'));
+        ioPool.releaseIdle();
+        const { releaseImagePool } = await import('../media/image-pool');
+        releaseImagePool();
+        await vfs.quota.refresh().catch(() => undefined);
+        // Background reclamation (section 15.4): only when the user opted in, and only while idle.
+        if (!shuttingDown && vfs && !currentCtl && !busyOps && vfs.getSetting<string>('optimize.auto', 'ask') === 'on') {
+          try {
+            const { reclaimOne } = await import('../commands/optimize-lib');
+            const quiet: Ctx = { ...baseForExec, name: 'optimize', args: { flags: {}, rest: [] }, rawTokens: [], rawLine: '' };
+            for (let i = 0; i < 25 && !currentCtl && !busyOps && !shuttingDown; i++) {
+              const res = await reclaimOne(quiet);
+              if (!res) break;
+              addLog('info', `optimize: converted ${res.before.name} to ${res.after.name} (${res.before.size} -> ${res.after.size} bytes)`);
+              await vfs.commitNow().catch(() => undefined);
+            }
+            if (shuttingDown) return;
+            await vfs.quota.refresh().catch(() => undefined);
+          } catch (e) {
+            logError(e, 'reclaim');
           }
-          if (shuttingDown) return;
-          await vfs.quota.refresh().catch(() => undefined);
-        } catch (e) {
-          logError(e, 'reclaim');
         }
+      } finally {
+        idleRunning = false;
       }
     },
     poolReport() {
@@ -336,18 +359,22 @@ async function exec(line: string): Promise<{ code: number; cwd: string }> {
     recordCommand(trimmed.split(/\s+/)[0]?.toLowerCase() ?? '?', performance.now() - t0);
   }
 
+  let historyChanged = false;
   if (!state.suppressHistory && line.trim() && !line.startsWith(' ')) {
     const kept = line.replace(/\s+$/, '');
     if (history.at(-1) !== kept) {
       history.push(kept);
       if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX);
+      historyChanged = true;
     }
   }
   state.suppressHistory = false;
-  try {
-    await persistHistory();
-  } catch (e) {
-    logError(e, 'persist history');
+  if (historyChanged) {
+    try {
+      await persistHistory();
+    } catch (e) {
+      logError(e, 'persist history');
+    }
   }
   await vfs?.flush().catch(() => undefined);
   maybeOptimizeNotice(trimmed);
@@ -424,7 +451,7 @@ const api: CoreApi = {
       rawTokens: [],
       rawLine: '',
     };
-    return importItems(synthetic, sources, targetDir);
+    return guarded(() => importItems(synthetic, sources, targetDir));
   },
   resize(c: number, r: number) {
     cols = Math.max(20, Math.floor(c));
@@ -472,10 +499,10 @@ const api: CoreApi = {
     return (await import('./tabs-core')).tabReadText(vfs, path);
   },
   async tabWriteText(path: string | null, name: string, text: string, eol: '\n' | '\r\n', bom: boolean, dirPath?: string) {
-    return (await import('./tabs-core')).tabWriteText(vfs, path, name, text, eol, bom, dirPath);
+    return guarded(async () => (await import('./tabs-core')).tabWriteText(vfs, path, name, text, eol, bom, dirPath));
   },
   async tabIde(req) {
-    return (await import('./ide-core')).ideAction(vfs, req);
+    return guarded(async () => (await import('./ide-core')).ideAction(vfs, req));
   },
   async tabListMedia() {
     return (await import('./tabs-core')).tabListMedia(vfs);
@@ -487,7 +514,7 @@ const api: CoreApi = {
     return (await import('./prompt-core')).tabSummary(vfs, baseSnapshotId);
   },
   async tabCommit(message: string) {
-    return (await import('./tabs-core')).tabCommit(vfs, message);
+    return guarded(async () => (await import('./tabs-core')).tabCommit(vfs, message));
   },
 
   // Deterministic diff / prompt engine (Summariser v2). Every entry point lazy-loads prompt-core.
@@ -501,7 +528,7 @@ const api: CoreApi = {
     return (await import('./prompt-core')).replyPreview(vfs, text);
   },
   async replyApply(text) {
-    return (await import('./prompt-core')).replyApply(vfs, text);
+    return guarded(async () => (await import('./prompt-core')).replyApply(vfs, text));
   },
   async getSetting(key: string): Promise<unknown> {
     return vfs ? vfs.getSetting<unknown>(key, undefined) : undefined;

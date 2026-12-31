@@ -116,14 +116,14 @@ is uploaded, and the app keeps working offline after the first visit.
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
   - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
-    (git tag `v1.0.2`, commit `75518bd`), **v1.0.6** and **v1.0.8**, and this release is saved as
-    build **v1.0.15**; `builds` lists the saved builds and the active one. `change version vx.x.x`
-    switches the active build to one of the saved builds (for example `change version v1.0.2`,
-    `change version v1.0.6`, `change version v1.0.8` or `change version v1.0.15`); an
-    unknown/unsaved version is refused with the saved list. The active build identity is used by
-    `version`, `env`, `sysinfo`, `check`, `bios` and the boot banner, and persists across
-    reloads; the bundled code is always the v1.0.15 app, so switching to an older saved build
-    reports that saved build identity only.
+    (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8** and **v1.0.15**, and this release
+    is saved as build **v1.0.16**; `builds` lists the saved builds and the active one. `change
+    version vx.x.x` switches the active build to one of the saved builds (for example `change
+    version v1.0.2`, `change version v1.0.6`, `change version v1.0.8`, `change version v1.0.15` or
+    `change version v1.0.16`); an unknown/unsaved version is refused with the saved list. The active
+    build identity is used by `version`, `env`, `sysinfo`, `check`, `bios` and the boot banner, and
+    persists across reloads; the bundled code is always the v1.0.16 app, so switching to an older
+    saved build reports that saved build identity only.
   - The same tools can be opened from the command line with
     `launch newtab notepad`, `launch newtab media player` or `launch newtab summariser`.
 - **Independent verify worker, BIOS and recovery box:** `verify` runs in a small separate worker

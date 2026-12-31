@@ -1,7 +1,7 @@
 import type { CheckResult } from '../shell/verify-format';
 import { postLine, summarize } from '../shell/verify-format';
 
-const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.15';
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.16';
 export function postTitle(version = VERSION): string {
   return `XZvac BIOS v${version}\n(simulated firmware for your browser)\n\n`;
 }

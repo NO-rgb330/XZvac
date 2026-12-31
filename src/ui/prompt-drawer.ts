@@ -175,6 +175,8 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
     readPref('prompt.customObjective'),
     readPref('prompt.customPresets'),
   ]);
+  // A second open may have finished while these preferences were loading.
+  if (document.querySelector('dialog.xz-pb')) return;
   const input: PromptInput = { ...req.input };
   const savedContext = typeof pContext === 'string' || typeof pContext === 'number' ? String(pContext) : '3';
   const ctxFromPref = savedContext === 'full' ? 0 : [1, 3, 5, 10].includes(Number(savedContext)) ? Number(savedContext) : 3;
@@ -442,6 +444,7 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
       promptNote.textContent = notes.length ? notes.join(' · ') : '';
       setStatus(`Ready · about ${res.tokens} tokens`);
     } catch (e) {
+      if (seq !== st.buildSeq) return;
       setStatus(`Could not build the prompt: ${errMsg(e)}`);
     } finally {
       if (seq === st.buildSeq) st.busyBuild = false;
@@ -695,8 +698,10 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
     applyGoBtn.textContent = 'Apply + checkpoint';
     renderApplyState();
     setApplyOut('Checking every hunk...');
+    const wantedText = st.applyText;
     try {
-      const res = await core.replyPreview(st.applyText);
+      const res = await core.replyPreview(wantedText);
+      if (st.applyText !== wantedText) return;
       st.preview = res;
       st.previewActive = false;
       const lines: string[] = [];
@@ -718,6 +723,7 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
       updateHeader();
       updateStats();
     } catch (e) {
+      if (st.applyText !== wantedText) return;
       st.preview = undefined;
       setApplyOut(`Preview failed: ${errMsg(e)}`, true);
     } finally {
@@ -757,6 +763,12 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
         applyGoBtn.disabled = true;
         await refreshData();
         setStatus(`Applied ${res.applied.length} file${res.applied.length === 1 ? '' : 's'} and refreshed the changes.`);
+      } else {
+        // Never leave an "ok" preview active after a failed or partial apply.
+        st.preview = undefined;
+        st.previewActive = false;
+        st.applyConfirm = false;
+        if (res.applied.length) await refreshData();
       }
     } catch (e) {
       setApplyOut(`Apply failed: ${errMsg(e)}`, true);
@@ -1028,6 +1040,10 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
   dlg.addEventListener('close', () => {
     if (st.seq >= 0) st.seq++;
     st.buildSeq++;
+    if (customTimer !== undefined) {
+      clearTimeout(customTimer);
+      customTimer = undefined;
+    }
     dlg.remove();
     if (opener && opener.isConnected) opener.focus();
   });

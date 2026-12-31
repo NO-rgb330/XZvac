@@ -1,6 +1,6 @@
 {
   "name": "xzvac",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "private": true,
   "type": "module",
   "description": "XZvac: a client-side, cmd-styled terminal operating system that runs in Chrome. Files never leave the device.",

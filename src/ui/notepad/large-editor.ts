@@ -47,6 +47,22 @@ interface WholeEntry {
 
 type UndoEntry = EditEntry | WholeEntry;
 
+const UNDO_MAX_ENTRIES = 400;
+const UNDO_MAX_COST = 8_000_000;
+
+function undoCost(e: UndoEntry): number {
+  return e.kind === 'edit' ? (e.removed.length + e.inserted.length) * 2 : e.lines.length * 16;
+}
+
+/** Bound undo history by entries and by retained text size (roughly bytes). */
+function trimStack(stack: UndoEntry[]): void {
+  let cost = 0;
+  for (const e of stack) cost += undoCost(e);
+  while (stack.length > 1 && (stack.length > UNDO_MAX_ENTRIES || cost > UNDO_MAX_COST)) {
+    cost -= undoCost(stack.shift()!);
+  }
+}
+
 function posEq(a: Pos, b: Pos): boolean {
   return a.line === b.line && a.col === b.col;
 }
@@ -266,6 +282,8 @@ export class LargeEditor {
   }
 
   onShow(): void {
+    // shutdown() removes the resize listener, but the tab instance is reused when reopened.
+    window.addEventListener('resize', this.onResize);
     this.scheduleRender(true);
   }
 
@@ -274,6 +292,10 @@ export class LargeEditor {
   }
 
   shutdown(): void {
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('mousemove', this.onWindowMove);
     window.removeEventListener('mouseup', this.onWindowUp);
@@ -954,9 +976,11 @@ export class LargeEditor {
     const mid = ins.slice(1, -1);
     if (ins.length > 256) {
       const next = this.lines.slice(0, s.line);
-      next.push(first, ...mid, last);
-      const tail = this.lines.slice(e.line + 1);
-      this.lines = next.concat(tail);
+      next.push(first);
+      // Avoid spreading a huge array into push(): engines cap function arguments.
+      for (const l of mid) next.push(l);
+      next.push(last);
+      this.lines = next.concat(this.lines.slice(e.line + 1));
     } else {
       this.lines.splice(s.line, removeCount, first, ...mid, last);
     }
@@ -966,7 +990,7 @@ export class LargeEditor {
   }
 
   private trimUndo(): void {
-    while (this.undoStack.length > 400) this.undoStack.shift();
+    trimStack(this.undoStack);
   }
 
   private editReplace(start: Pos, end: Pos, rawText: string, mergeTyping: boolean): void {
@@ -1052,9 +1076,11 @@ export class LargeEditor {
       const end = this.posAfter(entry.start, entry.inserted);
       const caret = this.applyReplaceInternal(entry.start, end, entry.removed);
       this.redoStack.push(entry);
+      trimStack(this.redoStack);
       this.caret = caret;
     } else {
       this.redoStack.push({ kind: 'whole', lines: this.lines, caret: { ...this.caret } });
+      trimStack(this.redoStack);
       this.lines = entry.lines;
       this.caret = this.clampPos(entry.caret);
       this.recomputeMax();
@@ -1074,9 +1100,11 @@ export class LargeEditor {
       const end = this.posAfter(entry.start, entry.removed);
       const caret = this.applyReplaceInternal(entry.start, end, entry.inserted);
       this.undoStack.push(entry);
+      trimStack(this.undoStack);
       this.caret = caret;
     } else {
       this.undoStack.push({ kind: 'whole', lines: this.lines, caret: { ...this.caret } });
+      trimStack(this.undoStack);
       this.lines = entry.lines;
       this.caret = this.clampPos(entry.caret);
       this.recomputeMax();

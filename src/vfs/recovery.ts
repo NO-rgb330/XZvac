@@ -11,7 +11,12 @@ export interface ReplayPlan {
 
 /** Pure part of recovery, so it can be unit-tested without IndexedDB. Idempotent. */
 export function planReplay(journal: Uint8Array, lastApplied: number): ReplayPlan {
-  const pending = decode(journal).filter((r) => r.seq > lastApplied).sort((a, b) => a.seq - b.seq);
+  return planReplayRecords(decode(journal), lastApplied);
+}
+
+/** Same as planReplay, for callers that already decoded the journal. */
+export function planReplayRecords(all: JournalRecord[], lastApplied: number): ReplayPlan {
+  const pending = all.filter((r) => r.seq > lastApplied).sort((a, b) => a.seq - b.seq);
   const puts = new Map<string, Inode>();
   const dels = new Set<string>();
   for (const rec of pending) {

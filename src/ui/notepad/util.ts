@@ -118,18 +118,19 @@ export function replaceAllInLine(
   if (!query) return { line, count: 0 };
   const hay = caseSensitive ? line : line.toLowerCase();
   const q = caseSensitive ? query : query.toLowerCase();
-  let out = '';
+  const parts: string[] = [];
   let from = 0;
   let count = 0;
   for (;;) {
     const idx = hay.indexOf(q, from);
     if (idx === -1) break;
-    out += line.slice(from, idx) + replacement;
+    parts.push(line.slice(from, idx), replacement);
     from = idx + query.length;
     count++;
   }
   if (count === 0) return { line, count: 0 };
-  return { line: out + line.slice(from), count };
+  parts.push(line.slice(from));
+  return { line: parts.join(''), count };
 }
 
 export function matchesQuery(text: string, query: string, caseSensitive: boolean): boolean {
@@ -147,6 +148,7 @@ export interface GutterMarker {
 export class Gutter {
   private readonly inner: HTMLDivElement;
   private lastKey = '';
+  private lastRender: [number, number, number, number, number] | null = null;
   private markers = new Map<number, GutterMarker>();
   private onLineClick: ((line1: number) => void) | null = null;
 
@@ -171,7 +173,15 @@ export class Gutter {
     this.onLineClick = cb;
   }
 
+  /** Re-render with the last geometry, e.g. after markers changed without a row rebuild. */
+  refresh(): void {
+    if (!this.lastRender) return;
+    this.lastKey = '';
+    this.render(...this.lastRender);
+  }
+
   render(startLine: number, count: number, firstY: number, totalLines: number, currentLine: number): void {
+    this.lastRender = [startLine, count, firstY, totalLines, currentLine];
     const digits = Math.max(3, String(totalLines).length);
     const width = `calc(${digits}ch + 16px)`;
     if (this.el.style.width !== width) this.el.style.width = width;
@@ -200,6 +210,7 @@ export class Gutter {
 
   clear(): void {
     this.lastKey = '';
+    this.lastRender = null;
     this.inner.replaceChildren();
     this.inner.style.top = '0px';
   }

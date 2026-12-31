@@ -254,11 +254,12 @@ function parseExports(lines: string[], masked: string[], lang: string): ExportSp
       const m = /^(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)/.exec(line);
       if (m && !m[1]!.startsWith('_')) out.push({ name: m[1]!, local: m[1]!, kind: 'value', line: i + 1, typeOnly: false, signature: lines[i]!.trim().slice(0, 140) });
     }
-    const all = /__all__\s*=\s*\[([^\]]*)\]/m.exec(masked.join('\n'));
+    const joined = lines.join('\n');
+    const all = /__all__\s*=\s*\[([^\]]*)\]/m.exec(joined);
     if (all) {
       const names = [...all[1]!.matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]!);
       if (names.length) {
-        const line = lineCountAt(masked.join('\n'), all.index);
+        const line = lineCountAt(joined, all.index);
         return names.map((name) => ({ name, local: name, kind: 're-export' as const, line, typeOnly: false }));
       }
     }
@@ -421,12 +422,17 @@ function parseStrings(lines: string[], masked: string[], lang: string): StringLi
   return out;
 }
 
-function parseComments(lines: string[]): CommentFact[] {
+function parseComments(lines: string[], lang: string): CommentFact[] {
   const out: CommentFact[] = [];
   const markerRe = /\b(TODO|FIXME|HACK|XXX|NOTE|SAFETY)\b[: -]*(.*)$/;
+  const cStyle = ['typescript', 'javascript', 'rust', 'go', 'c', 'cpp', 'java', 'csharp', 'php', 'css', 'scss', 'kotlin', 'swift', 'vue', 'svelte', 'astro'].includes(lang);
+  const hashStyle = ['python', 'ruby', 'shell', 'yaml', 'toml'].includes(lang);
+  const dashStyle = ['sql', 'lua'].includes(lang);
+  const htmlStyle = ['html', 'xml', 'markdown'].includes(lang);
   let inBlock = false;
   let blockStart = 0;
   let blockLines: string[] = [];
+  let blockDoc = false;
   for (let i = 0; i < lines.length && i < 20000; i++) {
     const line = lines[i]!;
     if (inBlock) {
@@ -434,8 +440,10 @@ function parseComments(lines: string[]): CommentFact[] {
       if (end >= 0) {
         blockLines.push(line.slice(0, end));
         const text = blockLines.join('\n').replace(/^\s*\*\s?/gm, '').trim();
-        const marker = markerRe.exec(text);
-        out.push({ kind: 'block', text, line: blockStart, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
+        if (text) {
+          const marker = markerRe.exec(text);
+          out.push({ kind: blockDoc ? 'doc' : 'block', text, line: blockStart, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
+        }
         inBlock = false;
         blockLines = [];
         continue;
@@ -445,38 +453,72 @@ function parseComments(lines: string[]): CommentFact[] {
     }
     const t = line.trim();
     if (!t) continue;
-    const b = /\S.*?\/\*/.exec(line);
-    if (b && (t.startsWith('/*') || t.startsWith('/**') || t.startsWith('*') || /^\s*\/\*/.test(line))) {
+    if (cStyle) {
       const start = line.indexOf('/*');
-      const rest = line.slice(start + 2);
-      const end = rest.indexOf('*/');
-      if (end >= 0) {
-        const text = rest.slice(0, end).trim();
-        const marker = markerRe.exec(text);
-        out.push({ kind: line.trim().startsWith('/**') ? 'doc' : 'block', text, line: i + 1, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
-      } else {
-        inBlock = true;
-        blockStart = i + 1;
-        blockLines = [rest];
+      if (start >= 0) {
+        const rest = line.slice(start + 2);
+        const end = rest.indexOf('*/');
+        if (end >= 0) {
+          const text = rest.slice(0, end).trim();
+          if (text) {
+            const marker = markerRe.exec(text);
+            out.push({ kind: t.startsWith('/**') ? 'doc' : 'block', text, line: i + 1, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
+          }
+        } else {
+          inBlock = true;
+          blockStart = i + 1;
+          blockLines = [rest];
+          blockDoc = t.startsWith('/**');
+        }
+        continue;
       }
-      continue;
-    }
-    let m: RegExpExecArray | null;
-    if ((m = /^\s*\/\/(.*)$/.exec(line)) || (m = /^\s*#(?!include|define|if|ifdef|ifndef|endif|else|elif|pragma|\[)(.*)$/.exec(line)) || (m = /^\s*--\s?(.*)$/.exec(line)) || (m = /^\s*<!--(.*?)(?:-->)?\s*$/.exec(line))) {
-      const text = (m[2] ?? m[1] ?? '').replace(/-->\s*$/, '').trim();
-      if (!text) continue;
-      const marker = markerRe.exec(text);
-      out.push({ kind: line.trim().startsWith('/**') ? 'doc' : 'line', text, line: i + 1, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
-      if (out.length >= 2000) break;
+      const m = /^\s*\/\/(.*)$/.exec(line);
+      if (m) {
+        const text = m[1]!.trim();
+        if (!text) continue;
+        const marker = markerRe.exec(text);
+        out.push({ kind: 'line', text, line: i + 1, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
+        if (out.length >= 2000) break;
+      }
+    } else if (hashStyle) {
+      const m = /^\s*#(.*)$/.exec(line);
+      if (m) {
+        const text = m[1]!.trim();
+        if (!text) continue;
+        const marker = markerRe.exec(text);
+        out.push({ kind: 'line', text, line: i + 1, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
+        if (out.length >= 2000) break;
+      }
+    } else if (dashStyle) {
+      const m = /^\s*--\s?(.*)$/.exec(line);
+      if (m) {
+        const text = m[1]!.trim();
+        if (!text) continue;
+        const marker = markerRe.exec(text);
+        out.push({ kind: 'line', text, line: i + 1, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
+        if (out.length >= 2000) break;
+      }
+    } else if (htmlStyle) {
+      const m = /^\s*<!--(.*?)(?:-->)?\s*$/.exec(line);
+      if (m) {
+        const text = m[1]!.replace(/-->\s*$/, '').trim();
+        if (!text) continue;
+        const marker = markerRe.exec(text);
+        out.push({ kind: 'line', text, line: i + 1, ...(marker && marker[1] ? { marker: marker[1] as NonNullable<CommentFact['marker']> } : {}) });
+        if (out.length >= 2000) break;
+      }
     }
   }
   return out;
 }
 
-const ROUTE_PATTERNS: Array<{ re: RegExp; make: (m: RegExpExecArray, i: number) => RouteFact | undefined }> = [
+const ROUTE_PATTERNS: Array<{ re: RegExp; make: (m: RegExpExecArray, i: number, line: string) => RouteFact | undefined }> = [
   {
     re: /\b(?:app|router|server|api|bp|blueprint)\.(get|post|put|patch|delete|options|head|all)\s*\(\s*['"`]([^'"`]+)['"`]/i,
-    make: (m, i) => ({ method: m[1]!.toUpperCase(), path: m[2]!, line: i + 1, ...(handlerAfter(m[0]) ? { handler: handlerAfter(m[0])! } : {}) }),
+    make: (m, i, line) => {
+      const handler = handlerAfter(line.slice(m.index + m[0].length));
+      return { method: m[1]!.toUpperCase(), path: m[2]!, line: i + 1, ...(handler ? { handler } : {}) };
+    },
   },
   {
     re: /@(?:app|router|bp|blueprint)\.(route|get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]/,
@@ -501,7 +543,7 @@ const ROUTE_PATTERNS: Array<{ re: RegExp; make: (m: RegExpExecArray, i: number) 
 ];
 
 function handlerAfter(s: string): string | undefined {
-  const m = /,\s*([A-Za-z_$][\w$.]*)\s*\)?\s*$/.exec(s);
+  const m = /,\s*([A-Za-z_$][\w$.]*)\s*\)?\s*;?\s*$/.exec(s);
   return m ? m[1] : undefined;
 }
 
@@ -510,17 +552,20 @@ function parseRoutes(lines: string[], masked: string[], lang: string): RouteFact
   if (!['typescript', 'javascript', 'python', 'rust', 'go', 'ruby'].includes(lang)) return out;
   for (let i = 0; i < Math.min(lines.length, 20000); i++) {
     const line = lines[i]!;
+    const maskedLine = masked[i] ?? '';
+    if (!maskedLine.trim()) continue;
     if (!line.includes('/') && !line.includes('@')) continue;
     for (const p of ROUTE_PATTERNS) {
       const m = p.re.exec(line);
       if (!m) continue;
-      const fact = p.make(m, i);
+      // The pattern must start in live code, not in a string or comment (blanked in the mask).
+      if (!(maskedLine[m.index] ?? ' ').trim()) continue;
+      const fact = p.make(m, i, line);
       if (fact && fact.path.startsWith('/')) {
         out.push(fact);
         break;
       }
     }
-    void masked;
   }
   return dedupeRoutes(out);
 }
@@ -695,11 +740,10 @@ function parseJsxTags(lines: string[], lang: string): string[] {
 export function parseSource(path: string, text: string, languageOverride?: string): SourceModel {
   const language = languageOverride ?? detectLanguage(path);
   const normalized = text.replace(/\r\n?/g, '\n');
-  const lines = splitLines(text);
+  const lines = normalized.split('\n');
   const mask = maskSource(normalized, language);
-  const maskedLines = splitLines(mask.masked);
-  const langForSymbols = ['typescript', 'javascript', 'python', 'rust', 'go', 'c', 'cpp', 'css', 'html', 'markdown', 'json'].includes(language) ? language : language;
-  const symbolMap = buildSymbolMap(normalized, langForSymbols);
+  const maskedLines = mask.masked.split('\n');
+  const symbolMap = buildSymbolMap(normalized, language, { mask, rawLines: lines, maskedLines });
   const imports: ImportSpec[] = [];
   const state = { inImportBlock: false, goBlockParens: 0 };
   for (let i = 0; i < lines.length; i++) {
@@ -716,7 +760,7 @@ export function parseSource(path: string, text: string, languageOverride?: strin
   const exports = parseExports(lines, maskedLines, language);
   const calls = parseCalls(lines, maskedLines, language, symbolMap.symbols);
   const strings = parseStrings(lines, maskedLines, language);
-  const comments = parseComments(lines);
+  const comments = parseComments(lines, language);
   const routes = parseRoutes(lines, maskedLines, language);
   const env = parseEnv(lines, language);
   const flags = parseFlags(lines);

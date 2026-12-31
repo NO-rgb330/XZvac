@@ -39,10 +39,16 @@ export const SAVED_BUILDS: SavedBuild[] = [
     date: '2026-12-30',
     notes: 'Inline diagnostics, pre-commit review gate, review filters/bulk actions/history/range, semantic-lite rules, PR merge gate and Summariser review integration.',
   },
+  {
+    version: '1.0.16',
+    label: 'v1.0.16',
+    date: '2026-12-31',
+    notes: 'Audit release: bug fixes, deterministic engine/review hardening, memory and performance optimisations, nano per-path drafts and verify worker improvements.',
+  },
 ];
 
 export function bundledVersion(): string {
-  return typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.15';
+  return typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.16';
 }
 
 /** Accept v1.2.3 or 1.2.3 and return the canonical three-part version, or null. */

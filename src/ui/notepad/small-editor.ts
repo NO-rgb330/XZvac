@@ -298,14 +298,23 @@ export class SmallEditor {
 
   replaceAll(query: string, replacement: string, caseSensitive: boolean): number {
     if (!query) return 0;
-    const res = replaceAllInLine(this.ta.value, query, replacement, caseSensitive);
-    if (res.count === 0) return 0;
-    const caret = Math.min(this.ta.selectionStart, res.line.length);
-    this.ta.value = res.line;
+    const lines = this.ta.value.split('\n');
+    let count = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const res = replaceAllInLine(lines[i]!, query, replacement, caseSensitive);
+      if (res.count) {
+        lines[i] = res.line;
+        count += res.count;
+      }
+    }
+    if (!count) return 0;
+    const next = lines.join('\n');
+    const caret = Math.min(this.ta.selectionStart, next.length);
+    this.ta.value = next;
     this.ta.setSelectionRange(caret, caret);
     this.afterProgrammaticChange();
     this.scheduleRender(true);
-    return res.count;
+    return count;
   }
 
   gotoLine(line1: number): void {

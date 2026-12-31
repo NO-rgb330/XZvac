@@ -211,7 +211,8 @@ function overviewSection(input: ContextInput): ContextSection | undefined {
 
 function intentSection(input: ContextInput): ContextSection | undefined {
   const { inferences, reports, signals } = input;
-  const scoreOf = (p: string): number => reports.find((r) => r.path === p)?.risk ?? 0;
+  const reportByPath = new Map(reports.map((r) => [r.path, r]));
+  const scoreOf = (p: string): number => reportByPath.get(p)?.risk ?? 0;
   const sorted = [...inferences].sort((a, b) => scoreOf(b.path) - scoreOf(a.path) || a.path.localeCompare(b.path)).slice(0, 18);
   const lines = sorted.map((inf) => {
     const top = inf.intents[0];
@@ -306,11 +307,9 @@ function architectureSection(input: ContextInput): ContextSection | undefined {
   return section('architecture', 'Architecture notes', lines, 12, 12);
 }
 
-function mapSection(input: ContextInput): ContextSection | undefined {
-  const focus = new Set(input.reports.map((r) => r.path));
-  const map = repoMapText(input.graph, focus, 70);
-  if (!map) return undefined;
-  return { id: 'map', title: 'Repository map', body: map, priority: 13, items: map.split('\n').length };
+function mapSection(repoMap: string): ContextSection | undefined {
+  if (!repoMap) return undefined;
+  return { id: 'map', title: 'Repository map', body: repoMap, priority: 13, items: repoMap.split('\n').length };
 }
 
 function questionSection(input: ContextInput): ContextSection | undefined {
@@ -333,6 +332,7 @@ export function buildContextPack(input: ContextInput): ContextPack {
   const historyMatches = matchHistory(input, reportPaths, changed);
   const relatedFiles = buildRelatedList(input);
   const callChains = buildCallChains(input);
+  const repoMap = repoMapText(input.graph, reportPaths, 70);
   const rawSections: Array<ContextSection | undefined> = [
     overviewSection(input),
     intentSection(input),
@@ -346,13 +346,11 @@ export function buildContextPack(input: ContextInput): ContextPack {
     historySection(historyMatches),
     dependencySection(input),
     architectureSection(input),
-    mapSection(input),
+    mapSection(repoMap),
     questionSection(input),
     confidenceSection(input),
   ];
   const sections = rawSections.filter((s): s is ContextSection => !!s).sort((a, b) => a.priority - b.priority);
-  const focusSet = new Set(input.reports.map((r) => r.path));
-  const repoMap = repoMapText(input.graph, focusSet, 70);
   return {
     sections,
     relatedFiles,

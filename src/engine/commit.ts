@@ -97,8 +97,8 @@ function sanitizeScope(scope: string): string | undefined {
     .replace(/^-+|-+$/g, '')
     .toLowerCase()
     .slice(0, 24);
-  if (!clean || /^(?:index|main|mod|lib|app)$/.test(clean) && scope === clean && scope.length <= 3) return clean || undefined;
-  return clean || undefined;
+  if (!clean || /^(?:index|main|mod|lib|app)$/.test(clean)) return undefined;
+  return clean;
 }
 
 const VERB: Record<string, string> = {
@@ -323,14 +323,15 @@ function bodyBullets(input: CommitInput, intent: ChangeIntent): string[] {
     if (!clean || bullets.includes(clean) || bullets.length >= 9) return;
     bullets.push(clean);
   };
+  const reportByPath = new Map(input.reports.map((r) => [r.path, r]));
   const sorted = [...input.inferences].sort((a, b) => {
-    const ra = input.reports.find((r) => r.path === a.path)?.risk ?? 0;
-    const rb = input.reports.find((r) => r.path === b.path)?.risk ?? 0;
+    const ra = reportByPath.get(a.path)?.risk ?? 0;
+    const rb = reportByPath.get(b.path)?.risk ?? 0;
     return rb - ra || a.path.localeCompare(b.path);
   });
   const known = new Set<string>();
   for (const inf of sorted) {
-    const report = input.reports.find((r) => r.path === inf.path);
+    const report = reportByPath.get(inf.path);
     const top = inf.intents[0];
     const prefix = inf.path;
     const contract = inf.contracts.find((c) => c.kind === 'added' || c.kind === 'signature' || c.kind === 'removed');
@@ -602,7 +603,7 @@ export function validateCommitMessage(message: string): CommitValidation {
   const rest = lines.slice(1);
   const blank = rest[0] === '' ? 1 : 0;
   const footerStart = rest.findIndex((l) => /^(?:BREAKING CHANGE|Refs|Closes|Fixes|Migration|Dependencies):/.test(l));
-  const bodyLines = rest.slice(blank, footerStart >= 0 ? footerStart : rest.length).filter((l, i) => !(blank && i === 0));
+  const bodyLines = rest.slice(blank, footerStart >= 0 ? footerStart : rest.length);
   const footerLinesRaw = footerStart >= 0 ? rest.slice(footerStart) : [];
   const errors: string[] = [];
   if (lines.length > 1 && rest[0] !== '') errors.push('second line must be blank');

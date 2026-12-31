@@ -163,7 +163,7 @@ export default defineConfig({
     },
   },
   define: {
-    __VERSION__: JSON.stringify(process.env.npm_package_version ?? '1.0.15'),
+    __VERSION__: JSON.stringify(process.env.npm_package_version ?? '1.0.16'),
     __BUILD_HASH__: JSON.stringify(process.env.GITHUB_SHA?.slice(0, 7) ?? 'dev'),
     __BUILD_DATE__: JSON.stringify(process.env.BUILD_DATE ?? new Date().toISOString().slice(0, 10)),
   },

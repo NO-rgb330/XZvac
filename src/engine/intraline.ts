@@ -42,6 +42,7 @@ export function annotate(ops: Op[], threshold = 0.55, maxLine = 1000): void {
     const dels: Op[] = [];
     const inss: Op[] = [];
     for (; i < ops.length && ops[i]!.type !== 'equal'; i++) (ops[i]!.type === 'delete' ? dels : inss).push(ops[i]!);
+    const insTokens = new Map<number, string[]>();
     let next = 0; // pairs never cross
     for (const d of dels) {
       if (d.text.length > maxLine) continue;
@@ -49,7 +50,12 @@ export function annotate(ops: Op[], threshold = 0.55, maxLine = 1000): void {
       let best = -1;
       let score = threshold;
       for (let j = next; j < Math.min(inss.length, next + 8); j++) {
-        const s = similarity(dt, tokens(inss[j]!.text));
+        let it = insTokens.get(j);
+        if (!it) {
+          it = tokens(inss[j]!.text);
+          insTokens.set(j, it);
+        }
+        const s = similarity(dt, it);
         if (s >= score) {
           best = j;
           score = s;

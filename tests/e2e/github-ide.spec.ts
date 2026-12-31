@@ -212,23 +212,24 @@ test('GitHub-style IDE: repositories, folders, file copy/paste/move/delete, comm
   await expect(page.locator('#gh-repo-count')).toHaveText('3 / 1000');
 });
 
-test('saved builds and change version switch between v1.0.2 and v1.0.15', async ({ page }) => {
+test('saved builds and change version switch between v1.0.2 and v1.0.16', async ({ page }) => {
   test.setTimeout(150_000);
   await boot(page);
   const version = await runOut(page, 'version');
-  expect(version).toContain('XZvac [Version 1.0.15]');
-  expect(version).toContain('saved build v1.0.15');
+  expect(version).toContain('XZvac [Version 1.0.16]');
+  expect(version).toContain('saved build v1.0.16');
   const builds = await runOut(page, 'builds');
-  expect(builds).toContain('Saved builds (4):');
+  expect(builds).toContain('Saved builds (5):');
   expect(builds).toContain('v1.0.2');
   expect(builds).toContain('v1.0.6');
   expect(builds).toContain('v1.0.8');
   expect(builds).toContain('v1.0.15');
-  expect(builds).toContain('Active build: v1.0.15');
+  expect(builds).toContain('v1.0.16');
+  expect(builds).toContain('Active build: v1.0.16');
 
   const bad = await runOut(page, 'change version v9.9.9');
   expect(bad).toContain('v9.9.9 is not a saved build');
-  expect(bad).toContain('v1.0.2, v1.0.6, v1.0.8, v1.0.15');
+  expect(bad).toContain('v1.0.2, v1.0.6, v1.0.8, v1.0.15, v1.0.16');
   const wrong = await runOut(page, 'change something');
   expect(wrong).toContain("Unknown change setting 'something'");
 
@@ -241,7 +242,7 @@ test('saved builds and change version switch between v1.0.2 and v1.0.15', async 
   const already = await runOut(page, 'change version 1.0.2');
   expect(already).toContain('Version is already v1.0.2');
   expect(await runOut(page, 'builds')).toContain('Active build: v1.0.2');
-  expect(await runOut(page, 'builds')).toContain('Bundled code: v1.0.15 (showing saved build identity only)');
+  expect(await runOut(page, 'builds')).toContain('Bundled code: v1.0.16 (showing saved build identity only)');
 
   // The choice survives a reload: boot banner and version report the saved build.
   await page.reload();
@@ -249,12 +250,13 @@ test('saved builds and change version switch between v1.0.2 and v1.0.15', async 
   await expect.poll(async () => bufferText(page), { timeout: 10_000 }).toContain('XZvac [Version 1.0.2]');
   expect(await runOut(page, 'version')).toContain('XZvac [Version 1.0.2]');
 
-  const back = await runOut(page, 'change version v1.0.15');
-  expect(back).toContain('Version changed to v1.0.15 (saved build).');
-  expect(await runOut(page, 'version')).toContain('XZvac [Version 1.0.15]');
+  const back = await runOut(page, 'change version v1.0.16');
+  expect(back).toContain('Version changed to v1.0.16 (saved build).');
+  expect(await runOut(page, 'version')).toContain('XZvac [Version 1.0.16]');
   const usage = await runOut(page, 'change');
-  expect(usage).toContain('Active build: v1.0.15');
+  expect(usage).toContain('Active build: v1.0.16');
   expect(await runOut(page, 'change version v1.0.6')).toContain('Version changed to v1.0.6');
   expect(await runOut(page, 'change version v1.0.15')).toContain('Version changed to v1.0.15');
+  expect(await runOut(page, 'change version v1.0.16')).toContain('Version changed to v1.0.16');
   expect(usage).toContain('Use: change version vx.x.x');
 });

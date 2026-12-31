@@ -115,8 +115,18 @@ export function computeFileReport(input: FileReportInput): FileReport {
   const tSym = performance.now();
   const oldMask = maskSource(input.oldText, language);
   const newMask = maskSource(input.newText, language);
-  const oldMap = buildSymbolMap(input.oldText, language);
-  const newMap = buildSymbolMap(input.newText, language);
+  const oldRaw = input.oldText.replace(/\r\n?/g, '\n');
+  const newRaw = input.newText.replace(/\r\n?/g, '\n');
+  const oldMap = buildSymbolMap(oldRaw, language, {
+    mask: oldMask,
+    rawLines: oldRaw.split('\n'),
+    maskedLines: oldMask.masked.replace(/\r\n?/g, '\n').split('\n'),
+  });
+  const newMap = buildSymbolMap(newRaw, language, {
+    mask: newMask,
+    rawLines: newRaw.split('\n'),
+    maskedLines: newMask.masked.replace(/\r\n?/g, '\n').split('\n'),
+  });
   const symbolChanges: SymbolChange[] = compareSymbols(oldMap, newMap);
   const symMs = performance.now() - tSym;
 

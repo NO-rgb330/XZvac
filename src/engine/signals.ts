@@ -227,8 +227,9 @@ export function architectureNotes(graph: WorkspaceGraph, changed: Set<string>): 
 
 function aggregateIntents(inferences: FileInference[], reports: FileReport[]): Array<{ intent: ChangeIntent; score: number; reasons: string[] }> {
   const totals = new Map<ChangeIntent, { score: number; reasons: Set<string> }>();
+  const reportByPath = new Map(reports.map((r) => [r.path, r]));
   for (const inf of inferences) {
-    const report = reports.find((r) => r.path === inf.path);
+    const report = reportByPath.get(inf.path);
     const weight = 1 + Math.min(1.2, Math.log2(2 + (report ? report.added + report.removed : 1)) * 0.22);
     const docOrTest = report?.facts?.isDocs || report?.facts?.isTest;
     for (const intent of inf.intents.slice(0, 4)) {
@@ -335,9 +336,10 @@ function confidenceFromSignals(primaryScore: number, secondScore: number, files:
 /** Aggregate workspace-level signals from per-file inferences. */
 export function buildWorkspaceSignals(input: SignalsInput): WorkspaceSignals {
   const { reports, inferences, graph, oldGraph, texts } = input;
+  const reportByPath = new Map(reports.map((r) => [r.path, r]));
   const ordered = [...inferences].sort((a, b) => {
-    const ra = reports.find((r) => r.path === a.path);
-    const rb = reports.find((r) => r.path === b.path);
+    const ra = reportByPath.get(a.path);
+    const rb = reportByPath.get(b.path);
     return (rb ? rb.risk : 0) - (ra ? ra.risk : 0) || a.path.localeCompare(b.path);
   });
   const intents = aggregateIntents(inferences, reports);
@@ -358,7 +360,7 @@ export function buildWorkspaceSignals(input: SignalsInput): WorkspaceSignals {
   const missingTests: string[] = [];
   const missingDocsCandidates: string[] = [];
   for (const inf of inferences) {
-    const r = reports.find((x) => x.path === inf.path);
+    const r = reportByPath.get(inf.path);
     if (!r) continue;
     const f = r.facts;
     if (f?.isTest || f?.isDocs || f?.isConfig) continue;
@@ -555,8 +557,9 @@ export function commonScopeDir(paths: string[]): string | undefined {
 /** Highest-leverage changed file (by risk + dependents). */
 export function hottestFile(reports: FileReport[], inferences: FileInference[]): string | undefined {
   let best: { path: string; score: number } | undefined;
+  const reportByPath = new Map(reports.map((r) => [r.path, r]));
   for (const inf of inferences) {
-    const r = reports.find((x) => x.path === inf.path);
+    const r = reportByPath.get(inf.path);
     if (!r) continue;
     const score = r.risk + inf.blastRadius * 2 + (inf.contracts.some((c) => c.breaking) ? 20 : 0);
     if (!best || score > best.score || (score === best.score && inf.path < best.path)) best = { path: inf.path, score };

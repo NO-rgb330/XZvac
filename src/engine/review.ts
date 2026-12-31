@@ -111,6 +111,8 @@ interface RawFinding {
   rule: string;
   evidence: string;
   displayEvidence?: string;
+  /** Stable key for fingerprinting when evidence carries volatile counts/sizes. */
+  fingerprintKey?: string;
   message?: string;
   severity?: ReviewSeverity;
   confidence?: ReviewConfidence;
@@ -123,7 +125,7 @@ function finalize(raw: RawFinding[]): ReviewFinding[] {
   for (const r of sorted) {
     const rule = RULE_MAP.get(r.rule);
     if (!rule) continue;
-    const norm = normalizeEvidence(r.evidence);
+    const norm = normalizeEvidence(r.fingerprintKey ?? r.evidence);
     const occKey = `${r.rule}\0${r.path}\0${norm}`;
     const occ = occurrences.get(occKey) ?? 0;
     occurrences.set(occKey, occ + 1);
@@ -145,11 +147,6 @@ function finalize(raw: RawFinding[]): ReviewFinding[] {
   return out;
 }
 
-function firstNonEmptyLine(lines: string[]): number {
-  for (let i = 0; i < lines.length; i++) if (lines[i]!.trim()) return i + 1;
-  return 1;
-}
-
 /** Scan one file's complete text with the deterministic review rules. */
 export function scanReviewFile(path: string, text: string): ReviewFinding[] {
   if (!text || text.includes('\u0000')) return [];
@@ -164,6 +161,17 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
   const maskedLines = masked.split('\n');
   const docs = isDocsPath(path);
   const test = isTestPath(path);
+  // Line-level brace matching in one pass, reused by function/loop/return rules.
+  const braceClose = new Map<number, number>();
+  if (!docs) {
+    const stack: number[] = [];
+    for (let li = 0; li < maskedLines.length; li++) {
+      for (const ch of maskedLines[li] ?? '') {
+        if (ch === '{') stack.push(li);
+        else if (ch === '}' && stack.length) braceClose.set(stack.pop()!, li);
+      }
+    }
+  }
   const codeLine = (i: number): string => maskedLines[i] ?? '';
   const origLine = (i: number): string => lines[i] ?? '';
   const add = (i: number, rule: string, evidence?: string, extra: Partial<RawFinding> = {}): void => {
@@ -207,17 +215,16 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
       const msg = (e as Error)?.message ?? 'invalid JSON';
       const pos = /position\s+(\d+)/i.exec(msg);
       const line = pos ? normalized.slice(0, Number(pos[1])).split('\n').length : 1;
-      raw.push({ path, line, rule: 'json-invalid', evidence: `JSON parse error: ${msg}`, message: `Valid JSON expected: ${msg}` });
+      raw.push({ path, line, rule: 'json-invalid', evidence: `JSON parse error: ${msg}`, fingerprintKey: 'invalid-json', message: `Valid JSON expected: ${msg}` });
     }
   }
 
   // Bracket balance on code files.
   if (!docs && !['markdown', 'text', 'plaintext', 'json', 'yaml', 'toml', 'ini'].includes(lang)) {
-    const scrubbed = maskSource(normalized, lang).masked;
     let round = 0;
     let square = 0;
     let curly = 0;
-    for (const ch of scrubbed) {
+    for (const ch of masked) {
       if (ch === '(') round++;
       else if (ch === ')') round--;
       else if (ch === '[') square++;
@@ -231,6 +238,7 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
         line: lines.length,
         rule: 'unbalanced-brackets',
         evidence: `round ${round}, square ${square}, curly ${curly}`,
+        fingerprintKey: 'unbalanced-brackets',
         message: `Brackets are unbalanced (round ${round}, square ${square}, curly ${curly})`,
       });
     }
@@ -239,6 +247,8 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
   // Line-oriented rules on masked code where comments/strings should not trigger.
   let maxDepth = 0;
   let maxDepthLine = 1;
+  let pyDepth = 0;
+  let pyDepthLine = 1;
   let depth = 0;
   for (let i = 0; i < lines.length; i++) {
     const orig = origLine(i);
@@ -255,19 +265,23 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
     if (/\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(maskedLine) || (pyLike && /^except\b[^:]*:\s*pass\b/.test(maskedLine))) {
       add(i, 'empty-catch', orig, { message: 'empty catch/except block silently swallows an error' });
     }
-    if (jsLike && /(?<![=!<>])==(?!=)|(?<![=!<>])!=(?!=)/.test(maskedLine) && !/[!=]==?\s*null\b/.test(maskedLine)) {
+    if (
+      jsLike &&
+      /(?<![=!<>])==(?!=)|(?<![=!<>])!=(?!=)/.test(maskedLine) &&
+      !/(?:[!=]==?\s*null\b|\bnull\s*[!=]==?)/.test(maskedLine)
+    ) {
       add(i, 'loose-equality', orig);
     }
     if (tsLike && (/(?::\s*any\b|\bas\s+any\b)/.test(maskedLine) || /@ts-(?:ignore|expect-error)\b/.test(orig))) {
       add(i, 'any-type', orig);
     }
     // Security patterns on original lines (because arguments include strings/templates).
-    if (/\.(?:inner|outer)HTML\s*=\s*(?!['"`])|dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:\s*(?!['"`])/.test(orig)) {
+    if (/\.(?:inner|outer)HTML\s*=(?!=)\s*(?!['"`])|dangerouslySetInnerHTML\s*=(?!=)\s*\{\s*\{\s*__html\s*:\s*(?!['"`])/.test(orig)) {
       add(i, 'inner-html', orig);
     }
     if (/\bdocument\.write\s*\(/.test(maskedLine)) add(i, 'document-write', orig);
     if (
-      /\b(?:exec|execSync|spawnSync|execFileSync)\s*\([^)]*(?:\+|\$\{)/.test(orig) ||
+      /(?:(?<![.\w$])|\b(?:child_process|cp)\.)(?:exec|execSync|spawnSync|execFileSync)\s*\([^)]*(?:\+|\$\{)/.test(orig) ||
       /\bos\.system\s*\([^)]*(?:f["']|\+|%|format\()/.test(orig) ||
       /\bsubprocess\.(?:run|call|Popen|check_output|check_call)\s*\([^)]*shell\s*=\s*True/.test(orig)
     ) {
@@ -296,10 +310,15 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
       }
     } else if ((pyLike || lang === 'yaml') && !docs) {
       const indent = (orig.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length;
-      if (t && !t.startsWith('#') && indent / 4 > 5) {
-        raw.push({ path, line: i + 1, rule: 'deep-nesting', evidence: orig, message: `Indentation depth ${Math.floor(indent / 4)} exceeds 5` });
+      const d = Math.floor(indent / 4);
+      if (t && !t.startsWith('#') && d > pyDepth) {
+        pyDepth = d;
+        pyDepthLine = i + 1;
       }
     }
+  }
+  if (pyDepth > 5) {
+    raw.push({ path, line: pyDepthLine, rule: 'deep-nesting', evidence: origLine(pyDepthLine - 1), message: `Indentation depth ${pyDepth} exceeds 5` });
   }
   if (maxDepth > 5) {
     raw.push({
@@ -316,7 +335,7 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
     for (let i = 0; i < lines.length; i++) {
       const start = origLine(i);
       const isFn =
-        /\b(?:function\s+[A-Za-z_$][\w$]*|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?\(?[^=]*\)?\s*=>|(?:async\s+)?[A-Za-z_$][\w$]*\s*\([^)]*\)\s*\{)/.test(start) ||
+        /\b(?:function\s+[A-Za-z_$][\w$]*|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?\([^)]*\)\s*=>|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?[A-Za-z_$][\w$]*\s*=>|(?!(?:if|for|while|switch|catch|with|return)\b)(?:async\s+)?[A-Za-z_$][\w$]*\s*\([^)]*\)\s*\{)/.test(start) ||
         (pyLike && /^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/.test(start)) ||
         (lang === 'rust' && /\bfn\s+[A-Za-z_]\w*\s*\(/.test(start)) ||
         (lang === 'go' && /^\s*func\s+(?:\([^)]*\)\s*)?[A-Za-z_]\w*\s*\(/.test(start));
@@ -335,21 +354,26 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
         }
         end = Math.max(i, end - 1);
       } else {
-        let d = 0;
-        let sawBrace = false;
-        for (let j = i; j < lines.length; j++) {
-          for (const ch of maskedLines[j] ?? '') {
-            if (ch === '{') {
-              d++;
-              sawBrace = true;
-            } else if (ch === '}') d--;
-          }
-          if (sawBrace && d <= 0) {
+        const close = braceClose.get(i);
+        if (close !== undefined) {
+          end = close;
+        } else {
+          let d = 0;
+          let sawBrace = false;
+          for (let j = i; j < lines.length; j++) {
+            for (const ch of maskedLines[j] ?? '') {
+              if (ch === '{') {
+                d++;
+                sawBrace = true;
+              } else if (ch === '}') d--;
+            }
+            if (sawBrace && d <= 0) {
+              end = j;
+              break;
+            }
+            if (!sawBrace && j > i + 2) break;
             end = j;
-            break;
           }
-          if (!sawBrace && j > i + 2) break;
-          end = j;
         }
       }
       if (end - i + 1 > 80) {
@@ -362,25 +386,32 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
   // Duplicate 6-line blocks inside the same file (code files only).
   if (!docs && !test && lines.length >= 12) {
     const blocks = new Map<string, number>();
-    let found = false;
     const windowSize = 6;
-    for (let i = 0; i + windowSize <= lines.length && !found; i++) {
-      const block = lines.slice(i, i + windowSize).map((l) => l.trim()).filter((l) => l && !l.startsWith('//') && !l.startsWith('#') && !l.startsWith('*'));
-      if (block.length < windowSize) continue;
+    const trimmed = lines.map((l) => l.trim());
+    const usable = trimmed.map((l) => !!l && !l.startsWith('//') && !l.startsWith('#') && !l.startsWith('*'));
+    // Rolling count of unusable lines in the 6-line window keeps this O(n).
+    let bad = 0;
+    for (let i = 0; i < windowSize; i++) if (!usable[i]) bad++;
+    for (let i = 0; i + windowSize <= lines.length; i++) {
+      if (i > 0) {
+        if (!usable[i - 1]) bad--;
+        if (!usable[i + windowSize - 1]) bad++;
+      }
+      if (bad > 0) continue;
+      const block = trimmed.slice(i, i + windowSize);
       const key = block.join('\n');
       const first = blocks.get(key);
-      if (first !== undefined && first !== i) {
+      if (first !== undefined) {
         raw.push({ path, line: i + 1, rule: 'duplicate-block', evidence: block.join(' ; '), message: `A ${windowSize}-line block duplicates lines ${first + 1}-${first + windowSize}` });
-        found = true;
         break;
       }
-      if (first === undefined) blocks.set(key, i);
+      blocks.set(key, i);
     }
   }
 
   // File size heuristic.
   if (lines.length > 2500 || normalized.length > 1_000_000) {
-    raw.push({ path, line: 1, rule: 'large-file', evidence: `size ${normalized.length} chars, ${lines.length} lines`, message: `Large file: ${lines.length} lines / ${normalized.length} characters` });
+    raw.push({ path, line: 1, rule: 'large-file', evidence: `size ${normalized.length} chars, ${lines.length} lines`, fingerprintKey: 'large-file', message: `Large file: ${lines.length} lines / ${normalized.length} characters` });
   }
 
   // ---- v1.0.15 semantic-lite rules ----
@@ -391,7 +422,7 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
         const orig = origLine(i).trim();
         const maskedLine = codeLine(i).trim();
         if (!orig || orig.startsWith('//') || orig.startsWith('*')) continue;
-        const m = /^(?:void\s+)?(?:fetch|axios\.(?:get|post|put|delete|patch)|Promise\.\w+|readFile|writeFile|query)\s*\(/.exec(maskedLine);
+        const m = /^(?:fetch|axios\.(?:get|post|put|delete|patch)|Promise\.\w+|readFile|writeFile|query)\s*\(/.exec(maskedLine);
         if (m && !/^(?:await|return|const|let|var|export|yield)\b/.test(maskedLine) && !/\.(?:then|catch|finally)\s*\(/.test(maskedLine) && !/[=]/.test(maskedLine)) {
           add(i, 'floating-promise', orig);
         }
@@ -422,53 +453,42 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
       // Missing return: explicit non-void return type on a function with a braced body and no return inside.
       for (let i = 0; i < lines.length; i++) {
         const start = origLine(i);
-        const m = /(?:function\s+[A-Za-z_$][\w$]*\s*\([^)]*\)|\([^)]*\)\s*=>)\s*:\s*([A-Za-z_$][\w$<>\[\]|, ]*)\s*(?:=>)?\s*\{/.exec(start);
+        const m =
+          /(?:\bfunction\s+[A-Za-z_$][\w$]*|^\s*(?:(?:public|private|protected|static|async)\s+)*[A-Za-z_$][\w$]*)\s*\([^)]*\)\s*:\s*([A-Za-z_$][\w$<>\[\]|, ]*)\s*\{/.exec(start) ??
+          /\([^)]*\)\s*:\s*([A-Za-z_$][\w$<>\[\]|, ]*)\s*=>\s*\{/.exec(start);
         if (!m) continue;
         const rt = m[1]!.trim();
-        if (/^(?:void|never|any|unknown|undefined)$/.test(rt)) continue;
-        let d = 0;
-        let saw = false;
-        let end = -1;
-        for (let j = i; j < lines.length; j++) {
-          for (const ch of maskedLines[j] ?? '') {
-            if (ch === '{') {
-              d++;
-              saw = true;
-            } else if (ch === '}') d--;
-          }
-          if (saw && d <= 0) {
-            end = j;
-            break;
-          }
-        }
-        if (end < 0) continue;
-        const body = lines.slice(i, end + 1).join('\n');
+        if (/^(?:void|never|any|unknown|undefined)$/.test(rt) || /^(?:Promise|Thenable)\s*<\s*(?:void|never|undefined|any|unknown)\s*>$/.test(rt)) continue;
+        const end = braceClose.get(i);
+        if (end === undefined) continue;
+        const body = maskedLines.slice(i, end + 1).join('\n');
         if (!/\breturn\b/.test(body)) add(i, 'missing-return', start, { message: `Function declares return type ${rt} but has no return statement` });
       }
       // Await inside a loop.
       for (let i = 0; i < lines.length; i++) {
-        const t = origLine(i);
+        const t = maskedLines[i] ?? '';
         if (/\b(?:for|while)\s*\(/.test(t)) {
-          let d = 0;
-          let bodyEnd = i;
-          for (let j = i; j < Math.min(lines.length, i + 120); j++) {
-            for (const ch of maskedLines[j] ?? '') {
-              if (ch === '{') d++;
-              else if (ch === '}') d--;
-            }
-            bodyEnd = j;
-            if (d <= 0 && j > i) break;
-          }
+          const hasBrace = t.includes('{');
+          const bodyEnd = hasBrace ? (braceClose.get(i) ?? lines.length - 1) : Math.min(lines.length - 1, i + 1);
           const body = maskedLines.slice(i, bodyEnd + 1).join('\n');
-          if (/\bawait\b/.test(body)) add(i, 'await-in-loop', t);
+          if (/\bawait\b/.test(body)) add(i, 'await-in-loop', origLine(i));
         }
       }
     } else if (pyLike) {
       for (let i = 0; i < lines.length; i++) {
-        const orig = origLine(i);
-        if (/^\s*for\s+.+\s+in\s+.+:/.test(orig)) {
-          const body = lines.slice(i + 1, Math.min(lines.length, i + 25)).join('\n');
-          if (/\bawait\b/.test(body)) add(i, 'await-in-loop', orig);
+        const maskedLine = codeLine(i);
+        if (/^\s*(?:async\s+)?for\s+.+\s+in\s+.+:/.test(maskedLine)) {
+          const baseIndent = (origLine(i).match(/^[ \t]*/)?.[0] ?? '').length;
+          let end = i + 1;
+          while (end < lines.length) {
+            const l = lines[end]!;
+            if (l.trim()) {
+              const ind = (l.match(/^[ \t]*/)?.[0] ?? '').length;
+              if (ind <= baseIndent) break;
+            }
+            end++;
+          }
+          if (/\bawait\b/.test(maskedLines.slice(i + 1, end).join('\n'))) add(i, 'await-in-loop', origLine(i));
         }
       }
     }
@@ -490,7 +510,6 @@ export function scanReviewFile(path: string, text: string): ReviewFinding[] {
   }
 
   // Ensure at least one finding object for non-empty rule hits; finalize resolves metadata/fingerprints.
-  void firstNonEmptyLine;
   return finalize(raw);
 }
 
@@ -599,8 +618,10 @@ export function scanImportIssues(files: Array<{ path: string; text: string }>): 
 
 export function scanReviewFiles(files: Array<{ path: string; text: string }>): ReviewFinding[] {
   const out: ReviewFinding[] = [];
-  for (const f of files) out.push(...scanReviewFile(f.path, f.text));
-  out.push(...scanImportIssues(files));
+  for (const f of files) {
+    for (const finding of scanReviewFile(f.path, f.text)) out.push(finding);
+  }
+  for (const finding of scanImportIssues(files)) out.push(finding);
   out.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.rule.localeCompare(b.rule));
   return out;
 }
@@ -838,20 +859,35 @@ export function analyzeReviewChange(beforeFiles: Array<{ path: string; text: str
     }
   }
   const afterSet = new Set(after.keys());
+  // Every path that equals a changed file, or is a prefix of one ending before a '.' or '/',
+  // is a valid import target stem; checking membership is O(1) instead of scanning all targets.
+  const targetStems = new Set<string>();
+  for (const c of changedTargets) {
+    targetStems.add(c);
+    for (let i = 0; i < c.length; i++) {
+      const ch = c.charCodeAt(i);
+      if (ch === 46 || ch === 47) targetStems.add(c.slice(0, i));
+    }
+  }
   const impacted = new Set<string>();
   for (const f of afterFiles) {
     if (changedTargets.has(f.path)) continue;
-    for (const imp of importSpecs(f.path, f.text)) {
+    const specs = importSpecs(f.path, f.text);
+    if (!specs.length) continue;
+    let dir: string[] | undefined;
+    for (const imp of specs) {
       if (!imp.spec.startsWith('.')) continue;
-      const dir = f.path.split('/').slice(0, -1);
+      if (!dir) dir = f.path.split('/').slice(0, -1);
       const out = [...dir];
       for (const part of imp.spec.split('/')) {
         if (part === '.' || part === '') continue;
         if (part === '..') out.pop();
         else out.push(part);
       }
-      const base = out.join('/');
-      if ([...changedTargets].some((c) => c === base || c.startsWith(base + '.') || c.startsWith(base + '/'))) impacted.add(f.path);
+      if (targetStems.has(out.join('/'))) {
+        impacted.add(f.path);
+        break;
+      }
     }
   }
   const manifestNotes: string[] = [];

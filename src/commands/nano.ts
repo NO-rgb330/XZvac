@@ -223,7 +223,7 @@ export default {
     if (!readOnly) {
       let draft: string | null = null;
       try {
-        draft = await ctx.ui.getDraft(found.name);
+        draft = await ctx.ui.getDraft(path);
       } catch {
         draft = null;
       }
@@ -235,10 +235,10 @@ export default {
           startText = draft;
           recovered = true;
         } else {
-          ctx.ui.clearDraft(found.name);
+          ctx.ui.clearDraft(path);
         }
       } else if (draft !== null) {
-        ctx.ui.clearDraft(found.name);
+        ctx.ui.clearDraft(path);
       }
     }
 
@@ -340,7 +340,7 @@ export default {
         draftTimer = undefined;
         if (!buf.dirty) return;
         try {
-          void Promise.resolve(ctx.ui.saveDraft(node.name, buf.text())).catch(() => undefined);
+          void Promise.resolve(ctx.ui.saveDraft(path, buf.text())).catch(() => undefined);
         } catch {
           /* storage full or unavailable; the beforeunload warning stays */
         }
@@ -367,7 +367,7 @@ export default {
         node = updated;
         buf.dirty = false;
         clearDraftTimer();
-        ctx.ui.clearDraft(node.name);
+        ctx.ui.clearDraft(path);
         ctx.ui.setUnsaved(false);
         status = `[ Saved ${node.name} (${formatBytes(node.size)}) ]`;
         return true;
@@ -431,7 +431,7 @@ export default {
             prompt = null;
             buf.dirty = false;
             clearDraftTimer();
-            ctx.ui.clearDraft(node.name);
+            ctx.ui.clearDraft(path);
             ctx.ui.setUnsaved(false);
             quit = true;
             return;
@@ -617,7 +617,7 @@ export default {
       if (buf.dirty && !readOnly && !quit) {
         // Leaving with unsaved changes (cancel or closed screen): keep the draft for recovery.
         try {
-          void Promise.resolve(ctx.ui.saveDraft(node.name, buf.text())).catch(() => undefined);
+          void Promise.resolve(ctx.ui.saveDraft(path, buf.text())).catch(() => undefined);
         } catch {
           /* ignore */
         }

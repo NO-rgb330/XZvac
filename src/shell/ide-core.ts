@@ -164,6 +164,11 @@ function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function evictFirst<K>(map: Map<K, unknown>): void {
+  const k = map.keys().next().value;
+  if (k !== undefined) map.delete(k);
+}
+
 function repoIdForName(name: string): string {
   const id = name.toLowerCase();
   return id === HOME_REPO_ID ? 'repo-home' : id;
@@ -700,10 +705,7 @@ async function treeViewWithReadme(vfs: Vfs, repo: IdeRepoRecord): Promise<IdeTre
     }
   }
   treeCache.set(cacheKey, { revision: vfs.revision, treeVersion: vfs.tree.version, branch: repo.currentBranch, view });
-  if (treeCache.size > 12) {
-    const first = treeCache.keys().next().value;
-    if (first !== undefined) treeCache.delete(first);
-  }
+  if (treeCache.size > 12) evictFirst(treeCache);
   return view;
 }
 
@@ -778,7 +780,8 @@ interface ReviewFileSet {
   scanned: number;
 }
 
-const workingScanCache = new Map<string, { key: string; value: { findings: ReviewFinding[]; limits: string[]; scanned: number; files: Array<{ path: string; text: string }> } }>();
+const workingScanCache = new Map<string, { findings: ReviewFinding[]; limits: string[]; scanned: number }>();
+const workingFilesCache = new Map<string, Array<{ path: string; text: string }>>();
 const commitFixedCache = new Map<string, ReviewFinding[]>();
 const fileFindingsCache = new Map<string, ReviewFinding[]>();
 const FILE_FINDINGS_CACHE_MAX = 2500;
@@ -798,10 +801,7 @@ async function scanFilesCachedWithReview(files: Array<{ path: string; text: stri
     if (!found) {
       found = rv.scanReviewFile(f.path, f.text);
       fileFindingsCache.set(key, found);
-      if (fileFindingsCache.size > FILE_FINDINGS_CACHE_MAX) {
-        const first = fileFindingsCache.keys().next().value;
-        if (first !== undefined) fileFindingsCache.delete(first);
-      }
+      if (fileFindingsCache.size > FILE_FINDINGS_CACHE_MAX) evictFirst(fileFindingsCache);
     }
     out.push(...found);
   }
@@ -811,8 +811,9 @@ async function scanFilesCachedWithReview(files: Array<{ path: string; text: stri
 }
 
 function clearReviewCaches(repoId?: string): void {
-  for (const k of [...workingScanCache.keys()]) if (!repoId || k.startsWith(`${repoId}:`)) workingScanCache.delete(k);
-  for (const k of [...commitFixedCache.keys()]) if (!repoId || k.startsWith(`${repoId}:`)) commitFixedCache.delete(k);
+  for (const m of [workingScanCache, workingFilesCache, commitFixedCache] as Map<string, unknown>[]) {
+    for (const k of [...m.keys()]) if (!repoId || k.startsWith(`${repoId}:`)) m.delete(k);
+  }
 }
 
 function isReviewTestPath(path: string): boolean {
@@ -915,19 +916,24 @@ async function scanFilesWithReview(files: Array<{ path: string; text: string }>)
 async function scanWorkingRepo(
   vfs: Vfs,
   repo: IdeRepoRecord,
+  keepFiles = false,
 ): Promise<{ findings: ReviewFinding[]; limits: string[]; scanned: number; files: Array<{ path: string; text: string }> }> {
   const key = `${repo.id}:${vfs.revision}:${repo.name}`;
   const hit = workingScanCache.get(key);
-  if (hit) return hit.value;
-  const read = await readTextFilesForReview(vfs, repo);
-  const findings = await scanFilesCachedWithReview(read.files);
-  const value = { findings, limits: read.limits, scanned: read.scanned, files: read.files };
-  workingScanCache.set(key, { key, value });
-  if (workingScanCache.size > 10) {
-    const first = workingScanCache.keys().next().value;
-    if (first !== undefined) workingScanCache.delete(first);
+  let files = keepFiles ? workingFilesCache.get(key) : undefined;
+  if (!hit || (keepFiles && !files)) {
+    const read = await readTextFilesForReview(vfs, repo);
+    if (keepFiles) {
+      files = read.files;
+      workingFilesCache.set(key, files);
+      if (workingFilesCache.size > 2) evictFirst(workingFilesCache);
+    }
+    if (!hit) {
+      workingScanCache.set(key, { findings: await scanFilesCachedWithReview(read.files), limits: read.limits, scanned: read.scanned });
+      if (workingScanCache.size > 10) evictFirst(workingScanCache);
+    }
   }
-  return value;
+  return { ...workingScanCache.get(key)!, files: files ?? [] };
 }
 
 async function commitFixedFindings(repo: IdeRepoRecord, record: IdeCommitRecord): Promise<ReviewFinding[]> {
@@ -936,26 +942,28 @@ async function commitFixedFindings(repo: IdeRepoRecord, record: IdeCommitRecord)
   if (hit) return hit;
   const rv = await import('../engine/review');
   const packed = readCommitDiffFilesForReview(record);
-  void rv;
   const beforeFindings = await scanFilesCachedWithReview(packed.before);
   const afterFindings = await scanFilesCachedWithReview(packed.after);
   const diff = rv.diffReviewFindings(beforeFindings, afterFindings);
   const fixed = diff.findings.filter((f) => f.status === 'fixed');
   commitFixedCache.set(key, fixed);
-  if (commitFixedCache.size > 80) {
-    const first = commitFixedCache.keys().next().value;
-    if (first !== undefined) commitFixedCache.delete(first);
-  }
+  if (commitFixedCache.size > 80) evictFirst(commitFixedCache);
   return fixed;
 }
 
-async function computeIssueEvidence(vfs: Vfs, repo: IdeRepoRecord, issue: IdeIssue): Promise<IdeIssueEvidence> {
-  const rv = await import('../engine/review');
-  const mentionCommits = repo.commits.filter((c) => rv.parseMentionLinks(c.message).includes(issue.number));
-  const fixCommits = repo.commits.filter((c) => rv.parseFixLinks(c.message).includes(issue.number));
-  const linkedPrs = repo.prs.filter((p) => rv.parseMentionLinks(`${p.title}\n${p.body}`).includes(issue.number));
-  const working = await scanWorkingRepo(vfs, repo);
-  const workingFp = new Set(working.findings.map((f) => f.fingerprint));
+interface EvidenceCtx {
+  w(): Promise<Set<string>>;
+  c(c: IdeCommitRecord): [number[], number[]];
+  p(p: IdePullRequest): number[];
+}
+
+type IssueBoard = (issue: IdeIssue) => Promise<IdeIssueEvidence>;
+
+async function computeIssueEvidence(repo: IdeRepoRecord, issue: IdeIssue, ctx: EvidenceCtx): Promise<IdeIssueEvidence> {
+  const mentionCommits = repo.commits.filter((c) => ctx.c(c)[0].includes(issue.number));
+  const fixCommits = repo.commits.filter((c) => ctx.c(c)[1].includes(issue.number));
+  const linkedPrs = repo.prs.filter((p) => ctx.p(p).includes(issue.number));
+  const workingFp = await ctx.w();
   const origin = issue.origin;
   const originPresent = origin ? workingFp.has(origin.fingerprint) : false;
   let fixedFindings: string[] = [];
@@ -1024,13 +1032,37 @@ async function computeIssueEvidence(vfs: Vfs, repo: IdeRepoRecord, issue: IdeIss
   return { status, summary, commits: linkedCommits, prs, fixedFindings, testsChanged, checksPassed };
 }
 
+async function issueBoard(vfs: Vfs, repo: IdeRepoRecord): Promise<IssueBoard> {
+  const rv = await import('../engine/review');
+  let workingFp: Promise<Set<string>> | undefined;
+  const links = new Map<string, [number[], number[]]>();
+  const prs = new Map<number, number[]>();
+  const memo = new Map<number, Promise<IdeIssueEvidence>>();
+  const ctx: EvidenceCtx = {
+    w: () => (workingFp ??= scanWorkingRepo(vfs, repo).then((w) => new Set(w.findings.map((f) => f.fingerprint)))),
+    c: (c) => {
+      let v = links.get(c.id);
+      if (!v) links.set(c.id, (v = [rv.parseMentionLinks(c.message), rv.parseFixLinks(c.message)]));
+      return v;
+    },
+    p: (p) => {
+      let v = prs.get(p.number);
+      if (!v) prs.set(p.number, (v = rv.parseMentionLinks(`${p.title}\n${p.body}`)));
+      return v;
+    },
+  };
+  return (issue) => {
+    let p = memo.get(issue.number);
+    if (!p) memo.set(issue.number, (p = computeIssueEvidence(repo, issue, ctx)));
+    return p;
+  };
+}
+
 async function issuesWithEvidence(vfs: Vfs, store: IdeStore, repo: IdeRepoRecord): Promise<IdeIssue[]> {
   void store;
+  const board = await issueBoard(vfs, repo);
   const out: IdeIssue[] = [];
-  for (const issue of [...repo.issues].reverse()) {
-    const copy: IdeIssue = { ...issue, evidence: await computeIssueEvidence(vfs, repo, issue) };
-    out.push(copy);
-  }
+  for (const issue of [...repo.issues].reverse()) out.push({ ...issue, evidence: await board(issue) });
   return out;
 }
 
@@ -1130,7 +1162,7 @@ async function buildReviewResult(
   store: IdeStore,
   repo: IdeRepoRecord,
   scope: IdeReviewScope,
-  opts: { path?: string; commitId?: string; prNumber?: number; from?: string; to?: string } = {},
+  opts: { path?: string; commitId?: string; prNumber?: number; from?: string; to?: string; evidence?: IssueBoard } = {},
 ): Promise<IdeReviewResult> {
   const rv = await import('../engine/review');
   ensureMain(repo);
@@ -1156,7 +1188,7 @@ async function buildReviewResult(
       beforeFiles = snap.files;
       limits.push(...snap.limits);
     }
-    const working = await scanWorkingRepo(vfs, repo);
+    const working = await scanWorkingRepo(vfs, repo, true);
     precomputedAfter = working.findings;
     afterFiles = working.files;
     limits.push(...working.limits);
@@ -1258,8 +1290,9 @@ async function buildReviewResult(
   const counts = recountReview(findings);
   const risk = rv.reviewRisk(findings);
   const issueFixes: IdeReviewResult['issueFixes'] = [];
+  const board = opts.evidence ?? (await issueBoard(vfs, repo));
   for (const issue of [...repo.issues].reverse()) {
-    const evidence = await computeIssueEvidence(vfs, repo, issue);
+    const evidence = await board(issue);
     if (commitFilter) {
       if (!evidence.commits.includes(commitFilter)) continue;
     } else if (prFilter !== null) {
@@ -1304,6 +1337,7 @@ function mergeGateFor(review: IdeReviewResult): { ready: boolean; blockers: stri
 
 async function prsWithReview(vfs: Vfs, store: IdeStore, repo: IdeRepoRecord): Promise<IdePullRequest[]> {
   const rv = await import('../engine/review');
+  const board = await issueBoard(vfs, repo);
   const out: IdePullRequest[] = [];
   for (const pr of [...repo.prs].reverse()) {
     const copy: IdePullRequest = { ...pr };
@@ -1311,7 +1345,7 @@ async function prsWithReview(vfs: Vfs, store: IdeStore, repo: IdeRepoRecord): Pr
     if (linked.length) copy.linkedIssues = linked;
     if (repo.branches[pr.base] && repo.branches[pr.head]) {
       try {
-        copy.review = await buildReviewResult(vfs, store, repo, 'pr', { prNumber: pr.number });
+        copy.review = await buildReviewResult(vfs, store, repo, 'pr', { prNumber: pr.number, evidence: board });
         copy.mergeGate = mergeGateFor(copy.review);
       } catch {
         /* keep the PR usable if its branches disappeared */
@@ -1334,13 +1368,7 @@ async function attachPrsMeta(vfs: Vfs, store: IdeStore, res: IdeResult, repo: Id
 
 async function handleReview(vfs: Vfs, store: IdeStore, req: Extract<IdeRequest, { type: 'review' }>): Promise<IdeResult> {
   const repo = needRepo(store, req.repoId);
-  const review = await buildReviewResult(vfs, store, repo, req.scope, {
-    ...(req.path !== undefined ? { path: req.path } : {}),
-    ...(req.commitId !== undefined ? { commitId: req.commitId } : {}),
-    ...(req.prNumber !== undefined ? { prNumber: req.prNumber } : {}),
-    ...(req.from !== undefined ? { from: req.from } : {}),
-    ...(req.to !== undefined ? { to: req.to } : {}),
-  });
+  const review = await buildReviewResult(vfs, store, repo, req.scope, req);
   const hist = repo.reviewHistory ?? (repo.reviewHistory = []);
   hist.push({
     at: now(),

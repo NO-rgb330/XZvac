@@ -1,6 +1,6 @@
 import type { SymbolChange, SymbolInfo } from './types';
 import { similarity, tokens } from './intraline';
-import { maskSource } from './mask';
+import { maskSource, type MaskResult } from './mask';
 
 const CONTROL = new Set([
   'if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'with', 'else', 'do', 'try', 'typeof',
@@ -123,11 +123,12 @@ interface Draft {
 
 function jsSymbols(rawLines: string[], maskedLines: string[]): Draft[] {
   const out: Draft[] = [];
-  const classes: Array<{ name: string; start: number; end: number; exported: boolean }> = [];
+  const classStack: Array<{ name: string; start: number; end: number; exported: boolean }> = [];
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i]!;
     const raw = rawLines[i] ?? '';
     if (!line.trim()) continue;
+    while (classStack.length && classStack[classStack.length - 1]!.end <= i + 1) classStack.pop();
     const exported = /^\s*export\b/.test(line);
     let m: RegExpExecArray | null;
     if ((m = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*(\([^)]*\)[^{]*)/.exec(line))) {
@@ -137,7 +138,7 @@ function jsSymbols(rawLines: string[], maskedLines: string[]): Draft[] {
     }
     if ((m = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/.exec(line))) {
       const end = braceEnd(maskedLines, i);
-      classes.push({ name: m[1]!, start: i + 1, end, exported });
+      classStack.push({ name: m[1]!, start: i + 1, end, exported });
       out.push({ name: m[1]!, kind: 'class', startLine: i + 1, endLine: end, chain: '', signature: raw.trim().replace(/\s+/g, ' '), exported });
       continue;
     }
@@ -174,7 +175,7 @@ function jsSymbols(rawLines: string[], maskedLines: string[]): Draft[] {
       });
       continue;
     }
-    const owner = [...classes].filter((c) => i + 1 > c.start && i + 1 < c.end).sort((a, b) => b.start - a.start)[0];
+    const owner = classStack.length ? classStack[classStack.length - 1] : undefined;
     if (owner) {
       if (
         (m = /^\s+(?:public\s+|private\s+|protected\s+|static\s+|readonly\s+|async\s+|override\s+|get\s+|set\s+|\*\s*)*([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)\s*(?::\s*[^{]+)?\{/.exec(line))
@@ -245,10 +246,11 @@ function braceLangSymbols(rawLines: string[], maskedLines: string[], kind: 'rust
     const line = maskedLines[i]!;
     const raw = rawLines[i] ?? '';
     if (!line.trim()) continue;
+    while (containers.length && containers[containers.length - 1]!.end <= i + 1) containers.pop();
     let m: RegExpExecArray | null;
     if (kind === 'rust') {
       if ((m = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)/.exec(line))) {
-        const owner = [...containers].filter((c) => i + 1 > c.start && i + 1 < c.end).sort((a, b) => b.start - a.start)[0];
+        const owner = containers.length ? containers[containers.length - 1] : undefined;
         out.push({ name: m[1]!, kind: 'function', startLine: i + 1, endLine: braceEnd(maskedLines, i), chain: owner?.name ?? '', signature: raw.trim(), exported: /^\s*pub\b/.test(line) });
         continue;
       }
@@ -278,7 +280,7 @@ function braceLangSymbols(rawLines: string[], maskedLines: string[], kind: 'rust
       if ((m = /^\s*(?:static\s+|inline\s+|extern\s+|const\s+|unsigned\s+|signed\s+|long\s+|short\s+)*[A-Za-z_][\w:<>,*&\s]*?\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?\{/.exec(line))) {
         const name = m[1]!;
         if (!CONTROL.has(name)) {
-          const owner = [...containers].filter((c) => i + 1 > c.start && i + 1 < c.end).sort((a, b) => b.start - a.start)[0];
+          const owner = containers.length ? containers[containers.length - 1] : undefined;
           out.push({ name, kind: 'function', startLine: i + 1, endLine: braceEnd(maskedLines, i), chain: owner?.name ?? '', signature: raw.trim(), exported: true });
         }
       }
@@ -315,19 +317,30 @@ function cssSymbols(rawLines: string[], maskedLines: string[]): Draft[] {
 function htmlSymbols(rawLines: string[]): Draft[] {
   const out: Draft[] = [];
   const src = rawLines.join('\n');
+  const nl: number[] = [];
+  for (let i = 0; i < src.length; i++) if (src.charCodeAt(i) === 10) nl.push(i);
+  const lineAt = (offset: number): number => {
+    let lo = 0;
+    let hi = nl.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (nl[mid]! < offset) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo + 1;
+  };
   // ids on elements
   const tagRe = /<([a-zA-Z][\w-]*)\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*>/g;
   for (const m of src.matchAll(tagRe)) {
-    const offset = m.index ?? 0;
-    const line = src.slice(0, offset).split('\n').length;
+    const line = lineAt(m.index ?? 0);
     out.push({ name: m[2]!, kind: 'element', startLine: line, endLine: line, chain: m[1]!.toLowerCase(), signature: m[0].trim().slice(0, 120), exported: true });
   }
   for (const tag of ['script', 'style'] as const) {
     const open = new RegExp(`<${tag}\\b`, 'i').exec(src);
     if (!open) continue;
-    const startLine = src.slice(0, open.index).split('\n').length;
+    const startLine = lineAt(open.index);
     const close = new RegExp(`</${tag}>`, 'i').exec(src.slice(open.index));
-    const endLine = close ? src.slice(0, open.index + close.index + close[0].length).split('\n').length : startLine;
+    const endLine = close ? lineAt(open.index + close.index + close[0].length) : startLine;
     out.push({ name: tag, kind: tag, startLine, endLine, chain: '', signature: `<${tag}>`, exported: true });
   }
   return out;
@@ -339,7 +352,17 @@ function markdownSymbols(rawLines: string[]): Draft[] {
     const m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(rawLines[i]!);
     if (m) heads.push({ level: m[1]!.length, name: m[2]!.trim(), line: i + 1, signature: rawLines[i]!.trim() });
   }
-  const lastNonEmpty = rawLines.length - 1 - [...rawLines].reverse().findIndex((l) => l.trim().length > 0);
+  let lastNonEmpty = rawLines.length - 1;
+  while (lastNonEmpty >= 0 && !rawLines[lastNonEmpty]!.trim()) lastNonEmpty--;
+  // Nearest following heading at the same or a higher level, in one right-to-left pass.
+  const nextLine = new Array<number>(heads.length);
+  const stack: number[] = [];
+  for (let h = heads.length - 1; h >= 0; h--) {
+    const cur = heads[h]!;
+    while (stack.length && heads[stack[stack.length - 1]!]!.level > cur.level) stack.pop();
+    nextLine[h] = stack.length ? heads[stack[stack.length - 1]!]!.line : 0;
+    stack.push(h);
+  }
   const out: Draft[] = [];
   const open: Array<{ level: number; name: string }> = [];
   for (let h = 0; h < heads.length; h++) {
@@ -347,8 +370,8 @@ function markdownSymbols(rawLines: string[]): Draft[] {
     while (open.length && open[open.length - 1]!.level >= cur.level) open.pop();
     const chain = open.map((x) => x.name).join(' > ');
     open.push({ level: cur.level, name: cur.name });
-    const next = heads.slice(h + 1).find((x) => x.level <= cur.level);
-    const endLine = next ? next.line - 1 : Math.max(cur.line, lastNonEmpty + 1);
+    const next = nextLine[h]!;
+    const endLine = next ? next - 1 : Math.max(cur.line, lastNonEmpty + 1);
     out.push({ name: cur.name, kind: 'heading', startLine: cur.line, endLine, chain, signature: cur.signature, exported: true });
   }
   return out;
@@ -356,6 +379,23 @@ function markdownSymbols(rawLines: string[]): Draft[] {
 
 function jsonSymbols(rawLines: string[]): Draft[] {
   const out: Draft[] = [];
+  // Match each block value to its closing line in one pass over the lines.
+  const blockEnd = new Map<number, number>();
+  const pending: Array<{ indent: number; line: number }> = [];
+  for (let j = 0; j < rawLines.length; j++) {
+    const l = rawLines[j]!;
+    const closing = /^\s*[}\]]/.test(l);
+    const d = indentOf(l);
+    if (closing) {
+      while (pending.length && pending[pending.length - 1]!.indent >= d) {
+        const p = pending.pop()!;
+        blockEnd.set(p.line, j + 1);
+      }
+    }
+    const m = /^(\s*)"(?:\\.|[^"\\])*"\s*:\s*([{\[].*)$/.exec(l);
+    if (m) pending.push({ indent: indentOf(m[1] ?? ''), line: j });
+  }
+  const lastLine = rawLines.length;
   const stack: Array<{ indent: number; name: string; end: number }> = [];
   for (let i = 0; i < rawLines.length; i++) {
     const raw = rawLines[i]!;
@@ -365,17 +405,7 @@ function jsonSymbols(rawLines: string[]): Draft[] {
     if (!m) continue;
     const name = m[2]!;
     const value = m[3] ?? '';
-    let end = i + 1;
-    if (value.startsWith('{') || value.startsWith('[')) {
-      for (let j = i + 1; j < rawLines.length; j++) {
-        const l = rawLines[j]!;
-        if (/^\s*[}\]]/.test(l) && indentOf(l) <= indent) {
-          end = j + 1;
-          break;
-        }
-        end = j + 1;
-      }
-    }
+    const end = value.startsWith('{') || value.startsWith('[') ? blockEnd.get(i) ?? lastLine : i + 1;
     while (stack.length && stack[stack.length - 1]!.indent >= indent) stack.pop();
     const chain = stack.map((s) => s.name).join('.');
     out.push({ name, kind: 'key', startLine: i + 1, endLine: end, chain, signature: raw.trim().slice(0, 100), exported: true });
@@ -394,12 +424,18 @@ export interface SymbolMap {
   openKind?: string;
 }
 
+export interface SymbolMapPrep {
+  mask: MaskResult;
+  rawLines?: string[];
+  maskedLines?: string[];
+}
+
 /** Detect nested symbols and whole-file token frequencies. Heuristic: never a syntax tree. */
-export function buildSymbolMap(src: string, lang?: string): SymbolMap {
+export function buildSymbolMap(src: string, lang?: string, prep?: SymbolMapPrep): SymbolMap {
   const language = lang ?? 'text';
-  const mask = maskSource(src, language);
-  const rawLines = src.replace(/\r\n?/g, '\n').split('\n');
-  const maskedLines = mask.masked.replace(/\r\n?/g, '\n').split('\n');
+  const mask = prep?.mask ?? maskSource(src, language);
+  const rawLines = prep?.rawLines ?? src.replace(/\r\n?/g, '\n').split('\n');
+  const maskedLines = prep?.maskedLines ?? mask.masked.replace(/\r\n?/g, '\n').split('\n');
   let drafts: Draft[] = [];
   if (language === 'typescript' || language === 'javascript') drafts = jsSymbols(rawLines, maskedLines);
   else if (language === 'python') drafts = pythonSymbols(rawLines, maskedLines);
@@ -455,14 +491,24 @@ export function compareSymbols(oldMap: SymbolMap, newMap: SymbolMap): SymbolChan
   const changes: SymbolChange[] = [];
   const removed = oldMap.symbols.filter((s) => !newBy.has(keyOf(s)));
   const added = newMap.symbols.filter((s) => !oldBy.has(keyOf(s)));
+  const oldTokens = new Map<SymbolInfo, string[]>();
+  const newTokens = new Map<SymbolInfo, string[]>();
+  const tokensOf = (map: Map<SymbolInfo, string[]>, lines: string[], s: SymbolInfo): string[] => {
+    let t = map.get(s);
+    if (!t) {
+      t = tokens(bodyKey(lines, s));
+      map.set(s, t);
+    }
+    return t;
+  };
   const consumed = new Set<SymbolInfo>();
   for (const n of added) {
-    const nTokens = tokens(bodyKey(newMap.rawLines, n));
+    const nTokens = tokensOf(newTokens, newMap.rawLines, n);
     let best: SymbolInfo | undefined;
     let bestScore = 0.8;
     for (const o of removed) {
       if (consumed.has(o) || o.kind !== n.kind) continue;
-      const score = similarity(tokens(bodyKey(oldMap.rawLines, o)), nTokens);
+      const score = similarity(tokensOf(oldTokens, oldMap.rawLines, o), nTokens);
       if (score >= bestScore) {
         best = o;
         bestScore = score;
@@ -540,19 +586,23 @@ export function findImpacted(
   const more: Record<string, number> = {};
   if (!targets.length) return { callers, more };
   const patterns = targets.map((t) => ({ ...t, re: new RegExp(`(?<![\\p{L}\\p{N}_$])${t.symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_$])`, 'u') }));
+  const counts = new Map<string, number>();
   for (const file of files) {
     const masked = maskSource(file.text, languageOf(file.path)).masked.replace(/\r\n?/g, '\n');
     const lines = masked.split('\n');
     for (const target of patterns) {
-      if ((more[target.symbol] ?? 0) > 0) continue; // already capped
+      if ((more[target.symbol] ?? 0) > 0) continue;
+      let count = counts.get(target.symbol) ?? 0;
       for (let i = 0; i < lines.length; i++) {
         if (!target.re.test(lines[i]!)) continue;
-        if (callers.filter((c) => c.symbol === target.symbol).length >= capPerSymbol) {
+        if (count >= capPerSymbol) {
           more[target.symbol] = (more[target.symbol] ?? 0) + 1;
           continue;
         }
         callers.push({ symbol: target.symbol, path: file.path, line: i + 1, note: target.note });
+        count++;
       }
+      counts.set(target.symbol, count);
     }
   }
   return { callers, more };

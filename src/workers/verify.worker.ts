@@ -777,7 +777,8 @@ async function collectChecks(checkEnv: CheckEnv): Promise<CheckResult[]> {
 async function verify(input: VerifyRequest = {}): Promise<VerifyReport> {
   const t0 = performance.now();
   const notes: string[] = [];
-  const analysis = await analyze(await readDb(), await readOpfs(), input.deep !== false);
+  const [db, opfs] = await Promise.all([readDb(), readOpfs()]);
+  const analysis = await analyze(db, opfs, input.deep !== false);
   for (const n of analysis.opfs.scanNotes) notes.push(n);
   if (analysis.db.error) notes.push(`Database: ${analysis.db.error}`);
   if (analysis.opfs.error) notes.push(`OPFS: ${analysis.opfs.error}`);
@@ -812,15 +813,15 @@ async function verify(input: VerifyRequest = {}): Promise<VerifyReport> {
 }
 
 async function runChecksNow(): Promise<CheckResult[]> {
-  const analysis = await analyze(await readDb(), await readOpfs(), false);
+  const [db, opfs] = await Promise.all([readDb(), readOpfs()]);
+  const analysis = await analyze(db, opfs, false);
   return collectChecks(analysis.checkEnv);
 }
 
 // ------------------------------------------------------------------ BIOS (runs here, not in the core)
 
 async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> {
-  const first = await analyze(await readDb(), await readOpfs(), false);
-  const settings: Record<string, unknown> = { ...first.db.settings };
+  const settings: Record<string, unknown> = { ...(await readDb()).settings };
   const env: SetupEnv = {
     version: req.version,
     buildHash: req.buildHash,
@@ -868,7 +869,8 @@ async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> 
       } catch {
         /* keep zeros */
       }
-      const a = await analyze(await readDb(), await readOpfs(), false);
+      const [db, opfs] = await Promise.all([readDb(), readOpfs()]);
+      const a = await analyze(db, opfs, false);
       let persisted = false;
       try {
         persisted = await navigator.storage.persisted();
@@ -890,7 +892,8 @@ async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> 
     },
     runChecks() {
       return (async function* () {
-        const a = await analyze(await readDb(), await readOpfs(), false);
+        const [db, opfs] = await Promise.all([readDb(), readOpfs()]);
+        const a = await analyze(db, opfs, false);
         for await (const r of runChecks(createChecks(a.checkEnv))) yield r;
       })();
     },

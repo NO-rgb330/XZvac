@@ -289,6 +289,7 @@ export class NotepadTab implements NotepadController {
   private language = 'text';
   private dirty = false;
   private busy = false;
+  private editStamp = 0;
   private caseSensitive = false;
 
   private selectedIssue: number | null = null;
@@ -298,6 +299,8 @@ export class NotepadTab implements NotepadController {
   private reviewResult: IdeReviewResult | null = null;
   private reviewRepoId = '';
   private reviewLoading = false;
+  private reviewSeq = 0;
+  private reviewQueued = false;
   private readonly reviewChecked = new Set<string>();
   private reviewVisibleLimit = 80;
   private reviewFocusIndex = 0;
@@ -660,7 +663,7 @@ export class NotepadTab implements NotepadController {
   }
 
   private handleEdit(): void {
-    if (this.busy) return;
+    this.editStamp++;
     this.setDirty(true);
     if (!this.findbar.hidden) this.refreshFindCount();
     if (this.mode === 'small') this.schedulePreview();
@@ -678,10 +681,7 @@ export class NotepadTab implements NotepadController {
     this.gutter.setMarkers(new Map());
     this.diagnosticsEl.hidden = true;
     this.diagTextEl.textContent = '';
-    if (this.editorVisible) {
-      if (this.mode === 'large') this.large.onShow();
-      else this.small.onShow();
-    }
+    if (this.editorVisible) this.gutter.refresh();
   }
 
   private scheduleInlineDiagnostics(): void {
@@ -700,8 +700,9 @@ export class NotepadTab implements NotepadController {
     }
     const seq = ++this.inlineScanSeq;
     const path = this.doc ? this.docRel || this.doc.name : this.nameEl.value.trim() || 'untitled.txt';
-    const text = this.currentText();
-    if (text.length > 1_000_000 || text.includes('\u0000')) {
+    // Large files always exceed the inline limit: check before joining the whole document.
+    const text = this.mode === 'large' ? null : this.currentText();
+    if (text === null || text.length > 1_000_000 || text.includes('\u0000')) {
       if (seq !== this.inlineScanSeq) return;
       this.inlineFindings = [];
       this.inlineDiagIndex = 0;
@@ -740,10 +741,7 @@ export class NotepadTab implements NotepadController {
       }
     }
     this.gutter.setMarkers(map);
-    if (this.editorVisible) {
-      if (this.mode === 'large') this.large.onShow();
-      else this.small.onShow();
-    }
+    if (this.editorVisible) this.gutter.refresh();
   }
 
   private updateDiagBar(): void {
@@ -1005,15 +1003,16 @@ export class NotepadTab implements NotepadController {
   private async ensureSection(key: 'issues' | 'prs' | 'commits' | 'runs' | 'releases'): Promise<void> {
     if (this.metaRepoId !== this.currentRepoId) this.resetMeta(this.currentRepoId);
     if (this.meta[key] !== null || this.metaLoading === key) return;
+    const repoId = this.currentRepoId;
     this.metaLoading = key;
     const section = key === 'runs' ? 'actions' : key;
     try {
-      const res = await this.core.tabIde({ type: 'meta', repoId: this.currentRepoId, section });
-      if (this.metaRepoId !== this.currentRepoId) return;
+      const res = await this.core.tabIde({ type: 'meta', repoId, section });
+      if (repoId !== this.currentRepoId) return;
       if (!res.ok) this.viewError = res.error ?? 'Could not load this section.';
       else this.applyMeta(res);
     } catch {
-      this.viewError = 'Could not load this section.';
+      if (repoId === this.currentRepoId) this.viewError = 'Could not load this section.';
     } finally {
       if (this.metaLoading === key) this.metaLoading = null;
       if (this.metaRepoId === this.currentRepoId) this.renderCurrentGhTab();
@@ -1023,9 +1022,10 @@ export class NotepadTab implements NotepadController {
   // ------------------------------------------------------------------ data loading
 
   private async refreshAll(): Promise<void> {
+    const startRepo = this.currentRepoId;
     try {
       // The tree response already includes state + repo view, so boot/first show is one round trip.
-      let res = await this.core.tabIde({ type: 'tree', repoId: this.currentRepoId });
+      let res = await this.core.tabIde({ type: 'tree', repoId: startRepo });
       if (!res.ok) {
         const st = await this.core.tabIde({ type: 'state' });
         if (!st.ok || !st.state) {
@@ -1037,6 +1037,7 @@ export class NotepadTab implements NotepadController {
         res = await this.core.tabIde({ type: 'tree', repoId: this.currentRepoId });
       }
       if (res.ok) {
+        if (res.repo && res.repo.repo.id !== this.currentRepoId) return;
         this.applyResult(res);
       } else {
         this.msg(res.error ?? 'Could not load the repository.', true);
@@ -1047,7 +1048,9 @@ export class NotepadTab implements NotepadController {
   }
 
   private async refreshCurrentTree(): Promise<void> {
-    const res = await this.core.tabIde({ type: 'tree', repoId: this.currentRepoId });
+    const repoId = this.currentRepoId;
+    const res = await this.core.tabIde({ type: 'tree', repoId });
+    if (repoId !== this.currentRepoId) return;
     if (res.ok) this.applyResult(res);
   }
 
@@ -1732,6 +1735,7 @@ export class NotepadTab implements NotepadController {
 
   private newFile(): void {
     if (this.dirty && !confirm('Discard the unsaved changes in this tab?')) return;
+    if (this.ghTab !== 'code') this.setGhTab('code');
     this.doc = null;
     this.docRel = '';
     this.docRepoId = this.currentRepoId;
@@ -1794,6 +1798,7 @@ export class NotepadTab implements NotepadController {
     const text = this.currentText();
     const repoId = doc ? this.docRepoId ?? this.currentRepoId : this.currentRepoId;
     const dirPath = doc ? undefined : this.fullPath(this.currentDir, repoId);
+    const stamp = this.editStamp;
     this.busy = true;
     this.updateState();
     try {
@@ -1813,7 +1818,7 @@ export class NotepadTab implements NotepadController {
         this.expandAncestors(this.docRel);
       }
       this.nameEl.value = res.name;
-      this.setDirty(false);
+      if (this.editStamp === stamp) this.setDirty(false);
       this.msg(`Saved ${res.name} (${formatBytes(res.size)}).`);
       if (this.previewOpen) this.renderPreview();
       this.renderCrumb();
@@ -2141,6 +2146,8 @@ export class NotepadTab implements NotepadController {
     this.reviewResult = null;
     this.reviewRepoId = repoId;
     this.reviewLoading = false;
+    this.reviewSeq++;
+    this.reviewQueued = false;
     this.commitReview = null;
     this.reviewChecked.clear();
     this.reviewBulkVisible = [];
@@ -2159,17 +2166,23 @@ export class NotepadTab implements NotepadController {
   }
 
   private async loadReview(showMsg: boolean): Promise<void> {
-    if (this.reviewLoading) return;
-    if (this.reviewRepoId !== this.currentRepoId) this.resetReview(this.currentRepoId);
+    const repoId = this.currentRepoId;
+    if (this.reviewRepoId !== repoId) this.resetReview(repoId);
+    if (this.reviewLoading) {
+      this.reviewQueued = true;
+      return;
+    }
+    const seq = ++this.reviewSeq;
     const scope = (this.reviewScopeSel.value || 'working') as IdeReviewScope;
     let path: string | undefined;
     let from: string | undefined;
     let to: string | undefined;
     if (scope === 'range') {
-      if (this.metaRepoId !== this.currentRepoId) this.resetMeta(this.currentRepoId);
+      if (this.metaRepoId !== repoId) this.resetMeta(repoId);
       if (this.meta.commits === null) {
         try {
-          const m = await this.core.tabIde({ type: 'meta', repoId: this.currentRepoId, section: 'commits' });
+          const m = await this.core.tabIde({ type: 'meta', repoId, section: 'commits' });
+          if (seq !== this.reviewSeq || repoId !== this.currentRepoId) return;
           if (m.ok) this.applyMeta(m);
         } catch {
           /* handled below */
@@ -2195,7 +2208,17 @@ export class NotepadTab implements NotepadController {
           sel.value = commits.some((c) => c.id === preferred) ? preferred : commits[0]!.id;
         };
         fill(this.reviewToSel, this.reviewToSel.value || commits[0]!.id);
-        fill(this.reviewFromSel, this.reviewFromSel.value || commits[1]?.id || '');
+        if (commits.length > 1) {
+          fill(this.reviewFromSel, this.reviewFromSel.value || commits[1]!.id);
+        } else {
+          // A single commit compares against the empty baseline instead of failing.
+          this.reviewFromSel.replaceChildren();
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = '(empty baseline)';
+          this.reviewFromSel.append(opt);
+          this.reviewFromSel.value = '';
+        }
       }
       if (!this.reviewToSel.value) this.reviewToSel.value = commits[0]!.id;
       from = this.reviewFromSel.value || undefined;
@@ -2214,7 +2237,7 @@ export class NotepadTab implements NotepadController {
       const selected = this.selectedRels();
       const rel =
         selected.find((p) => this.treeView?.nodes.some((n) => n.path === p && n.type === 'file')) ??
-        (this.doc && this.docRepoId === this.currentRepoId ? this.docRel : '');
+        (this.doc && this.docRepoId === repoId ? this.docRel : '');
       if (!rel) {
         this.msg('Select a file in the tree or open one, then scan the file.', true);
         return;
@@ -2225,12 +2248,12 @@ export class NotepadTab implements NotepadController {
     this.viewError = '';
     if (this.ghTab === 'review') this.renderReview();
     try {
-      const req: IdeRequest = { type: 'review', repoId: this.currentRepoId, scope };
+      const req: IdeRequest = { type: 'review', repoId, scope };
       if (path !== undefined) req.path = path;
       if (from !== undefined) req.from = from;
       if (to !== undefined) req.to = to;
       const res = await this.core.tabIde(req);
-      if (this.reviewRepoId !== this.currentRepoId) return;
+      if (seq !== this.reviewSeq || repoId !== this.currentRepoId) return;
       if (!res.ok || !res.review) {
         this.reviewResult = null;
         this.viewError = res.error ?? 'The review scan failed.';
@@ -2241,16 +2264,21 @@ export class NotepadTab implements NotepadController {
         this.reviewFocusIndex = 0;
       }
     } catch {
+      if (seq !== this.reviewSeq || repoId !== this.currentRepoId) return;
       this.reviewResult = null;
       this.viewError = 'The review scan could not reach the core worker.';
     } finally {
-      if (this.reviewRepoId === this.currentRepoId) {
+      if (seq === this.reviewSeq && repoId === this.currentRepoId) {
         this.reviewLoading = false;
         this.updateReviewCount();
         if (this.ghTab === 'review') this.renderReview();
         if (showMsg && this.reviewResult) {
           const c = this.reviewResult.counts;
           this.msg(`Scan complete: ${c.new} new, ${c.fixed} fixed, ${c.still} still present, ${c.suppressed} suppressed.`);
+        }
+        if (this.reviewQueued) {
+          this.reviewQueued = false;
+          void this.loadReview(showMsg);
         }
       }
     }

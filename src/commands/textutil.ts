@@ -42,15 +42,14 @@ export async function loadText(
   }
   const key = cacheKey(node.blobId, node.size);
   const cached = textCache.get(key);
-  if (cached !== undefined) {
-    return { text: cached, eol: cached.includes('\r\n') ? '\r\n' : '\n', bom: false, validUtf8: true };
-  }
+  if (cached !== undefined) return { ...cached };
   const file = await vfs.openBlob(node);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const dec = decodeTextBytes(bytes);
   if (dec.binary) throw notTextError(node.name, node.mime);
-  if (node.size <= TEXT_CACHE_FILE_LIMIT) cachePut(key, dec.text);
-  return { text: dec.text, eol: dec.eol, bom: dec.bom, validUtf8: dec.validUtf8 };
+  const out: TextFile = { text: dec.text, eol: dec.eol, bom: dec.bom, validUtf8: dec.validUtf8 };
+  if (node.size <= TEXT_CACHE_FILE_LIMIT) cachePut(key, out);
+  return out;
 }
 
 /** Split into display lines (no trailing empty line for a final newline). */

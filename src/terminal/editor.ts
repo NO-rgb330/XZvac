@@ -72,7 +72,7 @@ export class LineEditor {
   private histPos = 0;
   private draft = '';
   private paintedRows = 0;
-  private comp: { start: number; matches: string[]; index: number } | null = null;
+  private comp: { start: number; end: number; matches: string[]; index: number } | null = null;
   private generation = 0;
   private prefix = '';
   private askResolve: ((v: boolean) => void) | null = null;
@@ -437,12 +437,17 @@ export class LineEditor {
   }
 
   private async tab(backwards: boolean): Promise<void> {
-    if (this.comp && this.comp.start === this.wordStartAtCur() && this.comp.matches.length > 1) {
+    if (
+      this.comp &&
+      this.comp.matches.length > 1 &&
+      (this.comp.start === this.wordStartAtCur() || this.comp.end === this.cur)
+    ) {
       const c = this.comp;
       const n = c.matches.length;
       c.index = (c.index + (backwards ? -1 : 1) + n) % n;
       const m = c.matches[c.index]!;
       this.replaceRange(c.start, this.cur, m + (m.endsWith('\\') || m.endsWith('"') ? '' : ' '));
+      c.end = this.cur;
       this.comp = c;
       this.paint();
       return;
@@ -450,9 +455,10 @@ export class LineEditor {
     const start = this.wordStartAtCur();
     const line = this.lineText();
     const gen = this.generation;
+    const utf16 = this.buf.slice(0, this.cur).reduce((n, g) => n + g.length, 0);
     let matches: string[];
     try {
-      matches = await this.host.complete(line, this.cur);
+      matches = await this.host.complete(line, utf16);
     } catch {
       matches = [];
     }
@@ -475,7 +481,7 @@ export class LineEditor {
       const found = matches.findIndex((m) => m.toLowerCase() === current.toLowerCase());
       if (found >= 0) idx = found;
     }
-    this.comp = { start, matches, index: idx };
+    this.comp = { start, end: this.cur, matches, index: idx };
     this.paint();
   }
 

@@ -12,7 +12,7 @@ import {
   saveSnapshots,
 } from './idb';
 import { decode, encode } from './journal';
-import { planReplay } from './recovery';
+import { maxSeq, planReplayRecords } from './recovery';
 import type { Inode, InodeId, JournalRecord, Op, StoredSnapshot } from './types';
 import { ROOT_ID, SYS_IDS } from './types';
 
@@ -154,8 +154,8 @@ export class Vfs {
     this.snapshots = await loadSnapshots(this.db);
     const lastApplied = (await getMeta<number>(this.db, 'lastAppliedSeq')) ?? 0;
     const bytes = await this.journal.readAll();
-    const plan = planReplay(bytes, lastApplied);
-    const records = decode(bytes).filter((r) => r.seq > lastApplied);
+    const records = decode(bytes);
+    const plan = planReplayRecords(records, lastApplied);
     if (plan.records) {
       await idbCommit(this.db, plan.puts, plan.dels, plan.lastSeq);
       this.recovered = plan.files;
@@ -164,7 +164,7 @@ export class Vfs {
     this.journalDirty = false;
     const all = await loadAllInodes(this.db);
     this.tree.load(all);
-    this.seq = Math.max(lastApplied, plan.lastSeq, ...records.map((r) => r.seq), 0);
+    this.seq = Math.max(lastApplied, plan.lastSeq, maxSeq(records), 0);
 
     // First-run scaffolding (root + fixed folders). Never duplicates existing folders.
     const ops: Op[] = [];
@@ -265,6 +265,8 @@ export class Vfs {
       if (op.op === 'put') {
         const old = this.tree.get(op.node.id);
         if (old?.blobId && old.blobId !== op.node.blobId) this.candidateBlobs.add(old.blobId);
+        // A blob may be (re)referenced by a clone while an earlier garbage pass is still running.
+        if (op.node.blobId) this.candidateBlobs.delete(op.node.blobId);
         this.tree.put(op.node);
       } else {
         const old = this.tree.delete(op.id);
@@ -353,17 +355,26 @@ export class Vfs {
   }
 
   private async collectGarbage(): Promise<void> {
-    const refs = blobRefs(this.tree.all(), this.snapshots);
     const candidates = [...this.candidateBlobs];
     this.candidateBlobs.clear();
     for (const id of candidates) {
-      if (refs.has(id)) continue;
+      let refs = blobRefs(this.tree.all(), this.snapshots);
+      if (refs.has(id)) {
+        this.candidateBlobs.delete(id);
+        continue;
+      }
       try {
         const size = await this.io.exists(id);
+        // Re-check after the await: an apply() may have referenced the blob meanwhile.
+        refs = blobRefs(this.tree.all(), this.snapshots);
+        if (refs.has(id)) {
+          this.candidateBlobs.delete(id);
+          continue;
+        }
         await this.io.remove(id);
         if (size) this.quota.noteFreed(size);
       } catch {
-        /* the orphan scan will catch it later */
+        this.candidateBlobs.add(id);
       }
     }
   }
@@ -579,16 +590,16 @@ export class Vfs {
       }
     }
     const snap: StoredSnapshot = { id: this.randomId(), message, at: this.now(), files };
-    this.snapshots.push(snap);
+    const next = [...this.snapshots, snap];
     const removed: StoredSnapshot[] = [];
-    while (this.snapshots.length > MAX_SNAPSHOTS) {
-      const old = this.snapshots.shift();
-      if (old) {
-        removed.push(old);
-        for (const f of Object.values(old.files)) this.candidateBlobs.add(f.blobId);
-      }
+    while (next.length > MAX_SNAPSHOTS) {
+      const old = next.shift();
+      if (old) removed.push(old);
     }
     await saveSnapshots(this.db, [snap], removed.map((s) => s.id));
+    // Only update memory and queue garbage once the write succeeded.
+    this.snapshots = next;
+    for (const old of removed) for (const f of Object.values(old.files)) this.candidateBlobs.add(f.blobId);
     if (removed.length) await this.collectGarbage();
     return snap;
   }

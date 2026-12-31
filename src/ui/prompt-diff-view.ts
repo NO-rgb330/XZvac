@@ -5,6 +5,7 @@ import { highlight, escapeHTML } from '../engine/highlight';
 const ROW_H = 19;
 const COLLAPSE_OVER = 24;
 const VIRTUAL_OVER = 2500;
+let renderToken = 0;
 
 type Desc =
   | { kind: 'hunk'; index: number; hunk: Hunk; excluded: boolean }
@@ -100,7 +101,7 @@ export function renderDiffView(
     if (btn?.dataset.key) onToggle(btn.dataset.key);
   };
 
-  let token = 0;
+  const token = ++renderToken;
   if (descs.length <= VIRTUAL_OVER) {
     let html = '';
     for (const d of descs) {
@@ -108,10 +109,10 @@ export function renderDiffView(
       else if (d.kind === 'op') html += opRowHTML(d.op);
       else html += collapseHTML(d);
     }
+    host.onscroll = null;
     host.classList.remove('xz-virtual');
     host.innerHTML = html;
   } else {
-    token++;
     const my = token;
     host.classList.add('xz-virtual');
     host.innerHTML = '<div class="xz-vp-inner"><div class="xz-vp-window"></div></div>';

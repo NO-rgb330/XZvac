@@ -29,6 +29,7 @@ import {
   makeBuiltins,
   modulePathFromGoMod,
   resolveSpec,
+  type ResolverOptions,
 } from './imports';
 import { displaySymbol } from './symbols';
 
@@ -54,8 +55,12 @@ function findGoMod(configTexts: Record<string, string>): string | undefined {
   return key ? configTexts[key] : undefined;
 }
 
-function resolveNodeImports(path: string, model: SourceModel, allPaths: string[], aliases: Record<string, string>, packages: Record<string, { manifest: string; dependencies: string[]; devDependencies: string[]; scripts: string[] }>, modulePath: string | undefined): ResolvedImport[] {
-  const opts = { files: allPaths, aliases, builtins: makeBuiltins(model.language), packages };
+function resolveNodeImports(path: string, model: SourceModel, allPaths: string[], aliases: Record<string, string>, packages: Record<string, { manifest: string; dependencies: string[]; devDependencies: string[]; scripts: string[] }>, modulePath: string | undefined, optsByLang: Map<string, ResolverOptions>): ResolvedImport[] {
+  let opts = optsByLang.get(model.language);
+  if (!opts) {
+    opts = { files: allPaths, aliases, builtins: makeBuiltins(model.language), packages };
+    optsByLang.set(model.language, opts);
+  }
   const out: ResolvedImport[] = [];
   const seen = new Set<string>();
   for (const spec of model.imports) {
@@ -191,51 +196,81 @@ const SIGNATURE_STOP = new Set([
   'Promise', 'Array', 'Record', 'Map', 'Set', 'Object', 'Error', 'public', 'private', 'protected', 'readonly', 'static',
 ]);
 
+interface SymbolScan {
+  ownerPaths: Set<string>;
+  declRe: RegExp;
+  callRe: RegExp;
+  typeRe: RegExp;
+  refs: SymbolReference[];
+}
+
 function scanSymbolReferences(nodes: Record<string, FileGraphNode>, models: Record<string, SourceModel>, symbolTargets: Map<string, Array<{ path: string; name: string; kind: 'value' | 'type' }>>): Record<string, SymbolReference[]> {
   const index: Record<string, SymbolReference[]> = {};
   const sortedPaths = Object.keys(nodes).sort();
+  const active = new Map<string, SymbolScan>();
   for (const [symbol, targets] of symbolTargets) {
     if (!/^[A-Za-z_$][\w$]*$/.test(symbol) || symbol.length < 3 || SIGNATURE_STOP.has(symbol)) continue;
-    const refs: SymbolReference[] = [];
-    const ownerPaths = new Set(targets.map((t) => t.path));
-    for (const path of sortedPaths) {
-      const node = nodes[path]!;
-      const model = models[path];
-      if (node.isGenerated || !model) continue;
-      // Import references first: these are strong evidence.
-      for (const imp of node.imports) {
-        if (!imp.names.includes(symbol)) continue;
-        if (imp.target && ownerPaths.has(imp.target)) {
-          refs.push({ path, line: imp.line, symbol, context: imp.source, kind: 'import' });
+    const esc = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    active.set(symbol, {
+      ownerPaths: new Set(targets.map((t) => t.path)),
+      declRe: new RegExp(`\\b(?:function|class|interface|type|const|let|var|def|fn|func|struct|enum|trait)\\s+${esc}\\b`),
+      callRe: new RegExp(`${esc}\\s*\\(`),
+      typeRe: new RegExp(`:\\s*${esc}\\b|<${esc}[,>]|\\bas\\s+${esc}\\b|implements\\s+${esc}\\b|extends\\s+${esc}\\b`),
+      refs: [],
+    });
+  }
+  // Import references first: these are strong evidence.
+  for (const path of sortedPaths) {
+    const node = nodes[path]!;
+    const model = models[path];
+    if (node.isGenerated || !model) continue;
+    for (const imp of node.imports) {
+      if (!imp.target) continue;
+      for (const name of imp.names) {
+        const scan = active.get(name);
+        if (scan && scan.ownerPaths.has(imp.target) && scan.refs.length < 60) {
+          scan.refs.push({ path, line: imp.line, symbol: name, context: imp.source, kind: 'import' });
         }
-      }
-      const re = new RegExp(`(?<![\\w$])${symbol.replace(/[$]/g, '\\$')}(?![\\w$])`);
-      let scanned = 0;
-      const limit = Math.min(model.lines.length, node.isTest ? 3000 : 4000);
-      for (let i = 0; i < limit; i++) {
-        const line = model.lines[i]!;
-        if (line.length > 3000 || !re.test(line)) continue;
-        scanned++;
-        if (scanned > 24) break;
-        if (ownerPaths.has(path) && targets.some((t) => t.path === path)) {
-          // Mention inside the defining file counts only when it is not the declaration itself.
-          if (new RegExp(`\\b(?:function|class|interface|type|const|let|var|def|fn|func|struct|enum|trait)\\s+${symbol}\\b`).test(line)) continue;
-        }
-        const isCall = new RegExp(`${symbol}\\s*\\(`).test(line);
-        const isType = new RegExp(`:\\s*${symbol}\\b|<${symbol}[,>]|\\bas\\s+${symbol}\\b|implements\\s+${symbol}\\b|extends\\s+${symbol}\\b`).test(line);
-        const isExport = /^\s*export\b/.test(line) && new RegExp(`\\b${symbol}\\b`).test(line);
-        refs.push({
-          path,
-          line: i + 1,
-          symbol,
-          context: line.trim().slice(0, 140),
-          kind: node.isTest ? 'test' : isCall ? 'call' : isExport ? 'export' : isType ? 'type' : 'mention',
-        });
-        if (refs.length >= 60) break;
       }
     }
-    if (refs.length) index[symbol] = refs;
   }
+  // One token pass per file instead of one regex pass per exported symbol.
+  for (const path of sortedPaths) {
+    const node = nodes[path]!;
+    const model = models[path];
+    if (node.isGenerated || !model) continue;
+    const limit = Math.min(model.lines.length, node.isTest ? 3000 : 4000);
+    const scanned = new Map<string, number>();
+    for (let i = 0; i < limit; i++) {
+      const raw = model.lines[i]!;
+      if (raw.length > 3000) continue;
+      const masked = model.maskedLines[i] ?? '';
+      if (!masked) continue;
+      const tokens = masked.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu);
+      if (!tokens) continue;
+      const seen = new Set<string>();
+      for (const word of tokens) {
+        const scan = active.get(word);
+        if (!scan || scan.refs.length >= 60 || seen.has(word)) continue;
+        const used = scanned.get(word) ?? 0;
+        if (used >= 24) continue;
+        seen.add(word);
+        scanned.set(word, used + 1);
+        if (scan.ownerPaths.has(path) && scan.declRe.test(raw)) continue;
+        const isCall = scan.callRe.test(raw);
+        const isType = scan.typeRe.test(raw);
+        const isExport = /^\s*export\b/.test(raw);
+        scan.refs.push({
+          path,
+          line: i + 1,
+          symbol: word,
+          context: raw.trim().slice(0, 140),
+          kind: node.isTest ? 'test' : isCall ? 'call' : isExport ? 'export' : isType ? 'type' : 'mention',
+        });
+      }
+    }
+  }
+  for (const [symbol, scan] of active) if (scan.refs.length) index[symbol] = scan.refs;
   return index;
 }
 
@@ -359,10 +394,11 @@ export function buildWorkspaceGraph(input: GraphInput): WorkspaceGraph {
 
   const nodes: Record<string, FileGraphNode> = {};
   const rawById: Record<string, RawNode> = {};
+  const optsByLang = new Map<string, ResolverOptions>();
   for (const p of sortedPaths) {
     const model = allModels[p];
     if (!model) continue;
-    const resolved = resolveNodeImports(p, model, sortedPaths, aliases, packages, modulePath);
+    const resolved = resolveNodeImports(p, model, sortedPaths, aliases, packages, modulePath, optsByLang);
     const node = makeNode(p, model, resolved, !(p in input.models));
     nodes[p] = node;
     rawById[p] = { node, model, rawImports: resolved };

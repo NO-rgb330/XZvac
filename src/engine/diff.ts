@@ -10,7 +10,7 @@ export function diffOps(a: string[], b: string[], opts: { patience?: boolean; ma
   let y = 0;
   const points = opts.patience === false ? [] : anchors(a, b);
   for (const [i, j] of [...points, [a.length, b.length] as [number, number]]) {
-    myers(ia, ib, marks, x, i, y, j, opts.maxD);
+    if (i > x || j > y) myers(ia, ib, marks, x, i, y, j, opts.maxD);
     x = i + 1;
     y = j + 1;
   }

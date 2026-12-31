@@ -265,6 +265,8 @@ export class MediaTab implements ToolController {
   private currentKind: MediaKind | undefined;
   private url: string | undefined;
   private requestSeq = 0;
+  private refreshSeq = 0;
+  private readonly keyHandler = (e: KeyboardEvent): void => this.onKeyDown(e);
   private maker: MakerState | undefined;
   private slideTimer: ReturnType<typeof setTimeout> | undefined;
   private slidePlaying = false;
@@ -423,7 +425,7 @@ export class MediaTab implements ToolController {
       if (this.url && this.currentKind === 'image') this.setStatus("This image couldn't be decoded by your browser.", true);
     });
     this.image.addEventListener('dblclick', () => this.toggleFit());
-    this.panel.addEventListener('keydown', (e) => this.onKeyDown(e));
+    this.panel.onkeydown = this.keyHandler;
   }
 
   private currentSize(): number {
@@ -600,11 +602,16 @@ export class MediaTab implements ToolController {
   }
 
   private async refreshLibrary(): Promise<void> {
+    const seq = ++this.refreshSeq;
     try {
-      this.files = await this.core.tabListMedia();
+      const files = await this.core.tabListMedia();
+      if (seq !== this.refreshSeq) return;
+      this.files = files;
     } catch {
-      this.files = [];
+      if (seq !== this.refreshSeq) return;
+      // Keep the current library/queue/player visible; only report the failure.
       this.setStatus('Could not list your media files.', true);
+      return;
     }
     this.fileByPath.clear();
     for (const f of this.files) this.fileByPath.set(f.path, f);
@@ -639,8 +646,10 @@ export class MediaTab implements ToolController {
 
   private addVisibleToQueue(): void {
     let added = 0;
+    const seen = new Set(this.queue);
     for (const f of this.visibleFiles()) {
-      if (this.queue.includes(f.path)) continue;
+      if (seen.has(f.path)) continue;
+      seen.add(f.path);
       this.queue.push(f.path);
       added++;
     }
@@ -1503,6 +1512,7 @@ export class MediaTab implements ToolController {
   }
 
   onShow(): void {
+    this.panel.onkeydown = this.keyHandler;
     void this.refreshLibrary();
     if (this.currentKind === 'image' && this.slidePlaying) this.scheduleSlide();
   }
@@ -1536,12 +1546,14 @@ export class MediaTab implements ToolController {
   }
 
   shutdown(): void {
+    if (this.panel.onkeydown === this.keyHandler) this.panel.onkeydown = null;
     this.clearSlideTimer();
     if (this.timeRaf) {
       cancelAnimationFrame(this.timeRaf);
       this.timeRaf = 0;
     }
     this.requestSeq++;
+    this.refreshSeq++;
     this.releaseUrl();
     this.pauseAndClear();
     this.slidePlaying = false;

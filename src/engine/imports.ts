@@ -13,6 +13,43 @@ export interface ResolverOptions {
   packages?: Record<string, { manifest: string; dependencies: string[]; devDependencies: string[] }>;
 }
 
+interface PreparedResolver {
+  files: Set<string>;
+  aliasKeys: string[];
+  packages: Array<[string, { manifest: string; dependencies: string[]; devDependencies: string[] }]>;
+  goByDir: Map<string, string>;
+  goFiles: string[];
+  pyInitDirs: Set<string>;
+}
+
+const preparedCache = new WeakMap<ResolverOptions, PreparedResolver>();
+
+function prepareResolver(opts: ResolverOptions): PreparedResolver {
+  const hit = preparedCache.get(opts);
+  if (hit) return hit;
+  const files = new Set(opts.files);
+  const goFiles = [...files].filter((f) => f.endsWith('.go')).sort();
+  const goByDir = new Map<string, string>();
+  for (const f of goFiles) {
+    const d = dirName(f);
+    if (!goByDir.has(d)) goByDir.set(d, f);
+  }
+  const pyInitDirs = new Set<string>();
+  for (const f of files) {
+    if (f.endsWith('/__init__.py')) pyInitDirs.add(f.slice(0, -'/__init__.py'.length));
+  }
+  const prepared: PreparedResolver = {
+    files,
+    aliasKeys: Object.keys(opts.aliases ?? {}).sort((a, b) => b.length - a.length),
+    packages: Object.entries(opts.packages ?? {}),
+    goByDir,
+    goFiles,
+    pyInitDirs,
+  };
+  preparedCache.set(opts, prepared);
+  return prepared;
+}
+
 const JS_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 const BUILTIN_JS = new Set([
   'assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants', 'crypto', 'dgram', 'diagnostics_channel',
@@ -75,7 +112,8 @@ function pickFile(candidates: string[], files: Set<string>, exactFirst = true): 
   return undefined;
 }
 
-function resolveJs(from: string, source: string, files: Set<string>, opts: ResolverOptions): ResolvedImport['kind'] | { target?: string; kind: ResolvedImport['kind'] } {
+function resolveJs(from: string, source: string, p: PreparedResolver, opts: ResolverOptions): ResolvedImport['kind'] | { target?: string; kind: ResolvedImport['kind'] } {
+  const files = p.files;
   const s = source.split('?')[0]!.split('#')[0]!;
   if (s.startsWith('node:')) return 'builtin';
   if (BUILTIN_JS.has(s)) return 'builtin';
@@ -97,8 +135,7 @@ function resolveJs(from: string, source: string, files: Set<string>, opts: Resol
     return target ? { kind: 'internal', target } : { kind: 'unresolved' };
   }
   const aliases = opts.aliases ?? {};
-  const aliasKeys = Object.keys(aliases).sort((a, b) => b.length - a.length);
-  for (const key of aliasKeys) {
+  for (const key of p.aliasKeys) {
     if (s === key || s.startsWith(key.endsWith('/') ? key : `${key}/`)) {
       const rest = s.slice(key.length).replace(/^\/+/, '');
       const target = tryBase(joinPath(aliases[key]!, rest));
@@ -106,7 +143,7 @@ function resolveJs(from: string, source: string, files: Set<string>, opts: Resol
       return { kind: 'unresolved' };
     }
   }
-  for (const [pkg, manifest] of Object.entries(opts.packages ?? {})) {
+  for (const [pkg, manifest] of p.packages) {
     if (s === pkg || s.startsWith(`${pkg}/`)) {
       const rest = s.slice(pkg.length).replace(/^\/+/, '');
       const pkgDir = dirName(manifest.manifest);
@@ -115,11 +152,12 @@ function resolveJs(from: string, source: string, files: Set<string>, opts: Resol
     }
   }
   const first = s.startsWith('@') ? s.split('/').slice(0, 2).join('/') : s.split('/')[0]!;
-  if (Object.values(opts.packages ?? {}).some((m) => [...m.dependencies, ...m.devDependencies].includes(first))) return { kind: 'external', target: s };
+  if (p.packages.some(([, m]) => [...m.dependencies, ...m.devDependencies].includes(first))) return { kind: 'external', target: s };
   return { kind: 'external', target: first };
 }
 
-function resolvePython(from: string, source: string, files: Set<string>, model?: SourceModel): { kind: ResolvedImport['kind']; target?: string } {
+function resolvePython(from: string, source: string, p: PreparedResolver): { kind: ResolvedImport['kind']; target?: string } {
+  const files = p.files;
   const s = source.trim();
   if (!s) return { kind: 'unresolved' };
   const dir = dirName(from);
@@ -148,29 +186,28 @@ function resolvePython(from: string, source: string, files: Set<string>, model?:
   const target = pickFile(candidates, files, false);
   if (target) return { kind: 'internal', target };
   const topDir = s.replace(/\./g, '/').split('/')[0]!;
-  if ([...files].some((f) => f.startsWith(`${topDir}/`) && f.endsWith('.py'))) return { kind: 'internal', target: `${topDir}/__init__.py` };
-  void model;
+  if (p.pyInitDirs.has(topDir)) return { kind: 'internal', target: `${topDir}/__init__.py` };
   return { kind: 'external', target: head };
 }
 
-function resolveGo(from: string, source: string, files: Set<string>, modulePath?: string): { kind: ResolvedImport['kind']; target?: string } {
+function resolveGo(from: string, source: string, p: PreparedResolver, modulePath?: string): { kind: ResolvedImport['kind']; target?: string } {
   const s = source.trim();
   if (BUILTIN_GO.has(s) || !s.includes('.')) return { kind: 'builtin' };
   if (modulePath && (s === modulePath || s.startsWith(`${modulePath}/`))) {
     const rel = s.slice(modulePath.length).replace(/^\/+/, '');
-    const dir = rel ? rel : '';
-    const target = [...files].filter((f) => f.endsWith('.go') && dirName(f) === dir).sort()[0];
+    const target = p.goByDir.get(rel);
     return target ? { kind: 'internal', target } : { kind: 'unresolved' };
   }
   const dir = dirName(from);
   if (s.startsWith('.')) {
-    const target = [...files].filter((f) => f.endsWith('.go') && dirName(f) === joinPath(dir, s)).sort()[0];
+    const target = p.goByDir.get(joinPath(dir, s));
     return target ? { kind: 'internal', target } : { kind: 'unresolved' };
   }
-  const tail = s.split('/').slice(-2).join('/');
-  const match = [...files].filter((f) => f.endsWith('.go') && dirName(f) && (dirName(f) === s || dirName(f).endsWith(`/${s}`) || s.endsWith(`/${dirName(f)}`))).sort()[0];
+  const match = p.goFiles.find((f) => {
+    const fd = dirName(f);
+    return !!fd && (fd === s || fd.endsWith(`/${s}`) || s.endsWith(`/${fd}`));
+  });
   if (match) return { kind: 'internal', target: match };
-  void tail;
   return { kind: 'external', target: s };
 }
 
@@ -224,20 +261,21 @@ function resolveAsset(from: string, source: string, files: Set<string>, kind: 'w
 }
 
 export function resolveSpec(fromPath: string, spec: ImportSpec, lang: string, opts: ResolverOptions, modulePath?: string): ResolvedImport {
-  const files = new Set(opts.files);
+  const p = prepareResolver(opts);
+  const files = p.files;
   const base = { source: spec.source, names: spec.specifiers.map((s) => s.imported).filter((n) => n !== '*'), line: spec.line, typeOnly: spec.typeOnly, dynamic: spec.dynamic };
   if (!spec.source) return { ...base, kind: 'unresolved' };
   if (lang === 'typescript' || lang === 'javascript' || lang === 'vue' || lang === 'svelte' || lang === 'astro') {
-    const r = resolveJs(fromPath, spec.source, files, opts);
+    const r = resolveJs(fromPath, spec.source, p, opts);
     if (typeof r === 'string') return { ...base, kind: r };
     return { ...base, kind: r.kind, ...(r.target ? { target: r.target } : {}) };
   }
   if (lang === 'python') {
-    const r = resolvePython(fromPath, spec.source, files);
+    const r = resolvePython(fromPath, spec.source, p);
     return { ...base, kind: r.kind, ...(r.target ? { target: r.target } : {}) };
   }
   if (lang === 'go') {
-    const r = resolveGo(fromPath, spec.source, files, modulePath);
+    const r = resolveGo(fromPath, spec.source, p, modulePath);
     return { ...base, kind: r.kind, ...(r.target ? { target: r.target } : {}) };
   }
   if (lang === 'rust') {

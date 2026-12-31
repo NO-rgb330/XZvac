@@ -29,6 +29,14 @@ export function myers(
   b1: number,
   maxD = 4000,
 ): void {
+  if (a0 >= a1) {
+    if (b0 < b1) marks.ins.fill(1, b0, b1);
+    return;
+  }
+  if (b0 >= b1) {
+    marks.del.fill(1, a0, a1);
+    return;
+  }
   const size = 2 * (a.length + b.length) + 3;
   const vf = new Int32Array(size);
   const vb = new Int32Array(size);

@@ -295,7 +295,12 @@ async function main(): Promise<void> {
   let lastMemoryMB: number | undefined;
   let readyColdMs: number | undefined;
   let readyWarmMs: number | undefined;
-  const cold = !sessionStorage.getItem('xzvac-booted');
+  let cold = true;
+  try {
+    cold = !sessionStorage.getItem('xzvac-booted');
+  } catch {
+    /* storage blocked: treat every start as cold */
+  }
 
   const copyText = async (text: string): Promise<boolean> => {
     try {
