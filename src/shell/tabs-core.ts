@@ -4,6 +4,7 @@
  */
 import type {
   TabCommitResult,
+  TabRestoreResult,
   TabFileEntry,
   TabMediaFile,
   TabOpenBinary,
@@ -291,16 +292,53 @@ export async function tabSaveBinaryAs(
   }
 }
 
-export async function tabCommit(vfs: Vfs | null, message: string): Promise<TabCommitResult> {
+export async function tabCommit(vfs: Vfs | null, message: string, scope?: string): Promise<TabCommitResult> {
   if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
   const msg = (message ?? '').replace(/\s+/g, ' ').trim();
   if (!msg) return { ok: false, error: 'Type a message for the checkpoint.' };
   if (msg.length > 200) return { ok: false, error: 'Keep the message under 200 characters.' };
+  let include: string[] | undefined;
+  if (typeof scope === 'string' && scope.trim()) {
+    let p = scope.trim().replace(/\\/g, '/');
+    if (!p.startsWith('/')) p = `${HOME_DIR}/${p.replace(/^\.?\//, '')}`;
+    p = p.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+    if (p !== HOME_DIR && !p.startsWith(HOME_DIR + '/')) return { ok: false, error: 'Partial checkpoints must stay inside /home/user.' };
+    if (p.split('/').some((part) => part === '..' || part === '.')) return { ok: false, error: 'That path is not allowed.' };
+    const live = vfs.tree.lookup(p);
+    const hasUnder = [...vfs.tree.all()].some((n) => {
+      if (n.type !== 'file') return false;
+      const path = vfs.tree.pathOf(n.id);
+      return path === p || path.startsWith(p + '/');
+    });
+    if (!live && !hasUnder) return { ok: false, error: `No file or folder called '${scope.trim()}'.` };
+    include = [p];
+  }
   try {
-    const snap = await vfs.saveSnapshot(msg);
+    const snap = await vfs.saveSnapshot(msg, include);
     await vfs.flush().catch(() => undefined);
-    return { ok: true, id: snap.id, message: msg, files: Object.keys(snap.files).length, kept: vfs.snapshots.length };
+    return {
+      ok: true,
+      id: snap.id,
+      message: msg,
+      files: Object.keys(snap.files).length,
+      kept: vfs.snapshots.length,
+      ...(snap.scope ? { scope: [...snap.scope] } : {}),
+    };
   } catch (e) {
     return { ok: false, error: (e as Error)?.message ?? 'The checkpoint could not be saved.' };
+  }
+}
+
+export async function tabRestore(vfs: Vfs | null, snapshotId: string, target?: string): Promise<TabRestoreResult> {
+  if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
+  try {
+    const { resolveSnapshot } = await import('./prompt-core');
+    const res = resolveSnapshot(vfs, snapshotId);
+    if ('error' in res) return { ok: false, error: res.error };
+    const out = await vfs.restoreSnapshot(res.snap, target);
+    await vfs.flush().catch(() => undefined);
+    return { ok: true, snapshotId: res.snap.id, ...out };
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? 'The checkpoint could not be restored.' };
   }
 }

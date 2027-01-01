@@ -1713,6 +1713,12 @@ test('terminal hexdump, strings, scan, entropy and carve commands share the hex 
   out = await runOut(page, 'scan --all alone.lzma');
   expect(out).toContain('LZMA alone stream');
   expect(out).toContain('low');
+  out = await runOut(page, 'scan --json page.png');
+  const scanJson = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+  expect(scanJson).toMatchObject({ file: 'page.png', truncated: false, hiddenLow: 0 });
+  expect(scanJson.findings).toHaveLength(1);
+  expect(scanJson.findings[0]).toMatchObject({ type: 'PNG image', confidence: 'high', offset: 0 });
+  expect(scanJson.findings[0].meta).toMatchObject({ width: 1, height: 1 });
 
   // entropy: small text graph and honest labels.
   out = await runOut(page, 'entropy text.bin');

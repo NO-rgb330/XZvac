@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Lazy Binary Diff tab UI (milestone 8). Compare the open file (A) with a
  * second file from XZvac or the PC (B) in same-offset or aligned mode, with
  * side-by-side virtualised rows, synced scrolling, change list, minimap and
@@ -14,15 +14,19 @@ import {
   buildDiffView,
   diffChangeLabel,
   diffRowAt,
+  diffToHtml,
   diffToJson,
   diffToText,
   findingsForChange,
   DIFF_BYTES_PER_ROW,
+  type DiffHtmlPreview,
   type DiffMode,
   type DiffResult,
   type DiffView,
   type DiffWorkerApi,
 } from '../../hex/diff';
+import { addressOf, detectAddressMap, formatAddress, type AddressMap } from '../../hex/address';
+import { detectDisasmArch, diffInstructions, instructionToken, type DisasmArch, type DisasmWorkerApi } from '../../hex/disasm';
 import type { Finding } from '../../hex/signatures/types';
 
 export interface DiffHost {
@@ -30,6 +34,7 @@ export interface DiffHost {
   getFile(): { name: string; length: number; source: ByteSource; blob: Blob; path?: string } | undefined;
   listFiles(): Promise<TabFileEntry[]>;
   openBinary(path: string): Promise<{ ok: true; name: string; path: string; blob: Blob } | { ok: false; error: string }>;
+  getAddressMap(): AddressMap | undefined;
   getFindings(): Finding[];
   msg(text: string, err?: boolean): void;
 }
@@ -59,6 +64,8 @@ const HTML = `
     <button id="hx-diff-run" class="hx-btn hx-primary" type="button">Compare</button>
     <button id="hx-diff-export-json" class="hx-btn" type="button" disabled>Export JSON</button>
     <button id="hx-diff-export-text" class="hx-btn" type="button" disabled>Export text</button>
+    <button id="hx-diff-export-html" class="hx-btn" type="button" disabled title="Download a standalone HTML report">Export HTML report</button>
+    <button id="hx-diff-instr-run" class="hx-btn" type="button" disabled title="Disassemble the first 16 KB of both files and compare instructions">Compare instructions</button>
   </div>
   <div id="hx-diff-b-label" class="hx-meta"></div>
   <div id="hx-diff-status" class="hx-meta hx-tools-status" role="status"></div>
@@ -81,6 +88,10 @@ const HTML = `
         <div id="hx-diff-pane-b" class="hx-diff-pane" tabindex="0" aria-label="File B rows"></div>
       </div>
     </div>
+  </div>
+  <div id="hx-diff-instr-wrap" class="hx-diff-instr-wrap" hidden>
+    <div id="hx-diff-instr-status" class="hx-meta hx-tools-status" role="status"></div>
+    <div id="hx-diff-instr-list" class="hx-diff-instr-list"></div>
   </div>
   <div class="hx-meta">Rows are paired; changed rows are highlighted. Both panes scroll together. Prev/Next walks the changed ranges.</div>
 </div>`;
@@ -153,6 +164,11 @@ class Diff implements HexDiff {
   private readonly nextBtn: HTMLButtonElement;
   private readonly exportJsonBtn: HTMLButtonElement;
   private readonly exportTextBtn: HTMLButtonElement;
+  private readonly exportHtmlBtn: HTMLButtonElement;
+  private readonly instrRunBtn: HTMLButtonElement;
+  private readonly instrWrap: HTMLElement;
+  private readonly instrStatus: HTMLElement;
+  private readonly instrList: HTMLElement;
   private readonly runBtn: HTMLButtonElement;
 
   private files: TabFileEntry[] = [];
@@ -160,6 +176,8 @@ class Diff implements HexDiff {
   private seq = 0;
   private worker: Worker | undefined;
   private api: Comlink.Remote<DiffWorkerApi> | undefined;
+  private disasmWorker: Worker | undefined;
+  private disasmApi: Comlink.Remote<DisasmWorkerApi> | undefined;
   private result: DiffResult | undefined;
   private view: DiffView | undefined;
   private aFile: FileSide | undefined;
@@ -190,6 +208,11 @@ class Diff implements HexDiff {
     this.nextBtn = q<HTMLButtonElement>('hx-diff-next');
     this.exportJsonBtn = q<HTMLButtonElement>('hx-diff-export-json');
     this.exportTextBtn = q<HTMLButtonElement>('hx-diff-export-text');
+    this.exportHtmlBtn = q<HTMLButtonElement>('hx-diff-export-html');
+    this.instrRunBtn = q<HTMLButtonElement>('hx-diff-instr-run');
+    this.instrWrap = q('hx-diff-instr-wrap');
+    this.instrStatus = q('hx-diff-instr-status');
+    this.instrList = q('hx-diff-instr-list');
     this.runBtn = q<HTMLButtonElement>('hx-diff-run');
 
     q('hx-diff-refresh').addEventListener('click', () => void this.refreshFileList());
@@ -223,8 +246,16 @@ class Diff implements HexDiff {
     this.runBtn.addEventListener('click', () => void this.runCompare());
     this.prevBtn.addEventListener('click', () => this.step(-1));
     this.nextBtn.addEventListener('click', () => this.step(1));
-    this.exportJsonBtn.addEventListener('click', () => this.exportResult('json'));
-    this.exportTextBtn.addEventListener('click', () => this.exportResult('text'));
+    this.exportJsonBtn.addEventListener('click', () => {
+      void this.exportResult('json');
+    });
+    this.exportTextBtn.addEventListener('click', () => {
+      void this.exportResult('text');
+    });
+    this.exportHtmlBtn.addEventListener('click', () => {
+      void this.exportResult('html');
+    });
+    this.instrRunBtn.addEventListener('click', () => void this.compareInstructions());
     this.listEl.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement | null)?.closest('button[data-change]') as HTMLButtonElement | null;
       if (!btn) return;
@@ -296,6 +327,11 @@ class Diff implements HexDiff {
     this.headB.textContent = '';
     this.exportJsonBtn.disabled = true;
     this.exportTextBtn.disabled = true;
+    this.exportHtmlBtn.disabled = true;
+    this.instrRunBtn.disabled = true;
+    this.instrWrap.hidden = true;
+    this.instrStatus.textContent = '';
+    this.instrList.replaceChildren();
     this.prevBtn.disabled = true;
     this.nextBtn.disabled = true;
     this.drawMap();
@@ -433,7 +469,7 @@ class Diff implements HexDiff {
     if (!res || !view) return;
     const s = res.stats;
     this.statsEl.textContent =
-      `${res.mode === 'aligned' ? 'Aligned' : 'Same-offset'} diff: ${s.changes} change${s.changes === 1 ? '' : 's'} — ` +
+      `${res.mode === 'aligned' ? 'Aligned' : 'Same-offset'} diff: ${s.changes} change${s.changes === 1 ? '' : 's'} â€” ` +
       `${s.bytesChanged.toLocaleString('en-US')} byte${s.bytesChanged === 1 ? '' : 's'} changed, ` +
       `${s.bytesAdded.toLocaleString('en-US')} added, ${s.bytesRemoved.toLocaleString('en-US')} removed` +
       (s.replaced ? ` (${s.replaced} gap${s.replaced === 1 ? '' : 's'} reported as replaced after a limit)` : '');
@@ -441,6 +477,8 @@ class Diff implements HexDiff {
     this.headB.textContent = `B: ${this.bFile?.name ?? 'B'} (${formatBytes(res.bSize)})`;
     this.exportJsonBtn.disabled = false;
     this.exportTextBtn.disabled = false;
+    this.exportHtmlBtn.disabled = false;
+    this.instrRunBtn.disabled = false;
     this.prevBtn.disabled = res.changes.length === 0;
     this.nextBtn.disabled = res.changes.length === 0;
 
@@ -456,12 +494,12 @@ class Diff implements HexDiff {
       title.textContent = `#${i + 1} ${c.kind}`;
       const ranges = document.createElement('span');
       ranges.className = 'hx-meta';
-      ranges.textContent = ` A ${padOffset(c.startA)}..${padOffset(c.startA + c.lengthA)} (${c.lengthA} B) → B ${padOffset(c.startB)}..${padOffset(c.startB + c.lengthB)} (${c.lengthB} B)`;
+      ranges.textContent = ` A ${padOffset(c.startA)}..${padOffset(c.startA + c.lengthA)} (${c.lengthA} B) â†’ B ${padOffset(c.startB)}..${padOffset(c.startB + c.lengthB)} (${c.lengthB} B)`;
       const inside = findingsForChange(c, findings);
       const insideEl = document.createElement('span');
       insideEl.className = 'hx-meta hx-diff-inside';
       insideEl.textContent = inside.length ? ` inside: ${inside.join(', ')}` : ' no findings';
-      btn.title = `${diffChangeLabel(c)}${inside.length ? ` — inside: ${inside.join(', ')}` : ''}`;
+      btn.title = `${diffChangeLabel(c)}${inside.length ? ` â€” inside: ${inside.join(', ')}` : ''}`;
       btn.append(title, ranges, insideEl);
       frag.append(btn);
     });
@@ -627,7 +665,7 @@ class Diff implements HexDiff {
     }
   }
 
-  private exportResult(kind: 'json' | 'text'): void {
+  private async exportResult(kind: 'json' | 'text' | 'html'): Promise<void> {
     const res = this.result;
     const a = this.aFile;
     const b = this.bFile;
@@ -641,10 +679,162 @@ class Diff implements HexDiff {
       const name = `${base}.json`;
       this.download(name, new Blob([diffToJson(res, meta)], { type: 'application/json' }));
       this.setStatus(`Exported ${name}.`);
-    } else {
+      return;
+    }
+    if (kind === 'text') {
       const name = `${base}.txt`;
       this.download(name, new Blob([diffToText(res, meta)], { type: 'text/plain' }));
       this.setStatus(`Exported ${name}.`);
+      return;
+    }
+    this.setStatus('Building HTML report...');
+    const previews: DiffHtmlPreview[] = [];
+    const maxChanges = Math.min(res.changes.length, 200);
+    const maxBytes = 64;
+    for (let i = 0; i < maxChanges; i++) {
+      const c = res.changes[i]!;
+      const aLen = Math.min(c.lengthA, maxBytes);
+      const bLen = Math.min(c.lengthB, maxBytes);
+      try {
+        const [aBytes, bBytes] = await Promise.all([
+          aLen > 0 ? a.source.read(c.startA, c.startA + aLen) : Promise.resolve(new Uint8Array(0)),
+          bLen > 0 ? b.source.read(c.startB, c.startB + bLen) : Promise.resolve(new Uint8Array(0)),
+        ]);
+        previews.push({ index: i, aBytes, bBytes, aTruncated: c.lengthA > aLen, bTruncated: c.lengthB > bLen });
+      } catch {
+        /* preview is optional */
+      }
+    }
+    const name = `${base}.html`;
+    const html = diffToHtml(res, { ...meta, previews, generatedAt: new Date().toISOString() });
+    this.download(name, new Blob([html], { type: 'text/html' }));
+    this.setStatus(`Exported ${name} (${previews.length} change preview${previews.length === 1 ? '' : 's'}).`);
+  }
+
+  private ensureDisasmWorker(): Comlink.Remote<DisasmWorkerApi> {
+    if (this.disasmApi) return this.disasmApi;
+    const w = new Worker(new URL('../../workers/disasm.worker.ts', import.meta.url), { type: 'module' });
+    this.disasmWorker = w;
+    w.addEventListener('error', (e) => {
+      this.disasmApi = undefined;
+      this.disasmWorker = undefined;
+      this.instrStatus.textContent = `The disassembly worker stopped: ${e.message || 'unknown error'}`;
+      this.instrStatus.classList.add('err');
+    });
+    this.disasmApi = Comlink.wrap<DisasmWorkerApi>(w);
+    return this.disasmApi;
+  }
+
+  private async compareInstructions(): Promise<void> {
+    const a = this.aFile;
+    const b = this.bFile;
+    if (!a || !b) {
+      this.setStatus('Run a byte comparison first.', true);
+      return;
+    }
+    this.instrWrap.hidden = false;
+    this.instrList.replaceChildren();
+    this.instrStatus.classList.remove('err');
+    this.instrStatus.textContent = `Disassembling ${a.name} and ${b.name}...`;
+    try {
+      const maxBytes = 16 * 1024;
+      const [ab, bb] = await Promise.all([
+        a.source.read(0, Math.min(a.length, maxBytes)),
+        b.source.read(0, Math.min(b.length, maxBytes)),
+      ]);
+      const detA = detectDisasmArch(ab.subarray(0, Math.min(4096, ab.length)));
+      const detB = detectDisasmArch(bb.subarray(0, Math.min(4096, bb.length)));
+      const arch: DisasmArch | undefined = detA?.arch ?? detB?.arch;
+      if (!arch) {
+        this.instrStatus.textContent = 'No ELF, PE or uImage architecture was detected in either file.';
+        this.instrStatus.classList.add('err');
+        return;
+      }
+      const mapA = this.host.getAddressMap() ?? (await detectAddressMap(a.source));
+      const mapB = await detectAddressMap(b.source);
+      const startFor = (map: AddressMap | undefined): number => {
+        if (!map || map.source !== 'pe') return 0;
+        const text = map.segments.find((s) => s.name === '.text');
+        return text?.offset ?? map.segments[0]?.offset ?? 0;
+      };
+      const startA = startFor(mapA);
+      const startB = startFor(mapB);
+      const aLen = Math.max(0, Math.min(a.length - startA, maxBytes));
+      const bLen = Math.max(0, Math.min(b.length - startB, maxBytes));
+      if (aLen <= 0 || bLen <= 0) {
+        this.instrStatus.textContent = 'There are no code bytes to compare.';
+        this.instrStatus.classList.add('err');
+        return;
+      }
+      const [sliceA, sliceB] = await Promise.all([
+        a.source.read(startA, startA + aLen),
+        b.source.read(startB, startB + bLen),
+      ]);
+      const api = this.ensureDisasmWorker();
+      const [ra, rb] = await Promise.all([
+        api.disassemble({ bytes: sliceA, arch, address: addressOf(mapA, startA) ?? startA }),
+        api.disassemble({ bytes: sliceB, arch, address: addressOf(mapB, startB) ?? startB }),
+      ]);
+      const limit = 3000;
+      const tokensA = ra.instructions.slice(0, limit).map((ins) => ({
+        ...instructionToken(ins),
+        offset: startA + ins.offset,
+      }));
+      const tokensB = rb.instructions.slice(0, limit).map((ins) => ({
+        ...instructionToken(ins),
+        offset: startB + ins.offset,
+      }));
+      const diff = diffInstructions(tokensA, tokensB);
+      const table = document.createElement('table');
+      table.className = 'hx-diff-instr-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      for (const label of ['', `A: ${a.name}`, `B: ${b.name}`]) {
+        hr.append(Object.assign(document.createElement('th'), { textContent: label }));
+      }
+      thead.append(hr);
+      const tbody = document.createElement('tbody');
+      const frag = document.createDocumentFragment();
+      const shown = Math.min(diff.rows.length, 2000);
+      for (let i = 0; i < shown; i++) {
+        const row = diff.rows[i]!;
+        const tr = document.createElement('tr');
+        tr.className = `hx-diff-instr-row hx-diff-instr-${row.kind}`;
+        const mark = document.createElement('td');
+        mark.className = 'hx-diff-instr-mark';
+        mark.textContent = row.kind === 'same' ? '=' : row.kind === 'added' ? '+' : row.kind === 'removed' ? '-' : '~';
+        const mkSide = (tok: typeof row.a): HTMLElement => {
+          const td = document.createElement('td');
+          if (!tok) {
+            td.className = 'hx-diff-instr-empty';
+            td.textContent = 'â€”';
+            return td;
+          }
+          const addr = document.createElement('span');
+          addr.className = 'hx-diff-instr-addr';
+          addr.textContent = formatAddress(tok.address);
+          const text = document.createElement('span');
+          text.className = 'hx-diff-instr-text';
+          text.textContent = tok.text;
+          td.append(addr, document.createTextNode('  '), text);
+          return td;
+        };
+        tr.append(mark, mkSide(row.a), mkSide(row.b));
+        frag.append(tr);
+      }
+      tbody.append(frag);
+      table.append(thead, tbody);
+      this.instrList.append(table);
+      const extraA = ra.instructions.length > limit ? ` (first ${limit})` : '';
+      const extraB = rb.instructions.length > limit ? ` (first ${limit})` : '';
+      const rowNote = diff.rows.length > shown ? ` Showing first ${shown} of ${diff.rows.length} rows.` : '';
+      this.instrStatus.textContent =
+        `${arch} instruction diff - A ${ra.instructions.length} instructions${extraA}, B ${rb.instructions.length} instructions${extraB} - ` +
+        `${diff.same} unchanged, ${diff.changed} changed, ${diff.added} added, ${diff.removed} removed.${rowNote}` +
+        (diff.truncated ? ' Edit distance limit reached; rows were aligned by position.' : '');
+    } catch (e) {
+      this.instrStatus.classList.add('err');
+      this.instrStatus.textContent = `Instruction comparison failed: ${(e as Error)?.message ?? String(e)}`;
     }
   }
 
@@ -666,6 +856,9 @@ class Diff implements HexDiff {
     this.worker?.terminate();
     this.worker = undefined;
     this.api = undefined;
+    this.disasmWorker?.terminate();
+    this.disasmWorker = undefined;
+    this.disasmApi = undefined;
   }
 }
 

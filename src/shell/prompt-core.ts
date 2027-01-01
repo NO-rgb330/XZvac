@@ -13,13 +13,18 @@ import type {
   PromptBuildOutput,
   PromptData,
   PromptInput,
+  PromptRevertInput,
+  PromptRevertResult,
+  PromptUndoResult,
   ReplyApplyResult,
   ReplyPreviewFile,
   ReplyPreviewResult,
   TabSnapshotInfo,
   TabSummaryResult,
 } from './protocol';
-import type { FileReport } from '../engine/types';
+import type { FileReport, Hunk } from '../engine/types';
+import { decodeTextBytes, encodeText } from '../vfs/text';
+import { revertHunkText, RevertHunkError } from '../engine/revert';
 import { buildPrompt, fence, objectiveFor, PRESETS, TOKEN_BUDGETS, type PromptFile, type Section } from '../engine/assemble';
 import { computeFileReport, lineRanges, refreshWorkspaceIssues, reportWhat } from '../engine/report';
 import { classifyFiles, type FileFacts } from '../engine/classify';
@@ -126,6 +131,35 @@ function snapshotBefore(snap: StoredSnapshot | undefined): Record<string, { blob
     for (const [p, f] of Object.entries(snap.files)) before[relPath(p)] = { blobId: f.blobId, size: f.size, mime: f.mime };
   }
   return before;
+}
+
+/** True when a workspace-relative path is inside a checkpoint's partial scope (or it has none). */
+function inSnapshotScope(snap: StoredSnapshot | undefined, rel: string): boolean {
+  if (!snap?.scope?.length) return true;
+  return snap.scope.some((p) => {
+    const s = relPath(p);
+    return s === '' || rel === s || rel.startsWith(s + '/');
+  });
+}
+
+function filterByScope<T>(map: Record<string, T>, snap: StoredSnapshot | undefined): Record<string, T> {
+  if (!snap?.scope?.length) return map;
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(map)) if (inSnapshotScope(snap, k)) out[k] = v;
+  return out;
+}
+
+function snapshotDiffMaps(
+  vfs: Vfs,
+  snap: StoredSnapshot | undefined,
+): {
+  before: Record<string, { blobId: string; size: number; mime: string }>;
+  after: Record<string, { blobId: string; size: number; mime: string; node: Inode }>;
+} {
+  const before = snapshotBefore(snap);
+  const { after } = snapshotEntries(vfs);
+  if (!snap?.scope?.length) return { before, after };
+  return { before: filterByScope(before, snap), after: filterByScope(after, snap) };
 }
 
 function findSnapshot(vfs: Vfs, id?: string): StoredSnapshot | undefined {
@@ -245,9 +279,8 @@ export type { FileReport };
 
 function testChangedFor(vfs: Vfs, snap: StoredSnapshot | undefined, extraRel?: string): boolean {
   if (extraRel && isTestPath(extraRel)) return true;
-  const { before, after } = snapshotEntries(vfs);
-  const b = snapshotBefore(snap);
-  const changes = changedFiles(blobMap(b), blobMap(after));
+  const { before, after } = snapshotDiffMaps(vfs, snap);
+  const changes = changedFiles(blobMap(before), blobMap(after));
   return changes.some((c) => isTestPath(c.path));
 }
 
@@ -321,8 +354,7 @@ export async function promptBundle(vfs: Vfs | null, input: PromptInput): Promise
     };
   }
   const snap = findSnapshot(vfs, input.baseSnapshotId);
-  const before = snapshotBefore(snap);
-  const { after } = snapshotEntries(vfs);
+  const { before, after } = snapshotDiffMaps(vfs, snap);
   const contextLines = normalizeContext(input.contextLines);
   const rulesOff = String(vfs.getSetting<string>('prompt.rules.off', ''));
   const offSet = new Set(rulesOff.split(',').map((x) => x.trim()).filter(Boolean));
@@ -764,6 +796,91 @@ export async function replyApply(vfs: Vfs | null, text: string): Promise<ReplyAp
   return { ok: errors.length === 0, errors, applied, checkpoint: { id: snap.id, message: snap.message }, added: plan.added, removed: plan.removed };
 }
 
+// ------------------------------------------------------------------ single-hunk revert + undo
+
+interface RevertUndo {
+  rel: string;
+  text: string;
+  eol: '\n' | '\r\n';
+  bom: boolean;
+}
+
+const revertUndos = new Map<string, RevertUndo>();
+
+export async function revertPromptHunk(vfs: Vfs | null, input: PromptRevertInput): Promise<PromptRevertResult> {
+  if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
+  const rel = resolveRel(input?.path ?? '');
+  if (!rel) return { ok: false, error: 'Type the file path of the hunk to revert.' };
+  const abs = `${HOME}/${rel}`;
+  const node = vfs.tree.lookup(abs);
+  if (!node) return { ok: false, error: `No file called '${rel}'.` };
+  if (node.type !== 'file') return { ok: false, error: `'${rel}' is a folder.` };
+  const hunkIndex = Number.isInteger(input.hunkIndex) ? input.hunkIndex : -1;
+  if (hunkIndex < 0) return { ok: false, error: 'Choose a hunk to revert.' };
+  try {
+    if (node.size > TEXT_LIMIT) return { ok: false, error: `'${rel}' is over 2 MB, so its hunks cannot be reverted here.` };
+    const file = await vfs.openBlob(node);
+    const dec = decodeTextBytes(new Uint8Array(await file.arrayBuffer()));
+    if (dec.binary) return { ok: false, error: `'${rel}' is not a text file.` };
+    const bundle = await promptBundle(vfs, {
+      path: abs,
+      target: 'saved',
+      contextLines: normalizeContext(input.contextLines),
+      ...(input.baseSnapshotId ? { baseSnapshotId: input.baseSnapshotId } : {}),
+    });
+    const report = bundle.data.files.find((r) => r.path === rel);
+    if (!report) return { ok: false, error: `No changes to '${rel}' against that checkpoint.` };
+    if (report.kind !== 'modified') return { ok: false, error: 'Only hunks in modified files can be reverted.' };
+    if (report.binary || report.tooLarge) return { ok: false, error: `'${rel}' is binary or too large to diff.` };
+    const expectedRaw = bundle.data.texts[rel]?.newText;
+    const expected = expectedRaw?.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (expected !== undefined && expected !== dec.text) {
+      return { ok: false, error: `'${rel}' changed while the diff was loading. Refresh and try again.` };
+    }
+    const hunk = report.hunks[hunkIndex];
+    if (!hunk) return { ok: false, error: 'That hunk no longer exists. Refresh the diff and try again.' };
+    const newText = revertHunkText(dec.text, hunk);
+    if (newText === dec.text) return { ok: false, error: 'That hunk has no net change to revert.' };
+    const token = crypto.randomUUID();
+    if (revertUndos.size >= 20) {
+      const first = revertUndos.keys().next().value;
+      if (first !== undefined) revertUndos.delete(first);
+    }
+    revertUndos.set(token, { rel, text: dec.text, eol: dec.eol, bom: dec.bom });
+    const blob = new Blob([encodeText(newText, dec.eol, dec.bom) as unknown as BlobPart], { type: node.mime || 'text/plain' });
+    await vfs.replaceContent(node, blob, { mime: node.mime || 'text/plain' });
+    await vfs.flush().catch(() => undefined);
+    return {
+      ok: true,
+      path: rel,
+      hunkIndex,
+      undoToken: token,
+      changed: hunk.ops.filter((op) => op.type !== 'equal').length,
+    };
+  } catch (e) {
+    if (e instanceof RevertHunkError) return { ok: false, error: e.message };
+    return { ok: false, error: (e as Error)?.message ?? String(e) };
+  }
+}
+
+export async function undoPromptRevert(vfs: Vfs | null, token: string): Promise<PromptUndoResult> {
+  if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
+  const entry = revertUndos.get(token);
+  if (!entry) return { ok: false, error: 'That undo is no longer available.' };
+  try {
+    const abs = `${HOME}/${entry.rel}`;
+    const node = vfs.tree.lookup(abs);
+    if (!node || node.type !== 'file') return { ok: false, error: `'${entry.rel}' no longer exists.` };
+    const blob = new Blob([encodeText(entry.text, entry.eol, entry.bom) as unknown as BlobPart], { type: node.mime || 'text/plain' });
+    await vfs.replaceContent(node, blob, { mime: node.mime || 'text/plain' });
+    await vfs.flush().catch(() => undefined);
+    revertUndos.delete(token);
+    return { ok: true, path: entry.rel };
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? String(e) };
+  }
+}
+
 // ------------------------------------------------------------------ Summariser tab data
 
 /** Summary text plus the full analysis for the terminal command (in-worker only). */
@@ -779,7 +896,16 @@ export async function tabSummaryDetailed(
     const snaps: TabSnapshotInfo[] = data.history
       .slice(-20)
       .reverse()
-      .map((s) => ({ id: s.id, message: s.message, at: s.at, files: Object.keys(vfs.snapshots.find((x) => x.id === s.id)?.files ?? {}).length }));
+      .map((s) => {
+        const snap = vfs.snapshots.find((x) => x.id === s.id);
+        return {
+          id: s.id,
+          message: s.message,
+          at: s.at,
+          files: Object.keys(snap?.files ?? {}).length,
+          ...(snap?.scope ? { scope: [...snap.scope] } : {}),
+        };
+      });
     const reports = data.files;
     const added = reports.reduce((n, r) => n + r.added, 0);
     const removed = reports.reduce((n, r) => n + r.removed, 0);

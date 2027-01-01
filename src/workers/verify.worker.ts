@@ -15,6 +15,7 @@ import { createChecks, runChecks, type CheckEnv } from '../bios/checks';
 import { runBiosFlow } from '../bios/run';
 import type { SetupEnv, StorageView } from '../bios/setup';
 import type {
+  AssetFreshness,
   BiosRequest,
   BiosResult,
   CheckResult,
@@ -350,11 +351,15 @@ function buildFsItems(db: DbDump, opfs: OpfsDump, fs: VerifyFs): VerifyItem[] {
         : `${fs.files} file${fs.files === 1 ? '' : 's'} match ${fs.blobs} blob${fs.blobs === 1 ? '' : 's'} on disk (${formatBytes(fs.blobsBytes)})`,
       ...(blobHint ? { hint: blobHint } : {}),
     });
+    const bad = fs.snapshotMissing + fs.snapshotBad.length;
     items.push({
       id: 'checkpoints',
       label: 'Checkpoints',
-      status: fs.snapshotMissing ? 'fail' : 'ok',
-      value: fs.snapshotMissing ? `${fs.snapshots} checkpoint${fs.snapshots === 1 ? '' : 's'}, ${fs.snapshotMissing} referenced blob${fs.snapshotMissing === 1 ? '' : 's'} gone` : `${fs.snapshots} checkpoint${fs.snapshots === 1 ? '' : 's'}, all referenced blobs present`,
+      status: bad ? 'fail' : 'ok',
+      value: bad
+        ? `${fs.snapshots} checkpoint${fs.snapshots === 1 ? '' : 's'}, ${fs.snapshotMissing} referenced blob${fs.snapshotMissing === 1 ? '' : 's'} gone, ${fs.snapshotBad.length} inconsistent`
+        : `${fs.snapshots} checkpoint${fs.snapshots === 1 ? '' : 's'}, all referenced blobs present and consistent`,
+      ...(fs.snapshotBad.length ? { hint: `Checkpoint mismatch: ${fs.snapshotBad.slice(0, 3).join('; ')}` } : {}),
     });
   }
   if (opfs.journal.error) {
@@ -407,6 +412,17 @@ function buildFsItems(db: DbDump, opfs: OpfsDump, fs: VerifyFs): VerifyItem[] {
       hint: "Run 'hash <file>' to record a SHA-256 that verify will re-check.",
     });
   }
+  if (fs.deepBlobsChecked || fs.deepBlobFailures.length) {
+    items.push({
+      id: 'deep-blobs',
+      label: 'All blob hashes',
+      status: fs.deepBlobFailures.length ? 'fail' : 'ok',
+      value: fs.deepBlobFailures.length
+        ? `${fs.deepBlobFailures.length} of ${fs.deepBlobsChecked} referenced blob${fs.deepBlobsChecked === 1 ? '' : 's'} could not be hashed`
+        : `${fs.deepBlobsChecked} referenced blob${fs.deepBlobsChecked === 1 ? '' : 's'} hashed byte-for-byte (SHA-256)`,
+      ...(fs.deepBlobFailures.length ? { hint: fs.deepBlobFailures.slice(0, 3).join('; ') } : {}),
+    });
+  }
   return items;
 }
 
@@ -432,6 +448,9 @@ async function analyze(db: DbDump, opfs: OpfsDump, deep: boolean): Promise<Analy
     journalCorrupt: opfs.journal.corruptTail,
     hashesChecked: 0,
     hashesFailed: [],
+    deepBlobsChecked: 0,
+    deepBlobFailures: [],
+    snapshotBad: [],
     settingsKeys: Object.keys(db.settings).length,
     lastAppliedSeq: db.lastApplied,
   };
@@ -510,11 +529,19 @@ async function analyze(db: DbDump, opfs: OpfsDump, deep: boolean): Promise<Analy
     if (typeof n.contentHash === 'string' && /^[a-f0-9]{64}$/i.test(n.contentHash)) filesWithHash.push(n);
   }
   for (const s of db.snapshots) {
-    if (!s || typeof s !== 'object' || !s.files || typeof s.files !== 'object') continue;
-    for (const f of Object.values(s.files)) {
-      if (!f || typeof f.blobId !== 'string') continue;
+    if (!s || typeof s !== 'object' || !s.files || typeof s.files !== 'object') {
+      fs.snapshotBad.push('a checkpoint has an invalid shape');
+      continue;
+    }
+    for (const [path, f] of Object.entries(s.files)) {
+      if (!f || typeof f !== 'object' || typeof f.blobId !== 'string' || !BLOB_RE.test(f.blobId) || typeof f.size !== 'number' || !Number.isFinite(f.size) || f.size < 0) {
+        fs.snapshotBad.push(`${path || '?'}: invalid checkpoint entry`);
+        continue;
+      }
       refs.add(f.blobId);
-      if (!opfs.blobs.has(f.blobId) && !liveBlobIds.has(f.blobId)) fs.snapshotMissing++;
+      const actual = opfs.blobs.get(f.blobId);
+      if (actual === undefined) fs.snapshotMissing++;
+      else if (actual !== f.size) fs.snapshotBad.push(`${path}: checkpoint says ${f.size} bytes, blob is ${actual}`);
     }
   }
   for (const [id, size] of opfs.blobs) {
@@ -525,21 +552,29 @@ async function analyze(db: DbDump, opfs: OpfsDump, deep: boolean): Promise<Analy
   const lastApplied = db.lastApplied ?? 0;
   fs.journalPending = opfs.journal.seqs.filter((s) => s > lastApplied).length;
 
-  if (deep && opfs.app && filesWithHash.length) {
+  if (deep && opfs.app) {
+    const digests = new Map<string, string | undefined>();
+    for (const id of refs) {
+      if (!opfs.blobs.has(id)) continue;
+      const file = await readBlobFile(opfs.app, id);
+      let hex: string | undefined;
+      if (file) {
+        try {
+          const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+          hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+        } catch {
+          hex = undefined;
+        }
+      }
+      digests.set(id, hex);
+      fs.deepBlobsChecked++;
+      if (!hex) fs.deepBlobFailures.push(`${id.slice(0, 12)}...: blob could not be read`);
+    }
     for (const n of filesWithHash) {
       fs.hashesChecked++;
-      const file = n.blobId ? await readBlobFile(opfs.app, n.blobId) : undefined;
-      if (!file) {
-        fs.hashesFailed.push(`${n.name || n.id}: blob unavailable`);
-        continue;
-      }
-      try {
-        const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-        const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-        if (hex !== (n.contentHash ?? '').toLowerCase()) fs.hashesFailed.push(n.name || n.id);
-      } catch {
-        fs.hashesFailed.push(`${n.name || n.id}: could not be read`);
-      }
+      const hex = n.blobId ? digests.get(n.blobId) : undefined;
+      if (hex === undefined) fs.hashesFailed.push(`${n.name || n.id}: blob unavailable`);
+      else if (hex !== (n.contentHash ?? '').toLowerCase()) fs.hashesFailed.push(n.name || n.id);
     }
   }
 
@@ -766,6 +801,72 @@ async function verifyFetched(input: VerifyRequest): Promise<{ items: VerifyItem[
   return { items, info };
 }
 
+/** Lightweight offline cache check for the freshness badge (does not fetch missing assets). */
+async function freshness(input: { baseUrl?: string; controlled?: boolean } = {}): Promise<AssetFreshness> {
+  let base: string;
+  try {
+    base = input.baseUrl ? new URL(input.baseUrl, self.location.href).href : new URL('../', self.location.href).href;
+  } catch {
+    base = new URL('../', self.location.href).href;
+  }
+  if (!base.endsWith('/')) base += '/';
+  const abs = (u: string): string => {
+    try {
+      return new URL(u, base).href;
+    } catch {
+      return u;
+    }
+  };
+  const names = typeof caches !== 'undefined' ? await caches.keys().catch(() => [] as string[]) : [];
+  const xz = names.filter((n) => n.startsWith('xzvac-'));
+  let swText = '';
+  try {
+    const res = await fetchWithTimeout(abs('sw.js'), 5000);
+    if (res.ok) swText = await res.text();
+  } catch {
+    /* offline */
+  }
+  if (!swText && typeof caches !== 'undefined') {
+    for (const name of xz) {
+      try {
+        const hit = await (await caches.open(name)).match(abs('sw.js'));
+        if (hit) {
+          swText = await hit.text();
+          break;
+        }
+      } catch {
+        /* next */
+      }
+    }
+  }
+  const parsed = swText ? parsePrecache(swText) : { list: [] as string[], version: null as string | null };
+  const expected = parsed.version ? `xzvac-${parsed.version}` : null;
+  let cacheName = expected && xz.includes(expected) ? expected : ([...xz].sort().at(-1) ?? null);
+  const cacheActive = !!(expected && cacheName === expected);
+  const total = parsed.list.length;
+  let cached = 0;
+  if (cacheName && total && typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(cacheName);
+      const keys = new Set((await cache.keys()).map((r) => r.url));
+      for (const item of parsed.list) if (keys.has(abs(item))) cached++;
+    } catch {
+      /* treat as unchecked */
+    }
+  }
+  const missing = Math.max(0, total - cached);
+  return {
+    version: parsed.version,
+    cacheName,
+    cacheActive,
+    controlled: !!input.controlled,
+    total,
+    cached,
+    missing,
+    stale: !parsed.version || total === 0 || !cacheActive || missing > 0,
+  };
+}
+
 // ------------------------------------------------------------------ checks + verify
 
 async function collectChecks(checkEnv: CheckEnv): Promise<CheckResult[]> {
@@ -778,7 +879,7 @@ async function verify(input: VerifyRequest = {}): Promise<VerifyReport> {
   const t0 = performance.now();
   const notes: string[] = [];
   const [db, opfs] = await Promise.all([readDb(), readOpfs()]);
-  const analysis = await analyze(db, opfs, input.deep !== false);
+  const analysis = await analyze(db, opfs, input.deep === true);
   for (const n of analysis.opfs.scanNotes) notes.push(n);
   if (analysis.db.error) notes.push(`Database: ${analysis.db.error}`);
   if (analysis.opfs.error) notes.push(`OPFS: ${analysis.opfs.error}`);
@@ -859,6 +960,12 @@ async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> 
     async requestPersistence() {
       return host.requestPersistence();
     },
+    async importText(accept: string) {
+      return host.importTextFile(accept);
+    },
+    exportText(name: string, text: string, mime?: string) {
+      host.exportTextFile(name, text, mime);
+    },
     async storage(): Promise<StorageView> {
       let used = 0;
       let browserQuota = 0;
@@ -901,5 +1008,5 @@ async function runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult> 
   return runBiosFlow(env, req);
 }
 
-const api: VerifyWorkerApi = { verify, runChecks: runChecksNow, runBios };
+const api: VerifyWorkerApi = { verify, runChecks: runChecksNow, runBios, freshness };
 Comlink.expose(api);

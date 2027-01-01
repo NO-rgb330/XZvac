@@ -7,6 +7,7 @@ import { searchSource } from '../hex/search';
 import { computeEntropyMap } from '../hex/entropy';
 import { scanStrings } from '../hex/strings';
 import { scanSignatures } from '../hex/signatures/scan';
+import { parseCustomSignatureText } from '../hex/signatures/custom';
 
 const HASH_CHUNK = 4 * 1024 * 1024;
 const SEARCH_CHUNK = 2 * 1024 * 1024;
@@ -126,9 +127,11 @@ const api: HexWorkerApi = {
   async signatures(blob: Blob, jobId: number, request, onProgress?: (done: number, total: number, count: number) => void) {
     let lastProgress = 0;
     try {
+      const custom = request.customText ? parseCustomSignatureText(request.customText) : undefined;
       const outcome = await scanSignatures(new BlobSource(blob), {
         align: request.align,
         chunkSize: SEARCH_CHUNK,
+        ...(custom?.ok && custom.signatures.length ? { extraSignatures: custom.signatures } : {}),
         cancelled: () => cancelled.has(jobId),
         onProgress: (done, total, count) => {
           const now = performance.now();

@@ -13,7 +13,7 @@ import { clampOffset, parseOffset } from '../../hex/offset';
 import { formatOffset, offsetDigits } from '../../hex/view';
 import type { HexSearchRequest, TextEncoding, NumberEndian } from '../../hex/search';
 import type { EntropyMapData } from '../../hex/entropy';
-import type { HexSignaturesResponse, HexStringsResponse, HexWorkerApi } from '../../hex/worker-api';
+import type { HexSignaturesRequest, HexSignaturesResponse, HexStringsResponse, HexWorkerApi } from '../../hex/worker-api';
 import type { Finding } from '../../hex/signatures/types';
 
 import { HexGrid, type HexSelection } from './grid';
@@ -772,17 +772,19 @@ export class HexTab implements ToolController {
     const fileSeq = this.fileSeq;
     this.activeFindingsJob = jobId;
     const progress = Comlink.proxy(onProgress);
-    const promise = api.signatures(blob, jobId, { align }, progress).then(
-      (res): HexSignaturesResponse => {
+    const promise = (async (): Promise<HexSignaturesResponse> => {
+      try {
+        const custom = await this.core.tabReadText('/home/user/hex-signatures.json').catch(() => undefined);
+        const request: HexSignaturesRequest = custom?.ok && custom.text.trim() ? { align, customText: custom.text } : { align };
+        const res = await api.signatures(blob, jobId, request, progress);
         if (fileSeq === this.fileSeq && this.activeFindingsJob === jobId) this.activeFindingsJob = 0;
         if (fileSeq !== this.fileSeq) return { ok: false, error: 'The file changed.' };
         return res;
-      },
-      (error: unknown): HexSignaturesResponse => {
+      } catch (error) {
         if (fileSeq === this.fileSeq && this.activeFindingsJob === jobId) this.activeFindingsJob = 0;
         return { ok: false, error: (error as Error)?.message ?? String(error) };
-      },
-    );
+      }
+    })();
     return {
       promise,
       cancel: () => {

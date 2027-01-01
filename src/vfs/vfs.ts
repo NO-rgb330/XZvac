@@ -578,18 +578,38 @@ export class Vfs {
 
   // ---------------------------------------------------------------- checkpoints
 
-  /** Capture every file under C:\home\user as a checkpoint. */
-  async saveSnapshot(message: string): Promise<StoredSnapshot> {
+  /**
+   * Capture files under C:\home\user as a checkpoint. When `include` is given,
+   * only those files/folders (absolute /home/user paths) are captured and the
+   * checkpoint records its scope so comparisons and restores stay within it.
+   */
+  async saveSnapshot(message: string, include?: readonly string[]): Promise<StoredSnapshot> {
     const files: StoredSnapshot['files'] = {};
     const home = this.tree.get(SYS_IDS.user) ?? this.tree.lookup('/home/user');
+    let scope: string[] | undefined;
+    if (include && include.length) {
+      const norm = (p: string): string => {
+        const s = p.trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
+        return s || '/';
+      };
+      const items = [...new Set(include.map(norm))].sort();
+      if (!(items.length === 1 && items[0] === '/home/user')) {
+        for (const p of items) {
+          if (!p.startsWith('/home/user/') || p.includes('/../') || p.endsWith('/..')) throw new XzError('notFound', p);
+        }
+        scope = items;
+      }
+    }
     if (home) {
       const all = [home, ...this.tree.descendants(home.id)];
       for (const n of all) {
         if (n.type !== 'file' || !n.blobId) continue;
-        files[this.tree.pathOf(n.id)] = { blobId: n.blobId, size: n.size, mime: n.mime };
+        const path = this.tree.pathOf(n.id);
+        if (scope && !scope.some((s) => path === s || path.startsWith(s + '/'))) continue;
+        files[path] = { blobId: n.blobId, size: n.size, mime: n.mime };
       }
     }
-    const snap: StoredSnapshot = { id: this.randomId(), message, at: this.now(), files };
+    const snap: StoredSnapshot = { id: this.randomId(), message, at: this.now(), files, ...(scope ? { scope } : {}) };
     const next = [...this.snapshots, snap];
     const removed: StoredSnapshot[] = [];
     while (next.length > MAX_SNAPSHOTS) {
@@ -602,6 +622,151 @@ export class Vfs {
     for (const old of removed) for (const f of Object.values(old.files)) this.candidateBlobs.add(f.blobId);
     if (removed.length) await this.collectGarbage();
     return snap;
+  }
+
+  /**
+   * Restore files from a checkpoint. With no `target`, a full checkpoint restores
+   * /home/user and a partial checkpoint restores its recorded scope. With
+   * `target` (a file or folder under /home/user), only that file/folder is
+   * restored. Files created since the checkpoint inside the restored scope are
+   * removed; unchanged blobs are reused. Throws before changing anything if a
+   * referenced blob is missing.
+   */
+  async restoreSnapshot(
+    snap: StoredSnapshot,
+    target?: string,
+  ): Promise<{ restored: number; deleted: number; unchanged: number; scopes: string[] }> {
+    const home = this.tree.get(SYS_IDS.user) ?? this.tree.lookup('/home/user');
+    if (!home) throw new XzError('notFound', '/home/user');
+    const norm = (p: string): string => {
+      let s = p.trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+      if (!s.startsWith('/')) s = '/home/user/' + s.replace(/^\.?\//, '');
+      s = s.replace(/\/+$/, '');
+      return s || '/';
+    };
+    interface Scope { path: string; folder: boolean; }
+    const classify = (abs: string): Scope => {
+      if (abs === '/home/user') return { path: abs, folder: true };
+      const under = Object.keys(snap.files).some((p) => { const n = norm(p); return n.startsWith(abs + '/'); });
+      const exact = Object.keys(snap.files).some((p) => norm(p) === abs);
+      const live = this.tree.lookup(abs);
+      if (under) return { path: abs, folder: true };
+      if (exact) return { path: abs, folder: false };
+      if (live?.type === 'dir') return { path: abs, folder: true };
+      return { path: abs, folder: false };
+    };
+    const validate = (raw: string): string => {
+      const abs = norm(raw);
+      if (abs !== '/home/user' && !abs.startsWith('/home/user/')) throw new Error('That path is outside /home/user.');
+      if (abs.split('/').some((part) => part === '..' || part === '.')) throw new Error('That path is not allowed.');
+      if (raw.includes('\\') || raw.includes('\0')) throw new Error('That path is not allowed.');
+      return abs;
+    };
+    let scopes: Scope[];
+    if (target !== undefined && target.trim() !== '') {
+      const abs = validate(target);
+      if (abs !== '/home/user') {
+        const existsInSnap = Object.keys(snap.files).some((p) => { const n = norm(p); return n === abs || n.startsWith(abs + '/'); });
+        const live = this.tree.lookup(abs);
+        if (!existsInSnap && !live) throw new Error(`No file or folder called '${abs.replace(/^\/home\/user\/?/, '')}'.`);
+      }
+      scopes = [classify(abs)];
+    } else if (snap.scope && snap.scope.length) {
+      scopes = snap.scope.map((p) => classify(validate(p)));
+    } else {
+      scopes = [{ path: '/home/user', folder: true }];
+    }
+    const inScope = (path: string, scope: Scope): boolean =>
+      scope.folder ? path === scope.path || path.startsWith(scope.path + '/') : path === scope.path;
+    const entries = Object.entries(snap.files)
+      .map(([p, f]) => ({ path: norm(p), ...f }))
+      .filter((e) => scopes.some((s) => inScope(e.path, s)))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    for (const e of entries) {
+      const exists = await this.io.exists(e.blobId);
+      if (exists === undefined) throw new Error(`Checkpoint blob for '${e.path.replace(/^\/home\/user\//, '')}' is missing; nothing was changed.`);
+    }
+    const entryPaths = new Set(entries.map((e) => e.path));
+    const delIds = new Set<string>();
+    const noteDelete = (node: Inode): void => {
+      for (const op of this.deleteOps(node)) if (op.op === 'del') delIds.add(op.id);
+    };
+    // Conflicting live nodes: a live file where a snapshot folder is needed, or a
+    // live folder where a snapshot file must go.
+    const neededDirs = new Set<string>();
+    for (const e of entries) {
+      let parent = e.path.slice(0, e.path.lastIndexOf('/'));
+      while (parent.startsWith('/home/user/')) {
+        neededDirs.add(parent);
+        const n = this.tree.lookup(parent);
+        if (n) {
+          if (n.type === 'file') noteDelete(n);
+          break;
+        }
+        parent = parent.slice(0, parent.lastIndexOf('/'));
+      }
+      const at = this.tree.lookup(e.path);
+      if (at && at.type === 'dir') noteDelete(at);
+    }
+    // Files not present in the checkpoint inside restored scope are removed.
+    const allDesc = this.tree.descendants(home.id);
+    for (const n of allDesc) {
+      if (n.type !== 'file') continue;
+      const path = this.tree.pathOf(n.id);
+      if (!scopes.some((s) => inScope(path, s))) continue;
+      if (!entryPaths.has(path)) noteDelete(n);
+    }
+    for (const s of scopes) {
+      if (!s.folder) {
+        const live = this.tree.lookup(s.path);
+        if (live && !entryPaths.has(s.path)) noteDelete(live);
+      }
+    }
+    const delOps: Op[] = [...delIds].map((id) => ({ op: 'del' as const, id }));
+    if (delOps.length) await this.apply(delOps);
+    let restored = 0;
+    let unchanged = 0;
+    for (const e of entries) {
+      const parentPath = e.path.slice(0, e.path.lastIndexOf('/')) || '/home/user';
+      const parent = await this.mkdirs(parentPath);
+      const name = e.path.slice(e.path.lastIndexOf('/') + 1);
+      const existing = this.tree.lookup(e.path);
+      const ts = this.now();
+      if (existing && existing.type === 'file') {
+        if (existing.blobId === e.blobId && existing.size === e.size) {
+          unchanged++;
+          continue;
+        }
+        const next: Inode = {
+          ...existing,
+          blobId: e.blobId,
+          size: e.size,
+          mime: e.mime || existing.mime,
+          modifiedAt: ts,
+          compressed: false,
+        };
+        delete next.contentHash;
+        await this.apply([{ op: 'put', node: next }]);
+        restored++;
+      } else if (existing && existing.type === 'dir') {
+        await this.apply(this.deleteOps(existing));
+        await this.mkdirs(parentPath);
+        const node: Inode = {
+          id: this.randomId(), parentId: parent.id, name, type: 'file', size: e.size,
+          mime: e.mime || 'application/octet-stream', createdAt: ts, modifiedAt: ts, blobId: e.blobId, compressed: false,
+        };
+        await this.apply([{ op: 'put', node }]);
+        restored++;
+      } else {
+        const node: Inode = {
+          id: this.randomId(), parentId: parent.id, name, type: 'file', size: e.size,
+          mime: e.mime || 'application/octet-stream', createdAt: ts, modifiedAt: ts, blobId: e.blobId, compressed: false,
+        };
+        await this.apply([{ op: 'put', node }]);
+        restored++;
+      }
+    }
+    return { restored, deleted: delOps.length, unchanged, scopes: scopes.map((s) => s.path) };
   }
 
   /** Capture settings + state for full backup. */

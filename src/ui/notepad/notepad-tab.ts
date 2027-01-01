@@ -3791,6 +3791,19 @@ export class NotepadTab implements NotepadController {
     return { path: this.doc?.path ?? '', text, cursorLine };
   }
 
+  applyBufferText(path: string, text: string): boolean {
+    const doc = this.doc;
+    if (!this.editorVisible || !doc || doc.readOnly) return false;
+    const rel = path.replace(/^\/home\/user\/?/, '').replace(/^\/+/, '');
+    if (doc.path !== path && this.docRel !== rel && !doc.path.endsWith('/' + rel)) return false;
+    this.loadIntoEditor(text, this.language);
+    this.editStamp++;
+    this.setDirty(true);
+    this.scheduleInlineDiagnostics();
+    if (this.previewOpen) this.renderPreview();
+    return true;
+  }
+
   shutdown(): void {
     this.closeModal();
     this.large.shutdown();

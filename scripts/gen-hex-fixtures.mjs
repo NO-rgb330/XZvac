@@ -317,3 +317,109 @@ function xorData(data) {
   Buffer.from('hi\n', 'ascii').copy(b, 512);
   write('tar.bin', b);
 }
+
+// Minimal SquashFS 4 archive with root dir, hello.txt, sub/nested.txt.
+{
+  const { deflateSync } = await import('node:zlib');
+  function buildSquash(compress) {
+    const inodeData = Buffer.alloc(128);
+    const wInode = (at, type, mode, mtime, ino) => {
+      inodeData.writeUInt16LE(type, at);
+      inodeData.writeUInt16LE(mode, at + 2);
+      inodeData.writeUInt16LE(0, at + 4);
+      inodeData.writeUInt16LE(0, at + 6);
+      inodeData.writeUInt32LE(mtime, at + 8);
+      inodeData.writeUInt32LE(ino, at + 12);
+    };
+    // Root directory inode at 0 (basic dir, 32 bytes): dir block start, nlink, size, offset, parent.
+    wInode(0, 1, 0o755, 1700000000, 1);
+    inodeData.writeUInt32LE(0, 16);
+    inodeData.writeUInt32LE(3, 20);
+    inodeData.writeUInt16LE(40 + 3, 24);
+    inodeData.writeUInt16LE(0, 26);
+    inodeData.writeUInt32LE(1, 28);
+    // hello.txt inode at 32 (basic file, 32 bytes).
+    wInode(32, 2, 0o644, 1700000000, 2);
+    inodeData.writeUInt32LE(0, 32 + 16);
+    inodeData.writeUInt32LE(0xffffffff, 32 + 20);
+    inodeData.writeUInt32LE(0, 32 + 24);
+    inodeData.writeUInt32LE(5, 32 + 28);
+    // sub directory inode at 64 (basic dir, 32 bytes).
+    wInode(64, 1, 0o755, 1700000000, 3);
+    inodeData.writeUInt32LE(0, 64 + 16);
+    inodeData.writeUInt32LE(2, 64 + 20);
+    inodeData.writeUInt16LE(30 + 3, 64 + 24);
+    inodeData.writeUInt16LE(40, 64 + 26);
+    inodeData.writeUInt32LE(1, 64 + 28);
+    // nested.txt inode at 96 (basic file, 32 bytes).
+    wInode(96, 2, 0o644, 1700000000, 4);
+    inodeData.writeUInt32LE(0, 96 + 16);
+    inodeData.writeUInt32LE(0xffffffff, 96 + 20);
+    inodeData.writeUInt32LE(0, 96 + 24);
+    inodeData.writeUInt32LE(7, 96 + 28);
+
+    const dirData = Buffer.alloc(70);
+    // root header: count=1, start=0, inode number base=1.
+    dirData.writeUInt32LE(1, 0);
+    dirData.writeUInt32LE(0, 4);
+    dirData.writeUInt32LE(1, 8);
+    // hello.txt entry offset=32, delta=1, type=2, name_size=8, name.
+    dirData.writeUInt16LE(32, 12);
+    dirData.writeInt16LE(1, 14);
+    dirData.writeUInt16LE(2, 16);
+    dirData.writeUInt16LE(8, 18);
+    Buffer.from('hello.txt', 'ascii').copy(dirData, 20);
+    // sub entry offset=64, delta=2, type=1, name_size=2, name.
+    dirData.writeUInt16LE(64, 29);
+    dirData.writeInt16LE(2, 31);
+    dirData.writeUInt16LE(1, 33);
+    dirData.writeUInt16LE(2, 35);
+    Buffer.from('sub', 'ascii').copy(dirData, 37);
+    // sub dir header at block offset 40: count=0, start=0, inode number base=3.
+    dirData.writeUInt32LE(0, 40);
+    dirData.writeUInt32LE(0, 44);
+    dirData.writeUInt32LE(3, 48);
+    dirData.writeUInt16LE(96, 52);
+    dirData.writeInt16LE(1, 54);
+    dirData.writeUInt16LE(2, 56);
+    dirData.writeUInt16LE(9, 58);
+    Buffer.from('nested.txt', 'ascii').copy(dirData, 60);
+
+    const inodeBlock = compress ? deflateSync(inodeData) : inodeData;
+    const dirBlock = compress ? deflateSync(dirData) : dirData;
+    const sb = Buffer.alloc(96);
+    Buffer.from('hsqs', 'ascii').copy(sb, 0);
+    sb.writeUInt32LE(4, 4);
+    sb.writeUInt32LE(1700000000, 8);
+    sb.writeUInt32LE(4096, 12);
+    sb.writeUInt32LE(0, 16);
+    sb.writeUInt16LE(compress ? 1 : 1, 20);
+    sb.writeUInt16LE(12, 22);
+    sb.writeUInt16LE(0x0011, 24);
+    sb.writeUInt16LE(0, 26);
+    sb.writeUInt16LE(4, 28);
+    sb.writeUInt16LE(0, 30);
+    sb.writeBigUInt64LE(0n, 32);
+    const inodeHeader = compress ? inodeBlock.length : 0x8000 | inodeBlock.length;
+    const dirHeader = compress ? dirBlock.length : 0x8000 | dirBlock.length;
+    const inodeMeta = Buffer.alloc(2 + inodeBlock.length);
+    inodeMeta.writeUInt16LE(inodeHeader, 0);
+    inodeBlock.copy(inodeMeta, 2);
+    const dirMeta = Buffer.alloc(2 + dirBlock.length);
+    dirMeta.writeUInt16LE(dirHeader, 0);
+    dirBlock.copy(dirMeta, 2);
+    const inodeStart = 96;
+    const dirStart = inodeStart + inodeMeta.length;
+    const total = dirStart + dirMeta.length;
+    sb.writeBigUInt64LE(BigInt(total), 40);
+    sb.writeBigUInt64LE(BigInt(total), 48);
+    sb.writeBigUInt64LE(BigInt(total), 56);
+    sb.writeBigUInt64LE(BigInt(inodeStart), 64);
+    sb.writeBigUInt64LE(BigInt(dirStart), 72);
+    sb.writeBigUInt64LE(BigInt(total), 80);
+    sb.writeBigUInt64LE(BigInt(total), 88);
+    return Buffer.concat([sb, inodeMeta, dirMeta]);
+  }
+  write('squashfs.sqfs', buildSquash(false));
+  write('squashfs-gzip.sqfs', buildSquash(true));
+}

@@ -601,3 +601,87 @@ export function diffToText(result: DiffResult, meta: DiffExportMeta = {}): strin
   });
   return lines.join('\n') + '\n';
 }
+
+// ------------------------------------------------------------------ standalone HTML report
+
+export interface DiffHtmlPreview {
+  /** Index into result.changes. */
+  index: number;
+  aBytes?: Uint8Array;
+  bBytes?: Uint8Array;
+  aTruncated?: boolean;
+  bTruncated?: boolean;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function hexPreview(bytes: Uint8Array | undefined): string[] {
+  if (!bytes || !bytes.length) return ['(no bytes)'];
+  const lines: string[] = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    const chunk = bytes.subarray(i, Math.min(bytes.length, i + 16));
+    const hex = Array.from(chunk, (b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+    const ascii = Array.from(chunk, (b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : '.')).join('');
+    lines.push(`${(i).toString(16).toUpperCase().padStart(4, '0')}  ${hex.padEnd(47, ' ')}  ${ascii}`);
+  }
+  return lines;
+}
+
+/** Build a standalone, script-free HTML diff report. All user text is escaped. */
+export function diffToHtml(result: DiffResult, meta: DiffExportMeta & { previews?: readonly DiffHtmlPreview[]; generatedAt?: string } = {}): string {
+  const findings = meta.findings ?? [];
+  const previews = new Map<number, DiffHtmlPreview>();
+  for (const p of meta.previews ?? []) previews.set(p.index, p);
+  const s = result.stats;
+  const title = `XZvac diff: ${meta.nameA ?? 'A'} vs ${meta.nameB ?? 'B'}`;
+  const rows = result.changes
+    .map((c, i) => {
+      const inside = findingsForChange(c, findings);
+      const p = previews.get(i);
+      const aPre = p?.aBytes ? hexPreview(p.aBytes).map(escapeHtml).join('\n') : '';
+      const bPre = p?.bBytes ? hexPreview(p.bBytes).map(escapeHtml).join('\n') : '';
+      const preview =
+        aPre || bPre
+          ? `<div class="preview"><div><div class="ph">A ${p?.aTruncated ? '(first bytes)' : ''}</div><pre>${aPre || '(none)'}</pre></div>` +
+            `<div><div class="ph">B ${p?.bTruncated ? '(first bytes)' : ''}</div><pre>${bPre || '(none)'}</pre></div></div>`
+          : '';
+      return (
+        `<tr><td>#${i + 1}</td><td class="k-${escapeHtml(c.kind)}">${escapeHtml(c.kind)}</td>` +
+        `<td>${escapeHtml(hexOff(c.startA))} .. ${escapeHtml(hexOff(c.startA + c.lengthA))} (${c.lengthA} B)</td>` +
+        `<td>${escapeHtml(hexOff(c.startB))} .. ${escapeHtml(hexOff(c.startB + c.lengthB))} (${c.lengthB} B)</td>` +
+        `<td>${escapeHtml(inside.join(', ') || '')}</td></tr>` +
+        (preview ? `<tr class="prow"><td></td><td colspan="4">${preview}</td></tr>` : '')
+      );
+    })
+    .join('\n');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>
+:root{color-scheme:dark}body{margin:0;padding:24px;background:#0b0b0b;color:#d4d4d4;font:15px/1.45 system-ui,sans-serif}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px}
+.meta{color:#9a9a9a;margin:2px 0}.stats{padding:10px 12px;background:#141414;border:1px solid #2a2a2a;border-radius:6px;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #2a2a2a;padding:6px 8px;text-align:left;vertical-align:top}
+th{background:#171717;color:#bdbdbd}td{font-family:ui-monospace,Consolas,monospace}.prow td{background:#101010}
+.k-added{color:#7ec699}.k-removed{color:#e06c75}.k-replaced{color:#c678dd}.k-changed{color:#e5c07b}
+.preview{display:flex;gap:16px;flex-wrap:wrap}.preview>div{flex:1 1 320px;min-width:0}.ph{color:#8a8a8a;margin-bottom:2px}
+pre{margin:0;padding:8px;background:#080808;border:1px solid #222;overflow:auto;font-size:12px;line-height:1.35;color:#cfcfcf}
+code{font-family:ui-monospace,Consolas,monospace}
+</style></head><body>
+<h1>${escapeHtml(title)}</h1>
+<div class="meta">Generated ${escapeHtml(meta.generatedAt ?? new Date().toISOString())} by XZvac</div>
+<div class="meta">Mode: ${result.mode === 'aligned' ? 'Aligned (content anchors + Myers)' : 'Same offsets'} &middot; A: ${escapeHtml(meta.nameA ?? 'A')} (${result.aSize} bytes) &middot; B: ${escapeHtml(meta.nameB ?? 'B')} (${result.bSize} bytes)</div>
+<div class="stats">${s.changes} change${s.changes === 1 ? '' : 's'} &middot; ${s.bytesChanged} byte${s.bytesChanged === 1 ? '' : 's'} changed, ${s.bytesAdded} added, ${s.bytesRemoved} removed${s.replaced ? ` &middot; ${s.replaced} gap${s.replaced === 1 ? '' : 's'} reported as replaced after a limit` : ''}${result.limitHit ? ' &middot; diff limit hit' : ''}</div>
+${result.changes.length ? `<table><thead><tr><th>#</th><th>Kind</th><th>A range</th><th>B range</th><th>Findings inside</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>No differences.</p>'}
+<div class="meta" style="margin-top:20px">Standalone report: no scripts or external resources. Byte previews are capped per change.</div>
+</body></html>
+`;
+}

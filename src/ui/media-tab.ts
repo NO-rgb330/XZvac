@@ -1,5 +1,6 @@
 import type { CoreApi, TabMediaFile, TabOpenMedia } from '../shell/protocol';
 import { formatBytes } from '../shell/format';
+import { buildMediaSetsJson, buildQueueM3u, parseM3u, parseMediaSetsJson } from '../media/playlist';
 import type { ToolController } from './tool';
 import './media-player.css';
 
@@ -173,10 +174,10 @@ const HTML = `
   </section>
 
   <aside class="mp-side mp-right" aria-label="Queue and sets">
-    <div class="mp-head"><span>Queue</span><span id="mp-queue-count" class="mp-dim">0</span><span class="spacer"></span><button type="button" class="mp-mini" id="mp-save-queue" title="Save the queue as a playlist">Save as playlist</button><button type="button" class="mp-mini" id="mp-clear-queue" title="Empty the queue and stop">Clear</button></div>
+    <div class="mp-head"><span>Queue</span><span id="mp-queue-count" class="mp-dim">0</span><span class="spacer"></span><button type="button" class="mp-mini" id="mp-export-m3u" title="Export the queue as an M3U playlist">Export M3U</button><button type="button" class="mp-mini" id="mp-save-queue" title="Save the queue as a playlist">Save as playlist</button><button type="button" class="mp-mini" id="mp-clear-queue" title="Empty the queue and stop">Clear</button></div>
     <div id="mp-queue" class="mp-list mp-queue" role="listbox" aria-label="Play queue"></div>
     <div id="mp-queue-empty" class="mp-empty">The queue is empty. Use Play list, Shuffle, or + on a file.</div>
-    <div class="mp-head mp-head-sets"><span>Sets</span><span class="spacer"></span><button type="button" class="mp-mini" id="mp-new-set" title="Create a playlist, image set or video set">New set</button></div>
+    <div class="mp-head mp-head-sets"><span>Sets</span><span class="spacer"></span><button type="button" class="mp-mini" id="mp-import-pl" title="Import playlists from a JSON or M3U file">Import</button><button type="button" class="mp-mini" id="mp-export-pl" title="Export all sets as a JSON playlist file">Export</button><input type="file" id="mp-import-file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl,audio/mpegurl" hidden><button type="button" class="mp-mini" id="mp-new-set" title="Create a playlist, image set or video set">New set</button></div>
     <div id="mp-sets" class="mp-list mp-sets" role="listbox" aria-label="Saved sets"></div>
     <div id="mp-sets-empty" class="mp-empty">No playlists or sets yet. Use New set, or save the queue as a playlist.</div>
   </aside>
@@ -375,6 +376,15 @@ export class MediaTab implements ToolController {
     this.pipBtn.disabled = typeof this.video.requestPictureInPicture !== 'function';
     click('mp-save-queue', () => this.saveQueueAsPlaylist());
     click('mp-clear-queue', () => this.clearQueue());
+    click('mp-export-m3u', () => this.exportQueueM3u());
+    click('mp-import-pl', () => (this.panel.querySelector('#mp-import-file') as HTMLInputElement).click());
+    click('mp-export-pl', () => this.exportPlaylistsJson());
+    const importFile = this.panel.querySelector('#mp-import-file') as HTMLInputElement;
+    importFile.addEventListener('change', () => {
+      const file = importFile.files?.[0];
+      importFile.value = '';
+      if (file) void this.importPlaylistFile(file);
+    });
     click('mp-new-set', () => this.openMaker(undefined, { kind: 'playlist', name: `Playlist ${this.sets.filter((s) => s.kind === 'playlist').length + 1}`, paths: [] }));
     this.queueEl.addEventListener('click', (e) => this.onQueueClick(e));
     this.setsEl.addEventListener('click', (e) => this.onSetsClick(e));
@@ -1451,6 +1461,114 @@ export class MediaTab implements ToolController {
     this.renderSets();
     this.closeMaker();
     this.setStatus(`Saved ${SET_LABEL[m.kind].toLowerCase()} '${name}' (${paths.length} file${paths.length === 1 ? '' : 's'}).`);
+  }
+
+  // ------------------------------------------------------------------ playlist import / export
+
+  private mergeSets(imported: Array<{ name: string; kind: SetKind; paths: string[]; id?: string; createdAt?: number }>): number {
+    const names = new Set(this.sets.map((s) => s.name.toLowerCase()));
+    let added = 0;
+    for (const s of imported) {
+      if (this.sets.length >= 200) break;
+      let name = cleanName(s.name) || 'Imported playlist';
+      if (names.has(name.toLowerCase())) {
+        let n = 2;
+        const base = name;
+        while (names.has(`${base} (${n})`.toLowerCase())) n++;
+        name = `${base} (${n})`;
+      }
+      names.add(name.toLowerCase());
+      const id = s.id && !this.sets.some((x) => x.id === s.id) ? s.id : crypto.randomUUID();
+      this.sets.push({ id, name, kind: s.kind, paths: s.paths, createdAt: s.createdAt ?? Date.now() });
+      added++;
+    }
+    if (added) {
+      this.saveSets();
+      this.renderSets();
+    }
+    return added;
+  }
+
+  private async importPlaylistFile(file: File): Promise<void> {
+    if (file.size > 1024 * 1024) {
+      this.setStatus('Playlist file is too large (limit 1 MB).', true);
+      return;
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      this.setStatus('Could not read that playlist file.', true);
+      return;
+    }
+    const lower = file.name.toLowerCase();
+    const isJson = lower.endsWith('.json') || text.trimStart().startsWith('{');
+    if (isJson) {
+      const parsed = parseMediaSetsJson(text);
+      if (!parsed.ok) {
+        this.setStatus(parsed.error, true);
+        return;
+      }
+      const added = this.mergeSets(parsed.sets);
+      if (!added) {
+        this.setStatus('No playlists were imported (the list is full or the file is empty).', true);
+        return;
+      }
+      this.setStatus(`Imported ${added} playlist${added === 1 ? '' : 's'}${parsed.skipped ? ` (${parsed.skipped} skipped)` : ''}.`);
+      return;
+    }
+    const fallback = file.name.replace(/\.[^.]+$/, '') || 'Imported playlist';
+    const parsed = parseM3u(text, this.files, fallback);
+    if (!parsed.ok) {
+      this.setStatus(parsed.error, true);
+      return;
+    }
+    const added = this.mergeSets([parsed.set]);
+    if (!added) {
+      this.setStatus('The set list is full; could not import the playlist.', true);
+      return;
+    }
+    const missing = parsed.total - parsed.matched;
+    this.setStatus(
+      `Imported '${parsed.set.name}' (${parsed.matched} file${parsed.matched === 1 ? '' : 's'}${missing ? `; ${missing} not in your library` : ''}).`,
+    );
+  }
+
+  private exportPlaylistsJson(): void {
+    if (!this.sets.length) {
+      this.setStatus('No playlists or sets to export yet.', true);
+      return;
+    }
+    const blob = new Blob([buildMediaSetsJson(this.sets)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'xzvac-playlists.json';
+    a.style.display = 'none';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    this.setStatus(`Exported ${this.sets.length} playlist${this.sets.length === 1 ? '' : 's'} to xzvac-playlists.json.`);
+  }
+
+  private exportQueueM3u(): void {
+    if (!this.queue.length) {
+      this.setStatus('The queue is empty. Add files first.', true);
+      return;
+    }
+    const items = this.queue.map((path) => ({ path, name: this.fileByPath.get(path)?.name ?? path.slice(path.lastIndexOf('/') + 1) }));
+    const blob = new Blob([buildQueueM3u(items)], { type: 'audio/x-mpegurl' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'xzvac-queue.m3u';
+    a.style.display = 'none';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    this.setStatus(`Exported the queue (${items.length} entr${items.length === 1 ? 'y' : 'ies'}) to xzvac-queue.m3u.`);
   }
 
   // ------------------------------------------------------------------ keyboard and lifecycle

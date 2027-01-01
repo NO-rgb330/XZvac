@@ -59,9 +59,10 @@ const GUIDE = String.raw`
   (format xzvac-hex-patch, version 1); applying verifies old bytes first and
   changes nothing on a mismatch. If the open file is deleted or resized in
   XZvac, a status line says so while the loaded copy stays readable.
-  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS, DISASM, DIFF: Tools opens a
-  panel with Edit & Save, Address, Bookmarks, Templates, Session, Disasm and
-  Diff pages (Disasm and Diff buttons also appear on the bar). Address maps
+  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS, ANALYZE, DISASM, DIFF:
+  Tools opens a panel with Edit & Save, Address, Bookmarks, Templates,
+  Session, Analyze, Disasm and Diff pages (Disasm and Diff buttons also
+  appear on the bar). Address maps
   come from ELF program headers (or allocated sections), PE image base plus
   sections, or a manual base; unmapped bytes show an em dash. Go to accepts
   @0x08000400, presets are labelled common bases (STM32 flash 0x08000000,
@@ -80,6 +81,16 @@ const GUIDE = String.raw`
   file bytes or strings; the Session page lists XZvac sessions, loads one and
   warns visibly when the open file's size or hash does not match while still
   restoring the annotations.
+  ANALYZE: Tools -> Analyze. Shows a byte histogram and 256x256 byte-pair
+  (digraph) plot for the selection (or 4 KB from the cursor), a pointer
+  finder that lists 4-byte LE/BE values resolving inside mapped segments
+  (click a hit to jump to its target), a checksum finder (CRC-32, Adler-32,
+  FNV-1a, sums, CRC-16) over a range with optional target hex matching,
+  gzip decompression of the selected region into a new XZvac file with a
+  size limit, a read-only SquashFS 4 listing, and a split view of two
+  offsets. The editable Custom signature file (C:\home\user\hex-signatures.json,
+  strict JSON format xzvac-hex-signatures version 1) adds user magic
+  patterns to Findings Scan and the scan command; saving validates it first.
   DISASSEMBLY: Tools -> Disasm (or the Disasm bar button). The architecture
   and mode are shown at all times and pre-selected from ELF, PE or uImage
   headers; override the selector freely. When no header is recognised you
@@ -91,9 +102,11 @@ const GUIDE = String.raw`
   .byte rows aligned to the instruction width and decoding continues after
   them; a visible warning appears when many bytes fail to decode, because
   the architecture or mode is probably wrong. Click a direct branch/call
-  target to follow it; Alt+Left or the Back button returns. Direct call
-  targets inside the listing are labelled as guesses such as sub_00400090
-  (guess); they are not confirmed functions.
+  target to follow it; Alt+Left or the Back button returns. Confirmed ELF
+  and PE symbol-table names label matching addresses; direct call targets
+  inside the listing are labelled as guesses such as sub_00400090 (guess),
+  not confirmed functions. Export text downloads the loaded listing with
+  labels and Export JSON downloads xzvac-hex-disasm version 1.
   BINARY DIFF: Tools -> Diff (or the Diff bar button). Compares the open file
   (A) with another XZvac file or a PC file (B). Same offsets is fast, byte for
   byte, and right for equal-size patched images. Aligned handles inserted and
@@ -104,7 +117,10 @@ const GUIDE = String.raw`
   The changed-range list shows which findings each change falls inside and
   works with Prev/Next and the diff minimap (click to jump). Side-by-side hex
   rows scroll together and changed rows are highlighted. Export the list as
-  JSON (xzvac-hex-diff version 1) or a text report.
+  JSON (xzvac-hex-diff version 1), a text report, or a standalone script-free
+  HTML report with byte previews. Compare instructions disassembles the first
+  16 KB of both files and shows an instruction-level diff (unchanged,
+  changed, added and removed rows).
   MINIMAP: narrow canvas beside the grid covering the whole file, with a box
   showing the visible region. 'Map' selects Entropy mean, Entropy max, Byte
   class or Findings (coloured blocks per detected structure, hover for type,
@@ -161,9 +177,10 @@ const GUIDE = String.raw`
   TERMINAL COMMANDS: the Hex logic is shared with five commands. hexdump
   <file> [offset] [length] prints 16-byte rows with an ASCII gutter (default
   256 bytes, stopped at 64 KB with a note). strings <file> [-n 4] lists
-  strings (minimum length 1-4096, default 4). scan [--all] <file> lists Tier 1
-  and Tier 2 findings; low-confidence matches are hidden unless --all is
-  given. entropy <file> draws a small 32-bin text graph with bits/byte and the
+  strings (minimum length 1-4096, default 4). scan [--all] [--json] <file>
+  lists Tier 1 and Tier 2 findings plus custom signatures from
+  hex-signatures.json; low-confidence matches are hidden unless --all is
+  given; --json prints machine-readable findings. entropy <file> draws a small 32-bin text graph with bits/byte and the
   honest label. carve <file> <offset> <length> <out> copies an exact byte range
   into a new XZvac file without loading it whole; it refuses regions past the
   end of the file, refuses to overwrite the source, asks for -y before

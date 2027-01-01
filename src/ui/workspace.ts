@@ -52,13 +52,17 @@ class SummariserTab implements ToolController {
   private readonly refresh2Btn = byId<HTMLButtonElement>('sm-refresh2');
   private readonly baseSel = byId<HTMLSelectElement>('sm-base');
   private readonly promptBtn = byId<HTMLButtonElement>('sm-prompt');
+  private readonly scopeSel = byId<HTMLSelectElement>('sm-scope');
+  private readonly restoreTargetEl = byId<HTMLInputElement>('sm-restore-target');
   private readonly msgEl = byId('sm-msg');
 
   private busy = false;
+  private scopesLoaded = false;
 
   constructor(
     private readonly core: CoreApi,
     private readonly notepadState: () => PromptBufferState | null,
+    private readonly applyBufferText: (path: string, text: string) => boolean,
   ) {
     this.refreshBtn.addEventListener('click', () => void this.load(false));
     this.refresh2Btn.addEventListener('click', () => void this.load(false));
@@ -100,7 +104,7 @@ class SummariserTab implements ToolController {
     };
     try {
       const { openPromptDrawer } = await import('./prompt-drawer');
-      await openPromptDrawer(this.core, { input });
+      await openPromptDrawer(this.core, { input }, { setBufferText: (path, text) => this.applyBufferText(path, text) });
     } catch (e) {
       this.msg(`Could not open the Prompt Builder: ${(e as Error)?.message ?? String(e)}`, true);
     }
@@ -118,10 +122,53 @@ class SummariserTab implements ToolController {
     this.refresh2Btn.disabled = b;
   }
 
+  private async loadScopes(): Promise<void> {
+    if (this.scopesLoaded) return;
+    let files: Array<{ path: string; name: string }> = [];
+    try {
+      files = await this.core.tabListFiles();
+    } catch {
+      return;
+    }
+    if (!files.length) return;
+    this.scopesLoaded = true;
+    const keep = this.scopeSel.value;
+    const folders = new Set<string>();
+    const filePaths: string[] = [];
+    for (const f of files) {
+      const rel = f.path.replace(/^\/home\/user\/?/, '');
+      if (!rel) continue;
+      filePaths.push(rel);
+      const parts = rel.split('/');
+      for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join('/') + '/');
+    }
+    const opts: HTMLOptionElement[] = [];
+    const all = document.createElement('option');
+    all.value = '';
+    all.textContent = 'All files';
+    opts.push(all);
+    for (const folder of [...folders].sort().slice(0, 160)) {
+      const o = document.createElement('option');
+      o.value = folder.replace(/\/$/, '');
+      o.textContent = `folder: ${folder}`;
+      opts.push(o);
+    }
+    for (const rel of filePaths.sort().slice(0, 160)) {
+      const o = document.createElement('option');
+      o.value = rel;
+      o.textContent = `file: ${rel}`;
+      opts.push(o);
+    }
+    this.scopeSel.replaceChildren(...opts);
+    if (keep && [...this.scopeSel.options].some((o) => o.value === keep)) this.scopeSel.value = keep;
+  }
+
   private renderSnaps(res: TabSummaryResult): void {
     this.snapsEl.replaceChildren();
     this.emptyEl.hidden = res.snapshots.length > 0;
     for (const s of res.snapshots) {
+      const row = document.createElement('div');
+      row.className = 'sm-snap-row';
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'tool-item';
@@ -130,13 +177,42 @@ class SummariserTab implements ToolController {
       const head = document.createElement('span');
       head.textContent = `${s.id.slice(0, 7)}  ${s.message}`;
       const sub = document.createElement('small');
-      sub.textContent = `${new Date(s.at).toLocaleString()} | ${s.files} file${s.files === 1 ? '' : 's'}`;
+      const scopeTxt = s.scope?.length ? ` | partial: ${s.scope.map((p) => p.replace(/^\/home\/user\/?/, '')).join(', ')}` : '';
+      sub.textContent = `${new Date(s.at).toLocaleString()} | ${s.files} file${s.files === 1 ? '' : 's'}${scopeTxt}`;
       item.append(head, sub);
       item.addEventListener('click', () => {
         this.messageEl.value = s.message;
-        this.msg(`Checkpoint ${s.id.slice(0, 7)}: ${s.message}`);
+        this.msg(`Checkpoint ${s.id.slice(0, 7)}: ${s.message}${scopeTxt}`);
       });
-      this.snapsEl.append(item);
+      const restore = document.createElement('button');
+      restore.type = 'button';
+      restore.className = 'sm-restore-btn';
+      restore.textContent = 'Restore';
+      restore.title = `Restore checkpoint ${s.id.slice(0, 7)} (uses the restore target if filled)`;
+      restore.addEventListener('click', () => void this.restore(s));
+      row.append(item, restore);
+      this.snapsEl.append(row);
+    }
+  }
+
+  private async restore(s: TabSummaryResult['snapshots'][number]): Promise<void> {
+    if (this.busy) return;
+    const target = this.restoreTargetEl.value.trim();
+    this.setBusy(true);
+    try {
+      const res = await this.core.tabRestore(s.id, target || undefined);
+      if (!res.ok) {
+        this.msg(`Restore failed: ${res.error}`, true);
+        return;
+      }
+      const where = target ? `'${target}'` : res.scopes.map((p) => p.replace(/^\/home\/user\/?/, '') || 'whole workspace').join(', ');
+      this.msg(`Restored ${where} from checkpoint ${res.snapshotId.slice(0, 7)}: ${res.restored} file${res.restored === 1 ? '' : 's'} written, ${res.deleted} removed, ${res.unchanged} already matched.`);
+    } catch {
+      this.msg('The checkpoint could not be restored.', true);
+    } finally {
+      this.busy = false;
+      this.setBusy(false);
+      await this.load(true);
     }
   }
 
@@ -155,6 +231,7 @@ class SummariserTab implements ToolController {
       if (!keepMessage) {
         this.msg(res.ok ? 'Rule-based summary; works without a model.' : res.text.trim() || 'Could not build the summary.', !res.ok);
       }
+      void this.loadScopes();
       this.textEl.scrollTop = 0;
     } catch {
       this.textEl.textContent = 'The summariser could not reach the core worker.';
@@ -175,14 +252,16 @@ class SummariserTab implements ToolController {
     }
     this.setBusy(true);
     try {
-      const res = await this.core.tabCommit(message);
+      const scope = this.scopeSel.value;
+      const res = await this.core.tabCommit(message, scope || undefined);
       if (!res.ok) {
         this.msg(res.error, true);
         return;
       }
       this.setBusy(false);
       await this.load(true);
-      this.msg(`[checkpoint ${res.id.slice(0, 7)}] ${res.message} - Saved. ${res.files} file${res.files === 1 ? '' : 's'}. ${res.kept} checkpoints kept (the last 50 are kept).`);
+      const part = res.scope?.length ? ` Partial checkpoint (${res.scope.map((p) => p.replace(/^\/home\/user\/?/, '') || '/home/user').join(', ')}).` : '';
+      this.msg(`[checkpoint ${res.id.slice(0, 7)}] ${res.message} - Saved. ${res.files} file${res.files === 1 ? '' : 's'}.${part} ${res.kept} checkpoints kept (the last 50 are kept).`);
     } catch {
       this.msg('The checkpoint could not be saved.', true);
     } finally {
@@ -238,7 +317,11 @@ class WorkspaceImpl implements Workspace {
   constructor(private readonly opts: WorkspaceOptions) {
     document.body.dataset.tab = 'cmd';
     this.tools = {
-      summariser: new SummariserTab(opts.core, () => this.notepad?.promptState() ?? null),
+      summariser: new SummariserTab(
+        opts.core,
+        () => this.notepad?.promptState() ?? null,
+        (path, text) => this.notepad?.applyBufferText(path, text) ?? false,
+      ),
     };
     this.cmdTab.addEventListener('click', () => this.activate('cmd'));
     for (const btn of Array.from(this.menu.querySelectorAll<HTMLButtonElement>('button[data-tab]'))) {

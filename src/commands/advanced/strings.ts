@@ -17,7 +17,25 @@ export default {
     }
     const { node } = requireFile(ctx, rest[0]!);
     const file = await ctx.vfs.openBlob(node);
-    const res = await scanStrings(new BlobSource(file), { minLength });
+    let lastProgress = 0;
+    let res;
+    try {
+      res = await scanStrings(new BlobSource(file), {
+        minLength,
+        cancelled: () => ctx.signal.aborted,
+        onProgress: (done, total) => {
+          if (total < 1024 * 1024) return;
+          const now = Date.now();
+          if (done >= total || now - lastProgress >= 100) {
+            lastProgress = now;
+            ctx.ui.progress(0, done, total, 'Strings');
+          }
+        },
+      });
+    } finally {
+      ctx.ui.progress(0, -1, 0, '');
+    }
+    if (ctx.signal.aborted) throw new DOMException('Cancelled.', 'AbortError');
     if (!res.strings.length) {
       ctx.out('No strings found.\n');
       return 0;

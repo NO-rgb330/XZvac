@@ -525,8 +525,11 @@ const api: CoreApi = {
   async tabSummary(baseSnapshotId?: string) {
     return (await import('./prompt-core')).tabSummary(vfs, baseSnapshotId);
   },
-  async tabCommit(message: string) {
-    return guarded(async () => (await import('./tabs-core')).tabCommit(vfs, message));
+  async tabCommit(message: string, scope?: string) {
+    return guarded(async () => (await import('./tabs-core')).tabCommit(vfs, message, scope));
+  },
+  async tabRestore(snapshotId: string, target?: string) {
+    return guarded(async () => (await import('./tabs-core')).tabRestore(vfs, snapshotId, target));
   },
 
   // Deterministic diff / prompt engine (Summariser v2). Every entry point lazy-loads prompt-core.
@@ -541,6 +544,12 @@ const api: CoreApi = {
   },
   async replyApply(text) {
     return guarded(async () => (await import('./prompt-core')).replyApply(vfs, text));
+  },
+  async revertPromptHunk(input) {
+    return guarded(async () => (await import('./prompt-core')).revertPromptHunk(vfs, input));
+  },
+  async undoPromptRevert(token: string) {
+    return guarded(async () => (await import('./prompt-core')).undoPromptRevert(vfs, token));
   },
   async getSetting(key: string): Promise<unknown> {
     return vfs ? vfs.getSetting<unknown>(key, undefined) : undefined;

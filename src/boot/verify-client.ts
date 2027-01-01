@@ -4,6 +4,7 @@
  */
 import * as Comlink from 'comlink';
 import type {
+  AssetFreshness,
   BiosRequest,
   BiosResult,
   CheckResult,
@@ -80,10 +81,24 @@ export function pageResourceInfo(): Pick<VerifyRequest, 'pageLoaded' | 'pageFail
   return { pageLoaded: loaded, pageFailures: failures, controlled, baseUrl: new URL('./', location.href).href };
 }
 
-export async function runVerify(deep = true): Promise<VerifyReport> {
+export async function runVerify(deep = false): Promise<VerifyReport> {
   try {
     const req: VerifyRequest = { ...pageResourceInfo(), deep };
-    return await withTimeout(client().verify(req), 30_000, 'The self-check');
+    return await withTimeout(client().verify(req), deep ? 120_000 : 30_000, 'The self-check');
+  } catch (e) {
+    dropVerifyWorker();
+    throw new Error(errorText(e));
+  }
+}
+
+export async function runFreshness(): Promise<AssetFreshness> {
+  try {
+    const info = pageResourceInfo();
+    return await withTimeout(
+      client().freshness({ ...(info.baseUrl !== undefined ? { baseUrl: info.baseUrl } : {}), controlled: !!info.controlled }),
+      15_000,
+      'The offline freshness check',
+    );
   } catch (e) {
     dropVerifyWorker();
     throw new Error(errorText(e));
@@ -128,7 +143,7 @@ export async function recoveryHelpText(): Promise<string> {
   const lines: string[] = ['XZvac recovery help', ''];
   let report: VerifyReport | undefined;
   try {
-    report = await runVerify(true);
+    report = await runVerify(false);
   } catch (e) {
     lines.push(`The independent self-check could not run: ${errorText(e)}`);
   }

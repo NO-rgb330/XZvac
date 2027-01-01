@@ -45,7 +45,7 @@ export interface MainApi {
   /** Remove XZvac's own localStorage/sessionStorage keys (media prefs, drafts, prompts). */
   clearLocalData(): void;
   /** Run the full self-check (works, fetched files, filesystem data) in the independent verify worker. */
-  runVerify(): Promise<VerifyReport>;
+  runVerify(deep?: boolean): Promise<VerifyReport>;
   /** Run only the standard "does everything work" checks in the verify worker. */
   runChecks(): Promise<CheckResult[]>;
   /** Run the BIOS POST / setup screens inside the verify worker. */
@@ -430,6 +430,8 @@ export interface TabSnapshotInfo {
   message: string;
   at: number;
   files: number;
+  /** Absolute /home/user paths captured by a partial checkpoint. */
+  scope?: string[];
 }
 
 export interface PromptAnalysisSummary {
@@ -474,8 +476,26 @@ export interface TabSummaryResult {
 }
 
 export type TabCommitResult =
-  | { ok: true; id: string; message: string; files: number; kept: number }
+  | { ok: true; id: string; message: string; files: number; kept: number; scope?: string[] }
   | { ok: false; error: string };
+
+export type TabRestoreResult =
+  | { ok: true; snapshotId: string; restored: number; deleted: number; unchanged: number; scopes: string[] }
+  | { ok: false; error: string };
+
+export interface PromptRevertInput {
+  /** Workspace-relative or absolute file path under /home/user. */
+  path: string;
+  baseSnapshotId?: string;
+  hunkIndex: number;
+  contextLines?: number;
+}
+
+export type PromptRevertResult =
+  | { ok: true; path: string; hunkIndex: number; undoToken: string; changed: number }
+  | { ok: false; error: string };
+
+export type PromptUndoResult = { ok: true; path: string } | { ok: false; error: string };
 
 export interface PreviewSibling {
   name: string;
@@ -568,12 +588,15 @@ export interface CoreApi {
   /** Save a Blob as a new file in the home folder (or dirPath) without touching the original. */
   tabSaveBinaryAs(dirPath: string | undefined, name: string, blob: Blob): Promise<TabSaveBinary>;
   tabSummary(baseSnapshotId?: string): Promise<TabSummaryResult>;
-  tabCommit(message: string): Promise<TabCommitResult>;
+  tabCommit(message: string, scope?: string): Promise<TabCommitResult>;
+  tabRestore(snapshotId: string, target?: string): Promise<TabRestoreResult>;
   // Deterministic diff / prompt engine (Summariser v2). Runs in the core worker, lazily.
   promptData(input: PromptInput): Promise<PromptData>;
   promptBuild(input: PromptInput, options: PromptBuildOptions): Promise<PromptBuildOutput>;
   replyPreview(text: string): Promise<ReplyPreviewResult>;
   replyApply(text: string): Promise<ReplyApplyResult>;
+  revertPromptHunk(input: PromptRevertInput): Promise<PromptRevertResult>;
+  undoPromptRevert(token: string): Promise<PromptUndoResult>;
   /** Read one setting (defaults live in the core worker). */
   getSetting(key: string): Promise<unknown>;
   /** Delete all filesystem data and start a fresh slate (used by BIOS). */

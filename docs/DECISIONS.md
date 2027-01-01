@@ -1874,6 +1874,151 @@ the same, with cross-cutting fixes and resource reductions.
   suite was not rerun in this batch after the final changes. Section 24 later
   ideas remain unbuilt.
 
+## v1.0.16 add-all pass: Hex extras, diff/disasm upgrades, robustness and platform features
+
+All items from the preceding roadmap were implemented without raising any existing
+size budget and without bumping the version from **1.0.16**.
+
+### Batch A - robustness and CI
+- **Gzip false positives:** gzip high confidence now requires valid optional
+  header fields (FEXTRA/FNAME/FCOMMENT/FHCRC bounds and terminators) and a valid
+  first deflate block type read from `headerBytes` (4096 bytes); truncated,
+  malformed or unsupported headers downgrade to low. Unit tests cover invalid
+  headers, truncation, invalid block types and random noise.
+- **Terminal scan/strings/entropy:** `scan [--all] [--json] <file>` supports
+  `--json` output `{file,size,scanned,truncated,hiddenLow,findings}` and low
+  confidence is hidden unless `--all`; `scan`, `strings` and `entropy` report
+  throttled progress for files ≥1 MB, clear progress on finish, and throw
+  `AbortError` on cancel.
+- **CI:** new `.github/workflows/e2e.yml` runs the full Playwright suite on
+  `workflow_dispatch` and nightly at 03:00 UTC, uploading `test-results` and
+  `playwright-report` on failure. Deploy still runs unit tests, build and size.
+
+### Batch B - Hex Analyser extras (lazy `xz-hex-analyze` chunk, 6.1 KB)
+- New `src/hex/analysis.ts`: byte histogram, 65536-entry digraph counts,
+  mapped 4-byte LE/BE pointer finder (stride 1/4, max 2,000 hits, 1 MB chunking,
+  cancel/progress) using `offsetOf(map, value)`, and CRC-32/Adler-32/FNV-1a/
+  CRC-16/sum checksums with LE/BE target-byte matching.
+- New **Analyze** tab in the lazy Tools panel: histogram and 256×256 colored
+  digraph plot for selection (or 4 KB from cursor, capped at 1 MB), pointer
+  list with click-to-jump, checksum finder (range limit 8 MB), split view of
+  two offsets (1..4096 bytes), gzip-region decompression via
+  `DecompressionStream` into a new VFS file (compressed selection ≤64 MB,
+  output limit default 16 MB, configurable 1..64 MB), and a read-only SquashFS
+  4 listing (metadata blocks raw or gzip/xz/zstd via DecompressionStream plus
+  raw LZ4 block; root/inode/directory parsing, 5,000-entry default cap, no
+  mount/unpack). SquashFS synthetic fixtures added by
+  `scripts/gen-hex-fixtures.mjs` (raw and gzip metadata).
+- **Editable custom signatures:** strict JSON file
+  `/home/user/hex-signatures.json` (`format: "xzvac-hex-signatures"`,
+  `version: 1`, max 100 signatures; magic 1..64 bytes, optional magicOffset,
+  headerBytes ≤4096, confidence low/medium/high, min/max file size). Saving
+  validates and normalizes hex; the worker appends parsed signatures to
+  `scanSignatures` (`extraSignatures`), and the terminal `scan` reads the file
+  (invalid files are ignored with a note unless `--json`). Limits keep magic
+  matching bounded.
+- **Disassembly symbols and export:** new `src/hex/symbols.ts` reads ELF
+  `.symtab`/`.dynsym` (32/64-bit, local/global/weak function/object symbols)
+  and PE COFF symbols (including long names through the string table, skipping
+  aux entries). Disasm labels confirmed symbols first and falls back to guessed
+  call-target labels; Export text downloads a labeled `.asm.txt` listing and
+  Export JSON downloads `xzvac-hex-disasm` v1.
+- **Diff upgrades:** `diffToHtml` builds a standalone, script-free escaped HTML
+  report with capped byte previews for up to 200 changes, exported from the
+  Diff tab. New `src/hex/disasm/instdiff.ts` implements Myers-based
+  instruction-level diffing; **Compare instructions** disassembles the first
+  16 KB of both files with the existing disasm worker and shows same/changed/
+  added/removed rows (3,000 instructions per side, first 2,000 rows shown).
+- **Verification of Batch B/C/D:** new unit tests for analysis/gzip/SquashFS/
+  custom signatures (`hex-analyze`), symbols/export/instruction diff/HTML
+  report (`hex-disasm-extras`), plus E2E `hex-extras.spec.ts` for Analyze tab,
+  checksum, split view, SquashFS listing, custom signature scan and `scan --json`.
+
+### Batch C/D - platform features
+- **Partial checkpoints:** `StoredSnapshot.scope` records absolute
+  `/home/user` paths when a checkpoint is limited to one file/folder (the
+  Summariser Scope selector lists all files plus folders and files). Partial
+  checkpoints compare only within their scope (both before and live maps are
+  filtered), and history entries show `partial: path`.
+- **Restore one file/folder:** `Vfs.restoreSnapshot(snap, target?)` validates
+  paths, refuses before changing anything if a referenced blob is missing,
+  restores only the target (or partial scope/all home), removes extra live
+  files in the restored scope, deletes conflicting nodes, reuses unchanged
+  blob ids and references snapshot blobs directly without copying. Summariser
+  rows have Restore plus a target box (blank = whole checkpoint/scope).
+- **Single-hunk revert with undo:** new `src/engine/revert.ts` computes the old
+  side of one hunk (handles context, pure inserts/deletes with newCount 0,
+  empty files and trailing newline). Core `revertPromptHunk` re-runs the diff
+  against the chosen base, verifies the live text still matches, writes the
+  reverted text preserving EOL/BOM, and keeps up to 20 undo tokens in memory;
+  `undoPromptRevert` restores the previous text. For the unsaved IDE buffer target,
+  the drawer computes the reverted text with the same helper and calls
+  `NotepadController.applyBufferText`, updating the IDE editor and marking it
+  dirty; Undo revert restores the old buffer text. Prompt diff hunk headers have
+  **Revert hunk** and the pane has **Undo revert**.
+- **Verify deep mode:** `verify --deep` passes `deep: true` to the verify
+  worker (default is the previous recorded-hash check). Deep mode hashes every
+  referenced live and checkpoint blob once (SHA-256), checks recorded content
+  hashes from the digest map, validates snapshot entry shape and declared vs
+  actual blob sizes, and reports `All blob hashes` / checkpoint consistency
+  issues. Repair guidance remains limited to pointing at `fsck --repair`.
+- **BIOS alias/disabled import-export and command filter:** Alias tab adds
+  **Import** / **Export** actions producing/reading
+  `xzvac-bios-lists.json` (`xzvac-bios-lists` v1 with `aliases` and `disabled`),
+  validating names/commands before saving. Cmds tab `/` opens a filter prompt
+  matching command name, alias, group or summary. Verify worker stayed under
+  its 20 KB guard (19.9 KB).
+- **Notepad multi-document tabs:** the classic overlay keeps multiple `Doc`
+  records (name, path, text, dirty, cursor, EOL/BOM, read-only, resolver).
+  Tab strip supports switching, closing, `+`/Ctrl+T for untitled documents and
+  **Open** for existing VFS files; saves route through new host callbacks in
+  `main.ts` (`tabWriteText` for new/existing extra docs; original command docs
+  still resolve their `EditResult` promise). Drafts remain per document, and
+  all docs close/hide cleanly.
+- **Media playlist import/export:** new `src/media/playlist.ts` parses/exports
+  `xzvac-media-sets` v1 JSON and M3U/M3U8 (path/basename matching against the
+  library, kind classification, limits), and builds queue M3U. Media tab adds
+  Import (JSON/M3U), Export all sets JSON, and Export M3U for the queue, with
+  unique-name merging and tests.
+- **Offline asset freshness badge:** verify worker adds lightweight
+  `freshness()` reusing its sw.js precache/cache reader (no network fetch of
+  missing assets); page shows `Offline: fresh/stale/missing/unknown` in the
+  tab bar, refreshed after boot and on `online`.
+- **Not done from the old ideas list:** broader media-aware Summariser notes,
+  side-by-side/word-diff/overview views, `.patch` export, multi-part prompts,
+  `summary --json/--markdown`, checkpoint content search/history tools, BIOS
+  alias descriptions and "keep app-shell cache" wipe option remain unbuilt.
+  Tier 2 real-tool validation was not possible here because `mksquashfs`,
+  `mkimage`, `gzip`, `xz`, `readelf`, `objdump` and `7z` are not installed on
+  this machine; Python Capstone validation from M7 still applies.
+
+### Verification and measurements
+- Unit suite: **408 tests / 36 files** passing (includes 10,000-input Tier 2
+  fuzz, gzip fuzz, instruction/symbol/playlist/revert tests). TypeScript
+  `--noEmit`, `npm run build`, `npm run size` pass with no existing budget
+  raised: `index` 128.7/130 KB, `core.worker` 39.2/40, `verify.worker`
+  19.9/20, `cmd-hex-tab` 14.3/15, `xz-signatures` 14.7/15 (both), `cmd-guide`
+  14.9/15, `index.html` 5.8/8; lazy `xz-hex-tools` 15.4 and `xz-hex-analyze`
+  6.1 are unbudgeted.
+- E2E: full Playwright suite **80 passed / 11.9 min** on the build before the
+  last buffer-revert test was added (includes the first 7 `addall.spec.ts`
+  tests, `hex-extras.spec.ts`, and all previous specs: backup, bench, bios,
+  boot, editor, files, github-ide/ide-qol/ide-review/ide-v15, hex, media,
+  notepad-ide, offline, prompt, recovery, system, tabs, verify). The added
+  8th `addall.spec.ts` test (buffer hunk revert + undo) was built and passed
+  separately (1 passed / 13.8 s); the combined suite after that test addition
+  is 81 tests and was not rerun end-to-end in one command.
+- Measured on this machine (AMD Ryzen 7 8745HS, 32 GB, Windows, headless
+  Chrome 159, single run): 1 GB synthetic File first rows **275.6 ms** (target
+  <300), 512 MB jump **19.9 ms** (<100), 150 scroll frames **0 long tasks**,
+  rAF callback p50 **4.9 ms** / p95 **10.8 ms** / max **16.4 ms** (headless
+  compositor interval ~21 ms); whole-origin memory **11.0 MiB idle**, **20.8
+  MiB with 1 GB open** (+9.8 MiB, target <150 MB). A 2 GB synthetic File was
+  accepted and shown as 2.0 GB but Chrome could not read slices from that
+  synthetic File (placeholders + minimap read error), so the 2 GB read/jump
+  path remains unverified. Pre-change idle memory baseline was not captured.
+- Tier 2 fixtures remain synthetic; no vendor firmware was used.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context
@@ -1887,24 +2032,22 @@ the same, with cross-cutting fixes and resource reductions.
 
 ## Ideas for later (not implemented)
 
-Still on the table after Summariser v2 and the full-screen BIOS:
+The add-all pass completed partial checkpoints + restore + hunk revert (saved file and IDE
+buffer), `verify --deep`, BIOS alias/disabled import-export and command filter, Notepad
+multi-document tabs, media playlist import/export, the offline freshness badge, and the
+standalone script-free HTML Hex diff report. Still on the table:
 
-- **Summariser - stage and partial checkpoints:** tick which changed files a checkpoint
-  includes (currently every file under `C:\home\user` is captured); restore one file or folder
-  from an older checkpoint; revert a single hunk into the file/buffer with undo.
 - **Summariser - richer context:** media-aware notes via `probe` (e.g. "image resized
   1920x1080 -> 1280x720"), dependency-diff notes from package.json, follow imports to add the
   signatures a changed file depends on, per-line review notes written into the prompt, and a
   small template language for custom sections.
 - **Summariser - more views and exports:** side-by-side view with synced scrolling, overview
-  strip, word-diff mode for prose, `.patch` export, a standalone script-free HTML review report,
-  multi-part prompts ("part 1 of 3") when one prompt is too large, `summary --json`/`--markdown`.
+  strip, word-diff mode for prose, `.patch` export, a standalone script-free HTML *review*
+  report (the Hex diff HTML export exists), multi-part prompts ("part 1 of 3") when one prompt
+  is too large, `summary --json`/`--markdown`.
 - **Summariser - history tools:** compare a function across several checkpoints, search
   checkpoint contents, changelog grouped by commit type, a simple "when did this line appear?".
-- **Verify worker follow-ons:** `verify --deep` byte-for-byte hashing of every blob, snapshot
-  internal-consistency checks, and repair suggestions that only point at `fsck --repair`.
-- **BIOS follow-ons:** alias descriptions, importing/exporting the alias and disabled-command
-  lists, a searchable command filter, and a "keep app-shell cache too" option on wipe for fully
-  offline fresh starts.
-- **Media player / Notepad:** import/export playlist files, multiple open Notepad documents,
-  reusing the verify worker's cache reader for an offline asset freshness badge.
+- **BIOS follow-ons:** alias descriptions and a "keep app-shell cache too" option on wipe for
+  fully offline fresh starts.
+- **Real-tool validation:** compare Tier 2 parsers with `mksquashfs`, `mkimage`, real gzip/xz
+  and vendor Android/ESP images where the tools become available (not installed on this machine).

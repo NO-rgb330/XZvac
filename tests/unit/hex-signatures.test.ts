@@ -133,7 +133,7 @@ function makePE(sections = 3, optionalSize = 240): Buffer {
 }
 
 function makeGzip(flags = 0): Buffer {
-  const b = Buffer.alloc(10);
+  const b = Buffer.alloc(12);
   b[0] = 0x1f;
   b[1] = 0x8b;
   b[2] = 8;
@@ -141,6 +141,8 @@ function makeGzip(flags = 0): Buffer {
   w32le(b, 4, 0x65000000);
   b[8] = 0;
   b[9] = 3;
+  b[10] = 0x03; // empty fixed-Huffman deflate block start
+  b[11] = 0x00;
   return b;
 }
 
@@ -312,10 +314,22 @@ describe('tier 1 signature validators', () => {
 
   it('validates gzip flags and truncated headers', () => {
     const sig = TIER1_SIGNATURES.find((s) => s.id === 'gzip')!;
-    expect(sig.validate(makeGzip(), 0, 10)).toMatchObject({ type: 'gzip stream', confidence: 'high' });
-    expect(sig.validate(makeGzip(0x20), 0, 10)?.confidence).toBe('low');
-    expect(sig.validate(makeGzip().subarray(0, 6), 0, 6)?.confidence).toBe('low');
+    const gz = makeGzip();
+    expect(sig.validate(gz, 0, gz.length)).toMatchObject({ type: 'gzip stream', confidence: 'high' });
+    expect(sig.validate(makeGzip(0x20), 0, 12)?.confidence).toBe('low');
+    expect(sig.validate(gz.subarray(0, 6), 0, 6)?.confidence).toBe('low');
     expect(sig.validate(ascii('nope'), 0, 4)).toBeNull();
+    // A random header with optional fields that do not parse must not be high.
+    const random = makeGzip(0x16);
+    random[10] = 0x34;
+    random[11] = 0x12;
+    expect(sig.validate(random, 0, 12)?.confidence).not.toBe('high');
+    // Header-only truncation is not high.
+    expect(sig.validate(gz.subarray(0, 10), 0, 10)?.confidence).toBe('low');
+    // Invalid deflate block type is downgraded.
+    const badBlock = makeGzip();
+    badBlock[10] = 0x06;
+    expect(sig.validate(badBlock, 0, 12)?.confidence).toBe('low');
   });
 
   it('validates XZ stream flags and header CRC32', () => {

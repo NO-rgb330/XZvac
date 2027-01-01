@@ -59,7 +59,9 @@ is uploaded, and the app keeps working offline after the first visit.
     undo/redo, clipboard, word/line/page movement, `Tab`/`Shift+Tab` indent, find/replace and
     go-to-line (`Ctrl+F`, `Ctrl+H`, `Ctrl+G`). The footer shows language, cursor position, encoding
     and line endings; unsaved changes are guarded when switching files, repositories or closing
-    the tab. The old `notepad` command still opens the modal overlay editor.
+    the tab. The old `notepad` command still opens the modal overlay editor, now with
+    multiple document tabs (`+` / Ctrl+T new untitled, `Open` existing file, per-tab dirty
+    state, Ctrl+S, overlay stays open while other tabs remain).
   - **IDE Review / Insights** - a new **Review** section in the IDE runs a deterministic offline rule
     scanner against the working tree, a selected file, a branch vs main, the latest commit or the
     latest pull request. Findings carry rule IDs, severity, confidence, path:line, redacted evidence
@@ -97,7 +99,9 @@ is uploaded, and the app keeps working offline after the first visit.
     a 1-10 s interval. A set maker creates, edits, plays and deletes playlists (audio + video),
     image sets and video sets. Preferences and sets persist in `localStorage`; the queue is kept
     while switching tabs, playback pauses when you leave the tab, and closing revokes object URLs
-    and clears the queue.
+    and clears the queue. Playlists import from JSON `xzvac-media-sets` files or M3U/M3U8
+    (entries match library paths or file names); **Export** writes all sets as JSON, and
+    **Export M3U** writes the current queue as a `.m3u` playlist.
   - **Summariser (v3)** - 100% deterministic and AI-free (no model, no inference, no network). It
     compares any checkpoint with the saved files or the unsaved Notepad buffer, shows symbol-aware
     change tables, possible issues (markers, debug statements, loose equality, secrets, bracket
@@ -117,6 +121,14 @@ is uploaded, and the app keeps working offline after the first visit.
     128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
+    Checkpoints can be saved for all files or a chosen file/folder (**partial checkpoint**,
+    which records its scope so comparisons stay inside it). Each checkpoint row has a
+    **Restore** button and a restore-target box: blank restores the whole checkpoint (or its
+    partial scope), or a file/folder path restores only that path (removing files added in
+    the restored scope and reusing unchanged blobs). Every hunk in the saved-file diff has
+    **Revert hunk**, which writes the old side of that hunk into the live file (or the
+    unsaved IDE buffer when that is the target); **Undo revert** restores the previous
+    file/buffer text.
   - **Hex Analyser** (milestones 1-9) - opens any file in a virtualised hex grid
     without loading the whole file. Open with `hex <file> [offset]` (decimal, `0x` hex, or a
     suffix such as `64K`/`2M`), `launch newtab hex analyser`, the `+` menu, or **Open in Hex
@@ -204,8 +216,15 @@ is uploaded, and the app keeps working offline after the first visit.
     field/value table. **Sessions** are ordinary XZvac JSON files (`*.hexsession.json`)
     holding bookmarks, notes, base address, architecture, templates and findings plus the
     file's SHA-256 and size, never file bytes or strings; loading checks the open file and
-    shows a mismatch warning while still restoring the annotations. **Disassembly** (Tools
-    -> Disasm, or the Disasm bar button) loads a local vendored copy of Capstone
+    shows a mismatch warning while still restoring the annotations. **Analyze** (Tools ->
+    Analyze) adds a selection byte histogram and 256x256 byte-pair (digraph) plot, a
+    pointer finder for 4-byte LE/BE values resolving into mapped segments (click a hit to
+    jump to its target), a checksum finder (CRC-32, Adler-32, FNV-1a, CRC-16 and sums)
+    with optional target-byte matching, gzip-region decompression into a new XZvac file
+    with a size limit, a read-only SquashFS 4 listing, a split view of two offsets, and an
+    editable strict-JSON custom signature file (`/home/user/hex-signatures.json`,
+    `xzvac-hex-signatures` v1) shared with Findings and `scan`. **Disassembly** (Tools ->
+    Disasm, or the Disasm bar button) loads a local vendored copy of Capstone
     (Capstone.js 5.0.9, BSD-3-Clause, no CDN) in its own lazy worker only on first use.
     The architecture and mode are shown at all times and pre-selected from ELF, PE or
     uImage headers, with manual override: ARM, Thumb, AArch64, MIPS32/64 little and big
@@ -213,17 +232,21 @@ is uploaded, and the app keeps working offline after the first visit.
     selection or about 4 KB from the cursor and extends as you scroll; columns are offset,
     address, bytes, mnemonic and operands. Undecodable bytes become `.byte` rows aligned to
     the instruction width and decoding resumes after them; a warning appears when many
-    bytes fail to decode. Direct branch/call targets are clickable to follow, Alt+Left or
-    Back returns, and direct call targets inside the listing get guessed labels such as
-    `sub_00400090 (guess)`. **Binary Diff** (Tools -> Diff, or the Diff bar button)
-    compares the open file A with another XZvac file or a PC file B in two modes. **Same
-    offsets** compares bytes at equal offsets for equal-size patched images; **Aligned**
-    finds content-defined chunk anchors with a rolling hash and runs Myers diff on each
-    gap, with a size, edit-distance and time limit per gap (a gap over a limit is reported
-    as one `replaced` change). The summary reports changes and bytes changed, added and
-    removed; a change list with Prev/Next shows which Findings each change falls inside;
-    a minimap of differences can be clicked to jump; side-by-side hex rows scroll
-    together; and the diff exports as JSON (`xzvac-hex-diff` v1) or a text report.
+    bytes fail to decode. ELF `.symtab`/`.dynsym` and PE COFF symbol names label matching
+    addresses; direct branch/call targets are clickable to follow, Alt+Left or Back
+    returns, and direct call targets inside the listing get guessed labels such as
+    `sub_00400090 (guess)`. **Export text** and **Export JSON** (`xzvac-hex-disasm` v1)
+    download the loaded listing with labels. **Binary Diff** (Tools -> Diff, or the Diff bar
+    button) compares the open file A with another XZvac file or a PC file B in two modes.
+    **Same offsets** compares bytes at equal offsets for equal-size patched images;
+    **Aligned** finds content-defined chunk anchors with a rolling hash and runs Myers diff
+    on each gap, with a size, edit-distance and time limit per gap (a gap over a limit is
+    reported as one `replaced` change). The summary reports changes and bytes changed,
+    added and removed; a change list with Prev/Next shows which Findings each change falls
+    inside; a minimap of differences can be clicked to jump; side-by-side hex rows scroll
+    together; the diff exports as JSON (`xzvac-hex-diff` v1), text or a standalone
+    script-free HTML report with byte previews; and **Compare instructions** disassembles
+    the first 16 KB of both files into an instruction-level diff (same/changed/added/removed).
     **Tier 2 formats** are detected by the same streaming scanner: JFFS2 nodes (header
     CRC), CramFS (both byte orders), UBI erase-counter and volume-ID headers, UBIFS
     nodes, Zstandard frames, LZ4 frames, bzip2 streams, LZMA-alone streams (weak magic
@@ -233,11 +256,13 @@ is uploaded, and the app keeps working offline after the first visit.
     certificates and tar entries. Low-confidence results stay hidden until Low
     confidence is ticked. **Terminal commands** share the same `src/hex/` logic:
     `hexdump <file> [offset] [length]` (default 256 bytes, capped at 64 KB with a note),
-    `strings <file> [-n 4]`, `scan [--all] <file>` (lists Tier 1 and Tier 2 findings;
-    low-confidence hidden unless `--all`), `entropy <file>` (small text graph with
-    bits/byte and honest label) and `carve <file> <offset> <length> <out>` (copies an
-    exact range into a new XZvac file, refuses past-the-end or source overwrite, uses
-    `-y` to replace another existing file, shares the VFS quota checks).
+    `strings <file> [-n 4]`, `scan [--all] [--json] <file>` (lists Tier 1/Tier 2 and
+    custom signature findings; low-confidence hidden unless `--all`; `--json` prints
+    `{file,size,scanned,truncated,hiddenLow,findings}`), `entropy <file>` (small text
+    graph with bits/byte and honest label) and `carve <file> <offset> <length> <out>`
+    (copies an exact range into a new XZvac file, refuses past-the-end or source
+    overwrite, uses `-y` to replace another existing file, shares the VFS quota checks).
+    Heavy terminal commands show throttled progress and honour Cancel on files ≥1 MB.
   - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
     (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8** and **v1.0.15**, and this release
     is saved as build **v1.0.16**; `builds` lists the saved builds and the active one. `change
@@ -254,13 +279,19 @@ is uploaded, and the app keeps working offline after the first visit.
   (`verify.worker`) that checks that the browser features work, that every file in the service
   worker's precache list is fetched (cache or network, including a check of the resources the page
   loaded), and that all filesystem data is intact (IndexedDB index, OPFS blobs and sizes,
-  checkpoints, journal checksums, recorded SHA-256 hashes). `check` runs the classic browser
-  checks in that worker, and the BIOS runs there too. Typing `bios` opens a **full-screen BIOS**
+  checkpoints, journal checksums, recorded SHA-256 hashes). `verify --deep` additionally
+  hashes every referenced live and checkpoint blob byte-for-byte, validates checkpoint
+  entry shape/sizes, and reports mismatches with `fsck --repair` guidance; `check` runs the
+  classic browser checks in that worker, and the BIOS runs there too. The tab bar shows an
+  **Offline: fresh/stale/missing** badge from the verify worker's precache reader. Typing
+  `bios` opens a **full-screen BIOS**
   (it covers the whole viewport, tab strip included) straight away - no POST gate. Tabs: Main,
   Adv, Boot (splash, prompt style, theme, sound, font size, background self-check), **Alias**
   (create, edit and delete your own command aliases, which the prompt expands at the command
-  position; existing commands are reserved), **Cmds** (turn commands on or off; disabled
-  commands refuse to run, `bios` itself cannot be disabled), **Data** (storage summary, request
+  position; existing commands are reserved; I/E import or export a JSON list of aliases
+  and disabled commands), **Cmds** (turn commands on or off; disabled
+  commands refuse to run, `bios` itself cannot be disabled; `/` filters commands by name,
+  alias, group or summary), **Data** (storage summary, request
   persistence, backup, fsck, and a **Wipe ALL filesystem data** action that deletes every file,
   checkpoint, setting, alias and disabled-command entry after typing WIPE, then reloads with a
   fresh slate), Diag (the POST checks) and Exit. A single background self-check runs 4.5 s after
@@ -275,7 +306,7 @@ is uploaded, and the app keeps working offline after the first visit.
 - **Files:** `dir`, `cd`, `copy`, `move`, `md`, `del`, `trash`/`undelete`, `type`, `more`,
   `findstr`, `hex`, `search`, `tree`, `size`, `space`, `info`, `stat`.
 - **Editing:** `nano` (in-terminal, alternate screen, grapheme-aware, undo/redo ranges, drafts),
-  `notepad` (the classic overlay editor), `start` previews, and `start guide` (or `open guide`)
+  `notepad` (the classic overlay editor with multiple document tabs), `start` previews, and `start guide` (or `open guide`)
   to read the full in-app user guide in the pager. The guide covers every command, the IDE,
   media player, Summariser, Prompt Builder, BIOS, Hex Analyser, shortcuts, limits and
   troubleshooting; the main guide and detailed Hex section load on demand in their own lazy
@@ -344,41 +375,42 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 
 | File | Gzip | Limit |
 |---|---|---|
-| `assets/index-*.js` (main entry) | 126.7 KB | 130 KB |
-| `assets/core.worker-*.js` | 38.3 KB (+ 0.8 KB shared `xz-format` chunk) | 40 KB |
+| `assets/index-*.js` (main entry) | 128.7 KB | 130 KB |
+| `assets/core.worker-*.js` | 39.2 KB (+ shared small chunks) | 40 KB |
 | lazy `assets/cmd-*.js` chunks | largest 15.0 KB (`cmd-ide-core`) | 15 KB each |
-| `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.2 KB | 15 KB |
-| `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 10.3 KB (+ 1.6 KB CSS) | 15 KB |
-| `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 8.9 KB | 15 KB |
-| `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.5 KB | 15 KB |
-| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.4 KB | 15 KB |
+| `assets/cmd-workspace-*.js` (tab strip + lazy tool loading) | 3.8 KB | 15 KB |
+| `assets/cmd-media-tab-*.js` (custom Media player, lazy) | 12.3 KB (+ 1.6 KB CSS) | 15 KB |
+| `assets/cmd-prompt-drawer-*.js` (Context Prompt Builder, lazy) | 9.7 KB | 15 KB |
+| `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 8.4 KB | 15 KB |
+| `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.8 KB | 15 KB |
 | `assets/cmd-hex-*.js` (Hex Analyser command) | 0.5 KB | 15 KB |
-| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI, findings wiring, tools host) | 14.2 KB (+ 2.6 KB CSS) | 15 KB (guard added) |
-| `assets/xz-hex-tools-*.js` (lazy Tools panel: editing/save/patch/replace, addresses, bookmarks, templates, sessions, Disasm and Diff tabs) | 14.8 KB | not a `cmd-*` chunk (lazy on first use) |
-| `assets/cmd-disasm-*.js` (lazy Disassembly tab UI) | 5.2 KB | 15 KB (generic cmd-*) |
-| `assets/cmd-diff-*.js` (lazy Binary Diff tab UI, hex-diff chunk) | 6.6 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI, findings wiring, tools host) | 14.3 KB (+ 4.1 KB CSS) | 15 KB (guard added) |
+| `assets/xz-hex-tools-*.js` (lazy Tools panel: editing/save/patch/replace, addresses, bookmarks, templates, sessions, Disasm and Diff tabs) | 15.4 KB | not a `cmd-*` chunk (lazy on first use) |
+| `assets/xz-hex-analyze-*.js` (lazy Analyze page: histogram, digraph, pointer/checksum, gzip, SquashFS, split view, custom signatures) | 6.1 KB | not a `cmd-*` chunk (lazy on first use) |
+| `assets/cmd-disasm-*.js` (lazy Disassembly tab UI) | 6.5 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-diff-*.js` (lazy Binary Diff tab UI, hex-diff chunk) | 10.1 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-carve-*.js` (lazy carve helpers + `carve` command) | 0.4 / 1.0 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-hexdump-*.js` (lazy `hexdump` command) | 0.7 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-strings-*.js` (lazy `strings` command + shared string formatter) | 0.6 / 2.3 KB | 15 KB (generic cmd-*) |
-| `assets/cmd-scan-*.js` (lazy `scan` command) | 0.7 KB | 15 KB (generic cmd-*) |
-| `assets/cmd-entropy-*.js` (lazy `entropy` command) | 0.4 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-scan-*.js` (lazy `scan` command with `--json`/progress/cancel) | 1.1 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-entropy-*.js` (lazy `entropy` command) | 0.5 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-minimap-*.js` (lazy entropy/byte-class/findings minimap) | 2.6 KB | 15 KB (guard added) |
 | `assets/cmd-inspector-*.js` (lazy Inspector + edit mode + transform preview + XOR finder) | 6.8 KB | 15 KB (guard added) |
 | `assets/cmd-drawer-*.js` (lazy Findings + Strings drawer, filters, export, addresses, bookmark action) | 7.1 KB | 15 KB (guard added) |
 | `assets/cmd-copyas-*.js` (lazy copy-as encoders/export Blob) | 1.0 KB | 15 KB (generic cmd-*) |
-| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 5.9 KB | 15 KB (guard added) |
-| `assets/hex.worker-*.js` (Hex SHA-256, search, entropy map, strings and scanner worker; parser code is in the shared signatures chunk) | 8.3 KB | 15 KB (guard added) |
-| `assets/xz-signatures-*.js` (Tier 1 + Tier 2 signature validators and streaming scanner, shared by the hex worker and `scan`; one chunk per main/worker build) | 13.2 KB each | 15 KB (guard added) |
+| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 6.4 KB | 15 KB (guard added) |
+| `assets/hex.worker-*.js` (Hex SHA-256, search, entropy map, strings and scanner worker; parser code is in the shared signatures chunk) | 8.4 KB | 15 KB (guard added) |
+| `assets/xz-signatures-*.js` (Tier 1 + Tier 2 + custom signature validators and streaming scanner, shared by the hex worker and `scan`; one chunk per main/worker build) | 14.7 KB each | 15 KB (guard added) |
 | `assets/disasm.worker-*.js` (Disassembly worker; lazy-loads the vendored Capstone chunk and WASM) | 3.5 KB | 15 KB (guard added) |
 | `assets/diff.worker-*.js` (same-offset and aligned binary diff worker) | 3.5 KB | 15 KB (guard added) |
 | `assets/xz-capstone-*.js` + `assets/capstone-*.wasm` (vendored Capstone.js 5.0.9, lazy on first disassembly; precached for offline) | 83.3 KB gz JS + 3.2 MB WASM (976.3 KB gz) | vendored third-party, not a `cmd-*` budget |
-| `assets/cmd-guide-*.js` (main in-app user guide) | 14.6 KB | 15 KB |
+| `assets/cmd-guide-*.js` (main in-app user guide) | 14.9 KB | 15 KB |
 | `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, review scanner, batches, undo, commits, issues, PRs, checks) | 15.0 KB | 15 KB |
-| `assets/xz-engine-*.js` (deterministic Summariser v3 engine + review scanner, lazy on first `summary`/`prompt`/`commit`/`review`) | 68.5 KB | not a `cmd-*` chunk (shared by prompt/summary/commit/review) |
-| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 4.3 KB CSS) | 41.5 / 37.1 KB | lazy IDE only |
+| `assets/xz-engine-*.js` (deterministic Summariser v3 engine + review scanner, lazy on first `summary`/`prompt`/`commit`/`review`) | 69.6 KB | not a `cmd-*` chunk (shared by prompt/summary/commit/review) |
+| `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 4.3 KB CSS) | 41.5 / 37.9 KB | lazy IDE only |
 | `assets/xz-lang-*.js` (one lazy chunk per grammar, fetched on demand) | e.g. python 4.2 KB, typescript 16.3 KB | not precached |
-| `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 18.3 KB | 20 KB (guard added here) |
-| `index.html` (inline CSS, splash markup; IDE markup lives in the lazy chunk) | 5.3 KB | 8 KB |
+| `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 19.9 KB | 20 KB (guard added here) |
+| `index.html` (inline CSS, splash markup; IDE markup lives in the lazy chunk) | 5.8 KB | 8 KB |
 | `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
 
 The build and the CI workflow run `npm run size`; it exits non-zero when a limit is exceeded.
@@ -435,6 +467,20 @@ Image benchmark: 10 images (source 1920x1080, max 1920, WebP quality 0.75, 4 wor
 No other performance claims are made. The splash is decorative and is not part of the startup
 measurement shown by `perf`/`version`; `perf` measures readiness (which now includes playing the
 5 s intro before the prompt is shown).
+
+Additional measurements from the Hex Analyser add-all pass on this machine (AMD Ryzen 7 8745HS,
+32 GB RAM, Windows, headless Chrome 159, 2027-01-01): opening a 1 GB in-memory File in the Hex
+grid showed first rows in **275.6 ms** (target <300 ms; 500 MB was 129.1 ms), jump to 512 MB
+in **19.9 ms** (target <100 ms), and scrolling 150 frames had **0 long tasks**; measured rAF
+callback work was p50 **4.9 ms**, p95 **10.8 ms**, max **16.4 ms** (the headless compositor's
+frame interval was ~21 ms p50, so host refresh cadence—not JS work—limited wall-clock frame
+time). Whole-origin `measureUserAgentSpecificMemory` was **11.0 MiB idle**, **15.2 MiB with the
+empty Hex tab open**, and **20.8 MiB after opening the 1 GB file** (+9.8 MiB over idle, target
+<150 MB). A synthetic 2 GB Blob was accepted and displayed as 2.0 GB, but this Chrome build
+could not read slices back from that synthetic File (the grid showed placeholders and the
+minimap reported an unreadable file), so the 2 GB read path and jump-to-end were not verified.
+The pre-change startup/idle memory baseline was not captured separately; the idle figure above
+is the current build only. These are single-run numbers, not averages.
 
 ## Honest limits
 
@@ -519,11 +565,12 @@ public/               service worker, eval worker, skull art, icons, manifest, f
 src/main.ts           xterm, line editor, splash timing, MainApi implementation, lazy workspace loader
 src/ui/workspace.ts   tab strip + IDE, Summariser and Hex tool loading; lazy-loads the media tab
 src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
-src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid + field annotations (grid.ts), lazy minimap (minimap.ts), lazy Inspector/transforms (inspector.ts), lazy Findings/Strings drawer (drawer.ts), lazy Tools panel (tools.ts + tools-types.ts), lazy Disasm (disasm.ts) and Diff (diff.ts) tabs and hex.css
+src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid + field annotations (grid.ts), lazy minimap (minimap.ts), lazy Inspector/transforms (inspector.ts), lazy Findings/Strings drawer (drawer.ts), lazy Tools panel (tools.ts + tools-types.ts), lazy Analyze (analyze.ts), Disasm (disasm.ts) and Diff (diff.ts) tabs and hex.css
 src/ui/tool.ts        ToolController interface shared by the tab controllers
-src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search, entropy map, strings scan/categories/export, piece-table editing, patch export/apply, address maps + Cortex-M suggestion, strict structure templates, bookmarks, session files, disasm detection/engine, binary diff logic + diff view/export, terminal formatters
+src/ui/editor-overlay.ts  classic Notepad overlay with multi-document tabs
+src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search, entropy map, strings scan/categories/export, piece-table editing, patch export/apply, address maps + Cortex-M suggestion, strict structure templates, bookmarks, session files, analysis (histogram/digraph/pointers/checksums), bounded gzip decompression, read-only SquashFS listing, disasm detection/engine/symbols/instdiff/export, binary diff logic + diff view/export (JSON/text/HTML), terminal formatters
 src/hex/disasm/vendor/  vendored Capstone.js 5.0.9 (ES module glue, WASM, BSD-3-Clause licence and NOTICE)
-src/hex/signatures/   Tier 1 validators (uImage, SquashFS, ELF, PE, gzip, XZ, ZIP, PEM, DTB) and tier2/ Tier 2 validators (JFFS2, CramFS, UBI/UBIFS, Zstandard, LZ4, bzip2, LZMA alone, TRX, Android boot, ESP32/ESP8266, PNG, JPEG, PDF, SQLite, DER certificates, tar), streaming scanner, findings export and safe carve names
+src/hex/signatures/   Tier 1 validators (uImage, SquashFS, ELF, PE, gzip, XZ, ZIP, PEM, DTB), tier2/ Tier 2 validators (JFFS2, CramFS, UBI/UBIFS, Zstandard, LZ4, bzip2, LZMA alone, TRX, Android boot, ESP32/ESP8266, PNG, JPEG, PDF, SQLite, DER certificates, tar), editable custom signature file, streaming scanner, findings export and safe carve names
 tests/fixtures/hex/   generated synthetic Tier 2 fixtures (see scripts/gen-hex-fixtures.mjs; no real vendor firmware)
 src/workers/hex.worker.ts  background SHA-256, search, entropy-map, strings and Tier 1 signature scanner worker for the Hex Analyser
 src/workers/disasm.worker.ts  disassembly worker; lazy-loads the vendored Capstone chunk and WASM on first decode
@@ -544,7 +591,7 @@ src/shell/            parser, registry, executor (aliases + disabled commands), 
 src/vfs/              journal, recovery, OPFS/IndexedDB storage, quota, tree, text cache, names
 src/commands/         beginner, media, summariser v2 (summary, commit, prompt, apply, bench diff) and the rest; advanced/ has advanced commands (including hexdump, strings, scan, entropy, carve)
 src/workers/          io, image, regex, verify, hex, disasm, diff and shared xz-signatures chunks
-src/media/            sniffing, probing, image pool
+src/media/            sniffing, probing, image pool, playlist JSON/M3U import/export
 src/lib/              zip/ZIP64, SHA-256, CRC32, change detection helpers, calc, pool, histogram, levenshtein
 src/boot/, src/bios/  splash, capability checks, service worker, lock, idle governor, checks/setup/canvas
 src/terminal/, src/ui/ xterm setup, writer, line editor, nano buffer, preview, notepad overlay, upload gate

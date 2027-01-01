@@ -32,6 +32,8 @@ export type HexStringsResponse =
 export interface HexSignaturesRequest {
   /** 1 = any offset, otherwise only structure starts aligned to this byte count. */
   align: number;
+  /** Raw JSON of the editable signature file, when present. */
+  customText?: string;
 }
 
 export type HexSignaturesResponse =

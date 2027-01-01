@@ -251,9 +251,30 @@ async function main(): Promise<void> {
       e.returnValue = '';
     }
   });
-  const notepad = new Notepad((dirty) => {
-    notepadDirty = dirty;
-  });
+  const notepad = new Notepad(
+    (dirty) => {
+      notepadDirty = dirty;
+    },
+    {
+      async saveNew(name, text, eol, bom) {
+        const res = await core.api.tabWriteText(null, name, text, eol, bom);
+        return res.ok ? { ok: true, name: res.name, path: res.path } : { ok: false, error: res.error };
+      },
+      async saveExisting(path, text, eol, bom) {
+        const name = path.slice(path.lastIndexOf('/') + 1);
+        const res = await core.api.tabWriteText(path, name, text, eol, bom);
+        return res.ok ? { ok: true, name: res.name, path: res.path } : { ok: false, error: res.error };
+      },
+      async openExisting(name) {
+        let path = name.replace(/\\/g, '/');
+        if (!path.startsWith('/home/user/')) path = '/home/user/' + path.replace(/^\/+/, '');
+        const res = await core.api.tabReadText(path);
+        return res.ok
+          ? { ok: true, name: res.name, path: res.path, text: res.text, eol: res.eol, bom: res.bom, readOnly: res.readOnly }
+          : { ok: false, error: res.error };
+      },
+    },
+  );
 
   // Tabs (Notepad, Media player, Summariser) live in a lazily loaded chunk so the
   // core command line bundle stays inside its size budget.
@@ -416,7 +437,7 @@ async function main(): Promise<void> {
     verifyRunning = true;
     try {
       const { runVerify } = await import('./boot/verify-client');
-      const report = await runVerify(true);
+      const report = await runVerify(false);
       if (shuttingDown || recoveryOpen) return;
       if (report.counts.fail > 0) {
         const first = [...report.works, ...report.fetched, ...report.filesystem].find((i) => i.status === 'fail');
@@ -434,6 +455,34 @@ async function main(): Promise<void> {
       }
     } finally {
       verifyRunning = false;
+    }
+  }
+
+  let freshnessRunning = false;
+  async function refreshOfflineBadge(): Promise<void> {
+    const badge = document.getElementById('offline-badge');
+    if (!badge || shuttingDown || freshnessRunning) return;
+    freshnessRunning = true;
+    try {
+      const { runFreshness } = await import('./boot/verify-client');
+      const f = await runFreshness();
+      badge.hidden = false;
+      badge.className = !f.version || f.total === 0 ? 'bad' : f.missing > 0 ? 'bad' : !f.cacheActive ? 'warn' : 'ok';
+      badge.textContent = !f.version || f.total === 0
+        ? 'Offline: unknown'
+        : f.missing > 0
+          ? `Offline: missing ${f.missing}`
+          : !f.cacheActive
+            ? 'Offline: stale'
+            : 'Offline: fresh';
+      badge.title = `Offline copy ${f.version ?? 'unknown'}: ${f.cached}/${f.total} asset${f.total === 1 ? '' : 's'} cached; cache ${f.cacheName ?? 'none'}${f.cacheActive ? ' (active)' : ' (stale)'}; controller ${f.controlled ? 'yes' : 'no'}.`;
+    } catch (e) {
+      badge.hidden = false;
+      badge.className = 'warn';
+      badge.textContent = 'Offline: unavailable';
+      badge.title = `Could not read the offline cache: ${(e as Error)?.message ?? String(e)}`;
+    } finally {
+      freshnessRunning = false;
     }
   }
 
@@ -467,7 +516,9 @@ async function main(): Promise<void> {
     // Independent self-check once the prompt is up and boot traffic has settled (verify.auto).
     setTimeout(() => {
       if (!shuttingDown && autoVerifyOn) void autoVerify();
+      if (!shuttingDown) void refreshOfflineBadge();
     }, 4500);
+    window.addEventListener('online', () => void refreshOfflineBadge());
     // Idle work after boot: memory sample, update check, orphan scan happens in core.releaseIdle.
     setTimeout(() => {
       if (!shuttingDown) void measureMemory();
@@ -781,9 +832,9 @@ async function main(): Promise<void> {
         return { ok: false, opened: false, title: '', error: `The tab could not be opened: ${(e as Error)?.message ?? String(e)}` };
       }
     },
-    async runVerify(): Promise<VerifyReport> {
+    async runVerify(deep = false): Promise<VerifyReport> {
       idlePoke();
-      return (await import('./boot/verify-client')).runVerify(true);
+      return (await import('./boot/verify-client')).runVerify(deep);
     },
     async runChecks(): Promise<CheckResult[]> {
       idlePoke();
@@ -815,6 +866,16 @@ async function main(): Promise<void> {
         },
         clientInfo: () => mainApi.clientInfo(),
         requestPersistence: () => mainApi.requestPersistence(),
+        async importTextFile(accept: string) {
+          const files = await mainApi.pickFiles({ multiple: false, accept });
+          const file = files[0];
+          if (!file) return null;
+          if (file.size > 256 * 1024) throw new Error('That file is too large (limit 256 KB).');
+          return await file.text();
+        },
+        exportTextFile(name: string, text: string, mime = 'application/json') {
+          mainApi.download(name, new Blob([text], { type: mime }));
+        },
         async wipeAll() {
           // Delete every file, checkpoint, setting and alias, then reload with a fresh vault.
           await core.api.wipeAll();

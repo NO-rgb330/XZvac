@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Lazy Disassembly tab UI (milestone 7). Loaded on first open of the Disasm
  * page in the Tools panel; its worker and Capstone WASM are only fetched when
  * a disassembly request runs.
@@ -7,10 +7,13 @@ import * as Comlink from 'comlink';
 import type { AddressMap } from '../../hex/address';
 import { addressOf, formatAddress, offsetOf, segmentForOffset } from '../../hex/address';
 import type { ByteSource } from '../../hex/source';
+import { readSymbolLabels } from '../../hex/symbols';
 import { formatOffset, offsetDigits } from '../../hex/view';
 import {
   DISASM_ARCHS,
   detectDisasmArch,
+  disasmToJson,
+  disasmToText,
   guessFunctionLabels,
   isDisasmArch,
   type DisasmArch,
@@ -41,6 +44,8 @@ const HTML = `
     <button id="hx-dis-run" class="hx-btn hx-primary" type="button" title="Disassemble the selection, or 4 KB from the cursor">Disassemble</button>
     <button id="hx-dis-back" class="hx-btn" type="button" disabled title="Back to the previous listing (Alt+Left)">Back</button>
     <span id="hx-dis-arch-label" class="hx-meta hx-dis-arch-label"></span>
+    <button id="hx-dis-export-text" class="hx-btn" type="button" disabled title="Download the loaded listing as text">Export text</button>
+    <button id="hx-dis-export-json" class="hx-btn" type="button" disabled title="Download the loaded listing as JSON">Export JSON</button>
   </div>
   <div id="hx-dis-detect" class="hx-meta"></div>
   <div id="hx-dis-warn" class="hx-tools-warn" role="alert" hidden></div>
@@ -91,6 +96,8 @@ class Disasm implements HexDisasm {
   private readonly wrap: HTMLElement;
   private readonly rowsEl: HTMLElement;
   private readonly emptyEl: HTMLElement;
+  private readonly exportTextBtn: HTMLButtonElement;
+  private readonly exportJsonBtn: HTMLButtonElement;
 
   private worker: Worker | undefined;
   private api: Comlink.Remote<DisasmWorkerApi> | undefined;
@@ -101,6 +108,7 @@ class Disasm implements HexDisasm {
   private listing: ListingState | undefined;
   private history: HistoryEntry[] = [];
   private labels = new Map<number, string>();
+  private symbols = new Map<number, string>();
 
   constructor(private readonly host: DisasmHost) {
     host.root.innerHTML = HTML;
@@ -115,6 +123,8 @@ class Disasm implements HexDisasm {
     this.wrap = q('hx-dis-wrap');
     this.rowsEl = q('hx-dis-rows');
     this.emptyEl = q('hx-dis-empty');
+    this.exportTextBtn = q<HTMLButtonElement>('hx-dis-export-text');
+    this.exportJsonBtn = q<HTMLButtonElement>('hx-dis-export-json');
 
     this.fillArchOptions();
     this.archSel.addEventListener('change', () => {
@@ -126,6 +136,8 @@ class Disasm implements HexDisasm {
       }
     });
     this.runBtn.addEventListener('click', () => void this.runSelectionOrCursor());
+    this.exportTextBtn.addEventListener('click', () => this.exportListing('text'));
+    this.exportJsonBtn.addEventListener('click', () => this.exportListing('json'));
     this.backBtn.addEventListener('click', () => {
       this.back();
     });
@@ -174,7 +186,7 @@ class Disasm implements HexDisasm {
   private updateArchLabel(): void {
     const info = this.archInfo();
     this.archLabel.textContent = info
-      ? `Architecture: ${info.label} · ${info.bits}-bit · ${info.endian}-endian`
+      ? `Architecture: ${info.label} Â· ${info.bits}-bit Â· ${info.endian}-endian`
       : 'Architecture: none selected';
   }
 
@@ -214,6 +226,9 @@ class Disasm implements HexDisasm {
     this.listing = undefined;
     this.history = [];
     this.labels.clear();
+    this.symbols.clear();
+    this.exportTextBtn.disabled = true;
+    this.exportJsonBtn.disabled = true;
     this.rowsEl.replaceChildren();
     this.emptyEl.hidden = false;
     this.emptyEl.textContent = 'Open a file, choose an architecture and click Disassemble.';
@@ -257,6 +272,8 @@ class Disasm implements HexDisasm {
       return;
     }
     if (seq !== this.seq) return;
+    this.symbols = await readSymbolLabels(f.source);
+    if (seq !== this.seq) return;
     const det = detectDisasmArch(header);
     this.detection = det;
     if (det) {
@@ -264,6 +281,9 @@ class Disasm implements HexDisasm {
       this.detectEl.textContent = `Pre-selected from ${det.source} header: ${det.reasons.join(' ')}`;
     } else {
       this.detectEl.textContent = 'No ELF, PE or uImage header was recognised; choose the architecture above and override freely.';
+    }
+    if (this.symbols.size) {
+      this.detectEl.textContent += ` - ${this.symbols.size} ELF/PE symbol${this.symbols.size === 1 ? '' : 's'} loaded.`;
     }
     this.updateArchLabel();
     await this.runSelectionOrCursor();
@@ -306,6 +326,8 @@ class Disasm implements HexDisasm {
     this.updateBackButton();
     this.listing = undefined;
     this.labels.clear();
+    this.exportTextBtn.disabled = true;
+    this.exportJsonBtn.disabled = true;
     this.rowsEl.replaceChildren();
     this.showWarn('');
     this.emptyEl.hidden = true;
@@ -370,6 +392,8 @@ class Disasm implements HexDisasm {
             truncated: res.truncated || tooMany,
           };
       this.listing = state;
+      this.exportTextBtn.disabled = false;
+      this.exportJsonBtn.disabled = false;
       this.renderRows(withAbs, state);
       this.updateStatus(f.length);
       this.updateLabels();
@@ -382,14 +406,17 @@ class Disasm implements HexDisasm {
     }
   }
 
+  private labelFor(addr: number): { text: string; guess: boolean } | undefined {
+    const sym = this.symbols.get(addr);
+    if (sym) return { text: sym, guess: false };
+    const guess = this.labels.get(addr);
+    return guess ? { text: guess, guess: true } : undefined;
+  }
+
   private updateLabels(): void {
     const l = this.listing;
     if (!l) return;
-    const map = this.labels;
-    map.clear();
-    const next = guessFunctionLabels(l.instructions);
-    for (const [k, v] of next) map.set(k, v);
-    // Update existing row mnemonic cells with guess markers.
+    this.labels = guessFunctionLabels(l.instructions);
     const rows = this.rowsEl.querySelectorAll('tr.hx-dis-row');
     rows.forEach((tr) => {
       const el = tr as HTMLElement;
@@ -397,20 +424,54 @@ class Disasm implements HexDisasm {
       const mnCell = el.querySelector('.hx-dis-mn');
       if (!mnCell) return;
       const existing = mnCell.querySelector('.hx-dis-guess');
-      const label = map.get(addr);
+      const label = this.labelFor(addr);
       if (label) {
-        if (existing) existing.textContent = `${label} (guess)`;
-        else {
-          const badge = document.createElement('span');
+        const text = label.guess ? `${label.text} (guess)` : label.text;
+        const badge = existing instanceof HTMLElement ? existing : document.createElement('span');
+        if (!existing) {
           badge.className = 'hx-dis-guess';
-          badge.textContent = `${label} (guess)`;
-          badge.title = 'Guessed function start from a direct call target (not confirmed)';
           mnCell.prepend(badge, document.createTextNode(' '));
         }
+        badge.textContent = text;
+        badge.classList.toggle('hx-dis-sym', !label.guess);
+        badge.title = label.guess
+          ? 'Guessed function start from a direct call target (not confirmed)'
+          : 'ELF/PE symbol label from the file symbol table';
       } else if (existing) {
         existing.remove();
       }
     });
+  }
+
+  private exportListing(kind: 'text' | 'json'): void {
+    const l = this.listing;
+    const f = this.host.getFile();
+    if (!l || !f) return;
+    const info = DISASM_ARCHS.find((a) => a.id === l.arch);
+    const meta = {
+      file: f.name,
+      arch: l.arch,
+      archLabel: info?.label ?? l.arch,
+      startOffset: l.startOffset,
+      symbols: this.symbols,
+      guesses: this.labels,
+      generatedAt: new Date().toISOString(),
+    };
+    const base = f.name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\.+$/, '') || 'file';
+    const name = kind === 'text' ? `${base}.asm.txt` : `${base}.asm.json`;
+    const content = kind === 'text' ? disasmToText(l.instructions, meta) : disasmToJson(l.instructions, meta);
+    const type = kind === 'text' ? 'text/plain' : 'application/json';
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.style.display = 'none';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const count = l.instructions.length.toLocaleString('en-US');
+    this.setStatus(`Exported ${count} instruction${l.instructions.length === 1 ? '' : 's'} to ${name}.`);
   }
 
   private renderRows(batch: DisasmInstruction[], state: ListingState): void {
@@ -467,8 +528,8 @@ class Disasm implements HexDisasm {
     const baseNote = map ? map.detail : 'no base map (address = file offset)';
     const fromOff = formatOffset(l.startOffset, offsetDigits(fileLength));
     this.setStatus(
-      `${info?.label ?? l.arch} · ${l.decodedBytes.toLocaleString('en-US')} bytes decoded · ` +
-        `${l.instructions.length.toLocaleString('en-US')} instructions/rows · from offset 0x${fromOff} · base: ${baseNote}`,
+      `${info?.label ?? l.arch} Â· ${l.decodedBytes.toLocaleString('en-US')} bytes decoded Â· ` +
+        `${l.instructions.length.toLocaleString('en-US')} instructions/rows Â· from offset 0x${fromOff} Â· base: ${baseNote}`,
     );
     const ratio = l.decodedBytes > 0 ? l.failedBytes / l.decodedBytes : 0;
     if (l.failedBytes >= 8 && ratio >= 0.25) {
@@ -480,7 +541,7 @@ class Disasm implements HexDisasm {
       this.showWarn('');
     }
     if (l.truncated) {
-      this.setStatus(`${this.statusEl.textContent} · instruction limit reached (${l.instructions.length})`, true);
+      this.setStatus(`${this.statusEl.textContent} Â· instruction limit reached (${l.instructions.length})`, true);
     }
   }
 
@@ -514,7 +575,7 @@ class Disasm implements HexDisasm {
     void this.runAt(offset, f.length, true).then(() => {
       if (this.listing) {
         this.setStatus(
-          `${this.statusEl.textContent} · followed ${formatAddress(target)} -> offset 0x${formatOffset(offset!, offsetDigits(f.length))}`,
+          `${this.statusEl.textContent} Â· followed ${formatAddress(target)} -> offset 0x${formatOffset(offset!, offsetDigits(f.length))}`,
         );
       }
       this.wrap.focus({ preventScroll: true });

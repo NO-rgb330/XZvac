@@ -116,6 +116,13 @@ const SPLIT_GROUPS = [
     priority: 26,
   },
   {
+    // Lazy Hex Analyze page (histogram, digraph, pointer/checksum finders, SquashFS, split view).
+    name: 'xz-hex-analyze',
+    test: /[\\/]src[\\/]ui[\\/]hex[\\/]analyze\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
     // Lazy Hex tools chunk (edit/address/bookmarks/templates/session); loaded on
     // demand from the Hex tab, so it is a lazy xz- runtime chunk, not a cmd- chunk.
     name: 'xz-hex-tools',

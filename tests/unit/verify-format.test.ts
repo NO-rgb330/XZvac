@@ -35,6 +35,9 @@ const emptyFs = {
   journalCorrupt: false,
   hashesChecked: 0,
   hashesFailed: [],
+  deepBlobsChecked: 0,
+  deepBlobFailures: [],
+  snapshotBad: [],
   settingsKeys: 3,
   lastAppliedSeq: 12,
 };

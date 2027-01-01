@@ -1,4 +1,4 @@
-/** Diff viewer for the Context Prompt Builder: highlighted rows, collapsed runs, virtualised when huge. */
+﻿/** Diff viewer for the Context Prompt Builder: highlighted rows, collapsed runs, virtualised when huge. */
 import type { FileReport, Hunk, Op } from '../engine/types';
 import { highlight, escapeHTML } from '../engine/highlight';
 
@@ -35,12 +35,15 @@ function opRowHTML(op: Op): string {
   );
 }
 
-function hunkHTML(d: Extract<Desc, { kind: 'hunk' }>): string {
-  return `<div class="xz-hunk${d.excluded ? ' xz-hunk-out' : ''}" data-hunk="${d.index}" role="row" aria-label="hunk header">${hunkHeaderText(d.index, d.hunk, d.excluded)}</div>`;
+function hunkHTML(d: Extract<Desc, { kind: 'hunk' }>, canRevert: boolean): string {
+  const btn = canRevert
+    ? `<button type="button" class="xz-revert" data-revert="${d.index}" title="Revert this hunk in the saved file">Revert hunk</button>`
+    : '';
+  return `<div class="xz-hunk${d.excluded ? ' xz-hunk-out' : ''}" data-hunk="${d.index}" role="row" aria-label="hunk header">${hunkHeaderText(d.index, d.hunk, d.excluded)}${btn}</div>`;
 }
 
 function collapseHTML(d: Extract<Desc, { kind: 'collapse' }>): string {
-  return `<button type="button" class="xz-collapse" data-key="${escapeHTML(d.key)}">↕ show ${d.count} unchanged lines</button>`;
+  return `<button type="button" class="xz-collapse" data-key="${escapeHTML(d.key)}">â†• show ${d.count} unchanged lines</button>`;
 }
 
 /**
@@ -50,11 +53,18 @@ function collapseHTML(d: Extract<Desc, { kind: 'collapse' }>): string {
 export function renderDiffView(
   host: HTMLElement,
   report: FileReport,
-  opts: { excluded?: ReadonlySet<number>; expanded?: ReadonlySet<string>; onToggle?: (key: string) => void } = {},
+  opts: {
+    excluded?: ReadonlySet<number>;
+    expanded?: ReadonlySet<string>;
+    onToggle?: (key: string) => void;
+    onRevert?: (hunkIndex: number) => void;
+  } = {},
 ): DiffViewHandle {
   const excluded = opts.excluded ?? new Set<number>();
   const expanded = opts.expanded ?? new Set<string>();
   const onToggle = opts.onToggle ?? (() => undefined);
+  const onRevert = opts.onRevert;
+  const canRevert = !!onRevert;
   const descs: Desc[] = [];
   report.hunks.forEach((hunk, index) => {
     descs.push({ kind: 'hunk', index, hunk, excluded: excluded.has(index) });
@@ -97,6 +107,12 @@ export function renderDiffView(
   });
 
   host.onclick = (e) => {
+    const rev = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('.xz-revert');
+    if (rev && onRevert) {
+      const idx = Number(rev.dataset.revert);
+      if (Number.isInteger(idx)) onRevert(idx);
+      return;
+    }
     const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('.xz-collapse');
     if (btn?.dataset.key) onToggle(btn.dataset.key);
   };
@@ -105,7 +121,7 @@ export function renderDiffView(
   if (descs.length <= VIRTUAL_OVER) {
     let html = '';
     for (const d of descs) {
-      if (d.kind === 'hunk') html += hunkHTML(d);
+      if (d.kind === 'hunk') html += hunkHTML(d, canRevert);
       else if (d.kind === 'op') html += opRowHTML(d.op);
       else html += collapseHTML(d);
     }
@@ -127,7 +143,7 @@ export function renderDiffView(
       let html = '';
       for (let i = start; i < end; i++) {
         const d = descs[i]!;
-        if (d.kind === 'hunk') html += hunkHTML(d);
+        if (d.kind === 'hunk') html += hunkHTML(d, canRevert);
         else if (d.kind === 'op') html += opRowHTML(d.op);
         else html += collapseHTML(d);
       }

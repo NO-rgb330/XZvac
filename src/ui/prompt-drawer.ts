@@ -5,6 +5,7 @@
  */
 import type { CoreApi, PromptBuildOutput, PromptData, PromptInput, PromptOpenRequest, ReplyPreviewResult } from '../shell/protocol';
 import type { FileReport } from '../engine/types';
+import { revertHunkText, RevertHunkError } from '../engine/revert';
 import { CONTEXT_OPTIONS, PRESETS } from '../engine/assemble';
 import { renderDiffView, type DiffViewHandle } from './prompt-diff-view';
 import './prompt-drawer.css';
@@ -55,6 +56,8 @@ interface DrawerState {
   applyResultText: string;
   applyResultBad: boolean;
   secretConfirm: boolean;
+  lastRevert?: { token: string; path: string } | undefined;
+  bufferUndo?: { path: string; oldText: string } | undefined;
   diffHandle?: DiffViewHandle | undefined;
   loadError?: string | undefined;
 }
@@ -116,7 +119,7 @@ const SKELETON = `
   <div class="xz-body">
     <aside id="xz-rail" class="xz-col-rail" aria-label="Changed files"></aside>
     <section class="xz-panel xz-col-diff" aria-label="Diff">
-      <div class="xz-pane-head"><span id="xz-diff-title">Diff</span><span id="xz-preview-note"></span><span style="flex:1"></span><button type="button" id="xz-preview-prev" class="xz-btn" hidden>&lt;</button><button type="button" id="xz-preview-next" class="xz-btn" hidden>&gt;</button><button type="button" id="xz-preview-back" class="xz-btn" hidden>Back to change diff</button></div>
+      <div class="xz-pane-head"><span id="xz-diff-title">Diff</span><span id="xz-preview-note"></span><span style="flex:1"></span><button type="button" id="xz-undo-revert" class="xz-btn" hidden title="Undo the last single-hunk revert">Undo revert</button><button type="button" id="xz-preview-prev" class="xz-btn" hidden>&lt;</button><button type="button" id="xz-preview-next" class="xz-btn" hidden>&gt;</button><button type="button" id="xz-preview-back" class="xz-btn" hidden>Back to change diff</button></div>
       <div id="xz-diff-note" class="xz-note" hidden></div>
       <div id="xz-diff-scroll" class="xz-diff-scroll" role="grid" aria-label="Diff rows"></div>
     </section>
@@ -153,7 +156,11 @@ const KEYS_HELP = [
   '  Esc          Close (asks first if the prompt was edited)',
 ].join('\n');
 
-export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): Promise<void> {
+export async function openPromptDrawer(
+  core: CoreApi,
+  req: PromptOpenRequest,
+  hooks?: { setBufferText?: (path: string, text: string) => boolean },
+): Promise<void> {
   if (document.querySelector('dialog.xz-pb')) return; // one drawer at a time
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const readPref = async (key: string): Promise<unknown> => {
@@ -223,6 +230,8 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
     applyResultText: '',
     applyResultBad: false,
     secretConfirm: false,
+    lastRevert: undefined,
+    bufferUndo: undefined,
   };
 
   const dlg = document.createElement('dialog');
@@ -263,6 +272,7 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
   const previewPrev = $<HTMLButtonElement>('xz-preview-prev');
   const previewNext = $<HTMLButtonElement>('xz-preview-next');
   const previewBack = $<HTMLButtonElement>('xz-preview-back');
+  const undoRevertBtn = $<HTMLButtonElement>('xz-undo-revert');
   const diffNote = $('xz-diff-note');
   const diffScroll = $('xz-diff-scroll');
   const promptNote = $('xz-prompt-note');
@@ -570,6 +580,7 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
     const note = diffNoteFor(r);
     diffNote.hidden = !note;
     diffNote.textContent = note;
+    undoRevertBtn.hidden = !st.lastRevert && !st.bufferUndo;
     if (st.previewActive && st.preview) {
       const files = st.preview.files;
       previewNote.textContent = `Patch preview (not applied) · ${st.preview.ok ? 'every hunk matches' : 'cannot apply'} · +${st.preview.added} -${st.preview.removed}`;
@@ -591,6 +602,7 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
     if (!r.hunks.length) return;
     const keyBase = st.previewActive ? `preview:${r.path}` : r.path;
     const excluded = st.previewActive ? undefined : st.excludedHunks[r.path];
+    const canRevert = !st.previewActive && r.kind === 'modified' && (data?.target !== 'buffer' || !!hooks?.setBufferText);
     st.diffHandle = renderDiffView(diffScroll, r, {
       ...(excluded ? { excluded } : {}),
       expanded: st.expanded,
@@ -600,8 +612,95 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
         st.hunkPos[keyBase] = st.hunkPos[keyBase] ?? 0;
         renderDiff();
       },
+      ...(canRevert ? { onRevert: (idx: number) => void revertHunk(r.path, idx) } : {}),
     });
     void data;
+  }
+
+  async function revertHunk(path: string, hunkIndex: number): Promise<void> {
+    if (!st.data) return;
+    const report = st.data.files.find((r) => r.path === path);
+    if (!report) return;
+    if (st.data.target === 'buffer') {
+      if (!hooks?.setBufferText) {
+        setStatus('Save or switch the target to the saved file before reverting a hunk.');
+        return;
+      }
+      const hunk = report.hunks[hunkIndex];
+      if (!hunk) {
+        setStatus('That hunk no longer exists. Refresh the diff and try again.');
+        return;
+      }
+      const oldText = st.data.texts[path]?.newText ?? '';
+      try {
+        const newText = revertHunkText(oldText, hunk);
+        if (newText === oldText) {
+          setStatus('That hunk has no net change to revert.');
+          return;
+        }
+        if (!hooks.setBufferText(path, newText)) {
+          setStatus('The IDE buffer is not open at that file; save it or open it again.');
+          return;
+        }
+        st.bufferUndo = { path, oldText };
+        st.lastRevert = undefined;
+        st.input.buffer = newText;
+        await refreshData();
+        setStatus(`Reverted hunk ${hunkIndex + 1} of ${path} in the IDE buffer. Use Undo revert to restore it.`);
+      } catch (e) {
+        setStatus(`Revert failed: ${e instanceof RevertHunkError ? e.message : errMsg(e)}`);
+      }
+      return;
+    }
+    setStatus(`Reverting hunk ${hunkIndex + 1} of ${path}...`);
+    try {
+      const res = await core.revertPromptHunk({
+        path,
+        hunkIndex,
+        ...(st.input.baseSnapshotId ? { baseSnapshotId: st.input.baseSnapshotId } : {}),
+        ...(st.input.contextLines !== undefined ? { contextLines: st.input.contextLines } : {}),
+      });
+      if (!res.ok) {
+        setStatus(`Revert failed: ${res.error}`);
+        return;
+      }
+      st.lastRevert = { token: res.undoToken, path: res.path };
+      st.bufferUndo = undefined;
+      await refreshData();
+      setStatus(`Reverted hunk ${hunkIndex + 1} of ${res.path} (${res.changed} changed line${res.changed === 1 ? '' : 's'}). Use Undo revert to restore it.`);
+    } catch (e) {
+      setStatus(`Revert failed: ${errMsg(e)}`);
+    }
+  }
+
+  async function undoRevert(): Promise<void> {
+    if (st.bufferUndo) {
+      const undo = st.bufferUndo;
+      if (!hooks?.setBufferText?.(undo.path, undo.oldText)) {
+        setStatus('Undo failed: the IDE buffer is not open at that file.');
+        return;
+      }
+      st.bufferUndo = undefined;
+      st.input.buffer = undo.oldText;
+      await refreshData();
+      setStatus(`Undid the revert of ${undo.path} in the IDE buffer.`);
+      return;
+    }
+    const last = st.lastRevert;
+    if (!last) return;
+    setStatus(`Undoing revert of ${last.path}...`);
+    try {
+      const res = await core.undoPromptRevert(last.token);
+      if (!res.ok) {
+        setStatus(`Undo failed: ${res.error}`);
+        return;
+      }
+      st.lastRevert = undefined;
+      await refreshData();
+      setStatus(`Undid the revert of ${res.path}.`);
+    } catch (e) {
+      setStatus(`Undo failed: ${errMsg(e)}`);
+    }
   }
 
   function renderAll(): void {
@@ -915,6 +1014,7 @@ export async function openPromptDrawer(core: CoreApi, req: PromptOpenRequest): P
     renderApplyState();
     if (st.applyOpen) applyTextEl.focus();
   });
+  undoRevertBtn.addEventListener('click', () => void undoRevert());
   previewBack.addEventListener('click', () => {
     st.previewActive = false;
     renderRail();

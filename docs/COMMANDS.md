@@ -1,4 +1,4 @@
-# XZvac commands
+﻿# XZvac commands
 
 Generated from `src/shell/registry.ts` (the same list `help` and `help --all` read).
 The _Load_ column says whether a command lives in the core worker bundle or is fetched on demand as a lazy chunk.
@@ -49,7 +49,7 @@ Type `help <command>` in XZvac for details.
 | `summary` |  | System | Shows what changed since the last checkpoint | `summary [file \| <a> <b>]` | lazy chunk |
 | `tree` |  | System | Draws your folders as a tree | `tree [folder]` | core worker |
 | `update` |  | System | Restarts with a waiting app version | `update` | core worker |
-| `verify` |  | System | Verifies the app, every fetched file and all filesystem data | `verify [--json] [--out file]` | lazy chunk |
+| `verify` |  | System | Verifies the app, every fetched file and all filesystem data | `verify [--deep] [--json] [--out file]` | lazy chunk |
 | `version` | about, ver | System | Shows version details | `version` | core worker |
 | `calc` |  | Terminal | Calculates a sum | `calc 12*7+3` | core worker |
 | `cls` | clear | Terminal | Clears the screen | `cls` | core worker |
@@ -77,7 +77,7 @@ Type `help <command>` in XZvac for details.
 | `head` |  | Files | Shows the first lines of a file | `head [-n 20] <file>` | lazy chunk |
 | `hexdump` |  | Files | Prints bytes as hex rows in the terminal | `hexdump <file> [offset] [length]` | lazy chunk |
 | `link` |  | Files | Gives a file a second name sharing the same bytes | `link <file> <new name>` | lazy chunk |
-| `scan` |  | Files | Lists binary structure findings (Tier 1 and Tier 2) | `scan [--all] <file>` | lazy chunk |
+| `scan` |  | Files | Lists binary structure findings (Tier 1 and Tier 2) | `scan [--all] [--json] <file>` | lazy chunk |
 | `sort` |  | Files | Sorts the lines of a text file | `sort [-r] [-n] <file>` | lazy chunk |
 | `stat` |  | Files | Shows every inode field, including blob ID | `stat <path>` | lazy chunk |
 | `strings` |  | Files | Lists strings in a file | `strings <file> [-n 4]` | lazy chunk |
@@ -114,4 +114,3 @@ Type `help <command>` in XZvac for details.
 | `debug` |  | Developer | Turns developer mode on or off | `debug on\|off` | lazy chunk |
 | `eval` |  | Developer | Runs JavaScript in a disposable worker (needs debug on) | `eval <js>` | lazy chunk |
 | `replay` |  | Developer | Runs a script file, one command per line | `replay script.xzc` | lazy chunk |
-

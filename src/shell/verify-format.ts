@@ -66,6 +66,9 @@ export interface VerifyFs {
   journalCorrupt: boolean;
   hashesChecked: number;
   hashesFailed: string[];
+  deepBlobsChecked: number;
+  deepBlobFailures: string[];
+  snapshotBad: string[];
   settingsKeys: number;
   lastAppliedSeq: number | null;
 }
@@ -91,8 +94,20 @@ export interface VerifyRequest {
   controlled?: boolean;
   pageLoaded?: number;
   pageFailures?: string[];
-  /** Read blobs that have a recorded SHA-256 and compare it (default true). */
+  /** Hash every referenced live/snapshot blob and validate snapshot metadata (default true). */
   deep?: boolean;
+}
+
+/** Lightweight offline-cache check for the freshness badge. */
+export interface AssetFreshness {
+  version: string | null;
+  cacheName: string | null;
+  cacheActive: boolean;
+  controlled: boolean;
+  total: number;
+  cached: number;
+  missing: number;
+  stale: boolean;
 }
 
 /** One run of text in a BIOS frame, coloured by VGA palette index (0-15). */
@@ -137,6 +152,10 @@ export interface VerifyHost {
   requestPersistence(): Promise<boolean>;
   /** Delete all filesystem data and start a new slate; the page reloads afterwards. */
   wipeAll(): Promise<void>;
+  /** Pick a text file on the page and return its contents (null when cancelled). */
+  importTextFile(accept: string): Promise<string | null>;
+  /** Download a generated text file from the page. */
+  exportTextFile(name: string, text: string, mime?: string): void;
 }
 
 export type BiosMode = 'full' | 'quick' | 'setup';
@@ -170,6 +189,7 @@ export interface VerifyWorkerApi {
   verify(input?: VerifyRequest): Promise<VerifyReport>;
   runChecks(): Promise<CheckResult[]>;
   runBios(req: BiosRequest, host: VerifyHost): Promise<BiosResult>;
+  freshness(input?: { baseUrl?: string; controlled?: boolean }): Promise<AssetFreshness>;
 }
 
 export function summarize(results: Array<{ status: Status }>): VerifyCounts {

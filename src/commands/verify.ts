@@ -8,10 +8,11 @@ import { writeVfsText } from './check';
 export default {
   async run(ctx: Ctx): Promise<number> {
     const asJson = ctx.args.flags.json === true;
+    const deep = ctx.args.flags.deep === true;
     const outFlag = typeof ctx.args.flags.out === 'string' ? ctx.args.flags.out : undefined;
     let report;
     try {
-      report = await ctx.ui.runVerify();
+      report = await ctx.ui.runVerify(deep);
     } catch (e) {
       throw new CliError(`The verify worker could not run: ${(e as Error)?.message ?? String(e)}`);
     }

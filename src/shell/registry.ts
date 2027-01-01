@@ -291,9 +291,9 @@ export const manifest: Meta[] = [
   {
     name: 'verify', tier: 'beginner', group: 'System', listed: true, label: 'Check files, assets and storage',
     summary: 'Verifies the app, every fetched file and all filesystem data',
-    usage: 'verify [--json] [--out file]',
-    note: "Runs in the independent verify worker: browser checks, every precached file, the index, blobs, checkpoints and the journal. 'check' runs only the browser checks.",
-    flags: { json: 'bool', out: 'string' },
+    usage: 'verify [--deep] [--json] [--out file]',
+    note: "Runs in the independent verify worker: browser checks, every precached file, the index, blobs, checkpoints and the journal. --deep hashes every referenced blob and validates checkpoint metadata. 'check' runs only the browser checks.",
+    flags: { json: 'bool', deep: 'bool', out: 'string' },
     load: () => import('../commands/verify'),
   },
   {
@@ -421,7 +421,7 @@ export const manifest: Meta[] = [
   { name: 'hash', tier: 'advanced', group: 'Files', summary: 'Computes SHA-256 of a file on demand', usage: 'hash <file>', load: () => import('../commands/advanced/hash') },
   { name: 'hexdump', tier: 'advanced', group: 'Files', summary: 'Prints bytes as hex rows in the terminal', usage: 'hexdump <file> [offset] [length]', load: () => import('../commands/advanced/hexdump') },
   { name: 'strings', tier: 'advanced', group: 'Files', summary: 'Lists strings in a file', usage: 'strings <file> [-n 4]', flags: { n: 'number' }, load: () => import('../commands/advanced/strings') },
-  { name: 'scan', tier: 'advanced', group: 'Files', summary: 'Lists binary structure findings (Tier 1 and Tier 2)', usage: 'scan [--all] <file>', flags: { all: 'bool' }, load: () => import('../commands/advanced/scan') },
+  { name: 'scan', tier: 'advanced', group: 'Files', summary: 'Lists binary structure findings (Tier 1 and Tier 2)', usage: 'scan [--all] [--json] <file>', flags: { all: 'bool', json: 'bool' }, load: () => import('../commands/advanced/scan') },
   { name: 'entropy', tier: 'advanced', group: 'Files', summary: 'Draws a small text entropy graph', usage: 'entropy <file>', load: () => import('../commands/advanced/entropy') },
   { name: 'carve', tier: 'advanced', group: 'Files', summary: 'Copies a byte range into a new XZvac file', usage: 'carve <file> <offset> <length> <out>', flags: { y: 'bool' }, load: () => import('../commands/advanced/carve') },
   { name: 'dupes', tier: 'advanced', group: 'Files', summary: 'Finds duplicate files by size, head and full hash', usage: 'dupes [folder]', load: () => import('../commands/advanced/dupes') },

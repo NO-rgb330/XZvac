@@ -22,6 +22,8 @@ export interface PromptBufferState {
 export interface NotepadController extends ToolController {
   /** Current buffer; null when nothing is open. */
   promptState(): PromptBufferState | null;
+  /** Replace the open buffer's text (used by the Prompt Builder hunk revert); false when the buffer/path is unavailable. */
+  applyBufferText(path: string, text: string): boolean;
 }
 
 /** Hex Analyser tab loaded lazily by the workspace. */

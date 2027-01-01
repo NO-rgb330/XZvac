@@ -14,6 +14,8 @@ export interface ScanOptions {
   limit?: number;
   chunkSize?: number;
   signatures?: readonly Signature[];
+  /** Extra custom signatures appended to the selected/default list. */
+  extraSignatures?: readonly Signature[];
   onProgress?: (done: number, total: number, count: number) => void;
   cancelled?: () => boolean;
 }
@@ -31,7 +33,7 @@ export const MAX_FINDINGS = 10_000;
 const DEFAULT_CHUNK = 2 * 1024 * 1024;
 
 export async function scanSignatures(source: ByteSource, opts: ScanOptions = {}): Promise<SignaturesOutcome> {
-  const signatures = (opts.signatures ?? ALL_SIGNATURES).filter((s) => s.magic.length > 0);
+  const signatures = [...(opts.signatures ?? ALL_SIGNATURES), ...(opts.extraSignatures ?? [])].filter((s) => s.magic.length > 0);
   const byFirst = new Map<number, Signature[]>();
   let maxSpan = 1;
   for (const sig of signatures) {

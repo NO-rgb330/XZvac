@@ -16,7 +16,25 @@ export default {
       ctx.out('Entropy: the file is empty (0 bytes).\n');
       return 0;
     }
-    const res = await computeEntropyMap(new BlobSource(file), { bins: 32 });
+    let lastProgress = 0;
+    let res;
+    try {
+      res = await computeEntropyMap(new BlobSource(file), {
+        bins: 32,
+        cancelled: () => ctx.signal.aborted,
+        onProgress: (done, total) => {
+          if (total < 1024 * 1024) return;
+          const now = Date.now();
+          if (done >= total || now - lastProgress >= 100) {
+            lastProgress = now;
+            ctx.ui.progress(0, done, total, 'Entropy');
+          }
+        },
+      });
+    } finally {
+      ctx.ui.progress(0, -1, 0, '');
+    }
+    if (ctx.signal.aborted) throw new DOMException('Cancelled.', 'AbortError');
     ctx.out(formatEntropyGraph(res.map, file.size));
     return 0;
   },

@@ -37,6 +37,8 @@ export interface StoredSnapshot {
   message: string;
   at: number;
   files: Record<string, { blobId: string; size: number; mime: string }>;
+  /** Absolute /home/user paths included by a partial checkpoint; absent for full checkpoints. */
+  scope?: string[];
 }
 
 export const ROOT_ID = 'root';

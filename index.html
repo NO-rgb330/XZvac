@@ -45,6 +45,10 @@
     #tab-menu small { color:#a8a8a8; font-size:16px; }
     #tab-menu button:hover small, #tab-menu button:focus-visible small { color:#dbe6f5; }
     #uploads-badge { margin-left:auto; flex:none; align-self:center; padding:2px 6px; background:#c50f1f; color:#ffffff; font:16px/1 var(--vga); }
+#offline-badge { flex:none; align-self:center; margin-left:6px; padding:2px 6px; border:1px solid #444444; background:#101010; color:#9a9a9a; font:16px/1 var(--vga); cursor:default; }
+#offline-badge.ok { border-color:#2f5d42; color:#7ec699; }
+#offline-badge.warn { border-color:#6b571c; color:#ffd75e; }
+#offline-badge.bad { border-color:#6b2429; color:#e06c75; }
 
     #screen { position:relative; flex:1; min-height:0; background:var(--bg); }
     .tab-panel { position:absolute; inset:0; }
@@ -130,6 +134,12 @@
     .tool-item.active { background:#2b579a; color:#ffffff; }
     .tool-item small { color:#8f8f8f; font-size:16px; }
     .tool-item.active small { color:#d6e2f5; }
+.sm-snap-row { display:flex; align-items:stretch; gap:4px; }
+.sm-snap-row .tool-item { flex:1; min-width:0; }
+.sm-restore-btn { flex:none; align-self:center; padding:3px 5px; font:14px/1 var(--vga); background:#1a1a1a; color:#dddddd; border:1px solid #444444; cursor:pointer; }
+.sm-restore-btn:hover { background:#2d2d2d; color:#ffffff; }
+.sm-restore-box { flex:none; padding:6px 8px; border-top:1px solid #2a2a2a; background:#0c0c0c; display:flex; flex-direction:column; gap:4px; }
+.sm-restore-box input { width:100%; box-sizing:border-box; padding:3px 5px; background:#0c0c0c; color:#eeeeee; border:1px solid #444444; font:14px/1.2 var(--vga); }
     .tool-empty { padding:12px 10px; color:#8f8f8f; font:16px/1.35 var(--vga); }
     .tool-main { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; }
     .mini, .tb-btn { border:1px solid #555555; background:#1a1a1a; color:#dddddd; font:16px/1.1 var(--vga); padding:4px 10px; cursor:default; }
@@ -172,6 +182,14 @@
     .np-bar .np-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .np-bar button { width:36px; height:34px; border:0; background:transparent; color:#000000; font:16px/1 var(--vga); }
     .np-bar button:hover { background:#e81123; color:#ffffff; }
+.np-tabs { display:flex; align-items:stretch; gap:2px; flex:none; padding:3px 4px 0 4px; background:#0c0c0c; border-bottom:1px solid #2a2a2a; overflow-x:auto; }
+.np-tab { display:flex; align-items:center; max-width:220px; background:#141414; border:1px solid #2a2a2a; border-bottom:0; color:#bdbdbd; }
+.np-tab.active { background:#0c0c0c; color:#ffffff; border-color:#555555; }
+.np-tab-main { border:0; background:transparent; color:inherit; font:14px/1.1 var(--vga); padding:4px 7px; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
+.np-tab-close { border:0; background:transparent; color:#9a9a9a; font:14px/1 var(--vga); padding:4px 5px; cursor:pointer; }
+.np-tab-close:hover { background:#c50f1f; color:#ffffff; }
+.np-tab-add, .np-tab-open { flex:none; border:1px solid #333333; background:#141414; color:#cfcfcf; font:14px/1.1 var(--vga); padding:3px 7px; cursor:pointer; }
+.np-tab-add:hover, .np-tab-open:hover { background:#2d2d2d; color:#ffffff; }
     #np-text { flex:1; resize:none; border:0; outline:0; background:#0c0c0c; color:#cccccc; padding:8px 10px; font:16px/1.25 var(--vga); tab-size:4; white-space:pre; overflow:auto; caret-color:#ffffff; }
     .np-foot { display:flex; gap:16px; padding:5px 10px; background:#101010; border-top:1px solid #2a2a2a; color:#9a9a9a; font:16px/1.1 var(--vga); flex:none; }
     #np-ask { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); background:#101010; border:1px solid #ffffff; padding:14px 16px; font:16px/1.3 var(--vga); min-width:400px; box-shadow:4px 4px 0 #000000; }
@@ -200,6 +218,7 @@
         </div>
       </div>
       <span id="uploads-badge" hidden>[uploads on]</span>
+      <span id="offline-badge" hidden title="Offline asset freshness"></span>
     </div>
     <div id="screen">
       <section id="tab-cmd" class="tab-panel" role="tabpanel" aria-label="Command Prompt">
@@ -235,11 +254,17 @@
             <div class="tool-side-head"><span>Checkpoints</span><button id="sm-refresh" class="mini" type="button">Refresh</button></div>
             <div id="sm-snaps" class="tool-list" role="listbox" aria-label="Checkpoints"></div>
             <div id="sm-empty" class="tool-empty">No checkpoints yet.</div>
+            <div class="sm-restore-box">
+              <label class="sm-label" for="sm-restore-target">Restore target (blank = whole checkpoint, or a file/folder path)</label>
+              <input id="sm-restore-target" type="text" placeholder="e.g. notes.txt or documents/" spellcheck="false" autocomplete="off">
+            </div>
           </aside>
           <div class="tool-main">
             <div class="tool-head"><span class="sm-title">Summariser</span><span id="sm-meta" class="sm-meta"></span><span class="spacer"></span><select id="sm-base" class="tb-btn" aria-label="Compare with" title="Compare with checkpoint"><option value="">Last checkpoint</option></select><button id="sm-prompt" class="tb-btn primary" type="button" title="Open the Context Prompt Builder">Prompt Builder</button><button id="sm-refresh2" class="tb-btn" type="button">Refresh</button></div>
             <pre id="sm-text" class="sm-text" tabindex="0" aria-label="Summary"></pre>
             <div class="sm-commit">
+              <label class="sm-label" for="sm-scope">Scope</label>
+              <select id="sm-scope" class="tb-btn" title="Capture every file or only one file/folder"><option value="">All files</option></select>
               <label class="sm-label" for="sm-message">Checkpoint message</label>
               <input id="sm-message" class="sm-input" type="text" maxlength="120" spellcheck="false" autocomplete="off" placeholder="What changed?">
               <button id="sm-save" class="tb-btn primary" type="button">Save checkpoint</button>
@@ -255,6 +280,7 @@
   <dialog id="preview" aria-label="Preview"></dialog>
   <div id="notepad" hidden role="dialog" aria-modal="true" aria-label="XZvac Notepad">
     <div class="np-bar"><span class="np-title" id="np-title">Untitled - XZvac Notepad</span><button id="np-close" aria-label="Close">x</button></div>
+    <div class="np-tabs" id="np-tabs" role="tablist" aria-label="Open documents"></div>
     <textarea id="np-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
     <div class="np-foot"><span id="np-mode">Ctrl+S Save&nbsp;&nbsp; Esc Close</span><span class="spacer"></span><span id="np-pos">Ln 1, Col 1</span><span id="np-enc">UTF-8</span><span id="np-eol">LF</span></div>
     <div id="np-ask" hidden>

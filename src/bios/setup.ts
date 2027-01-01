@@ -57,6 +57,8 @@ export interface SetupEnv {
   storage(): Promise<StorageView>;
   runChecks(): AsyncIterable<CheckResult>;
   wipeAll(): Promise<void>;
+  importText(accept: string): Promise<string | null>;
+  exportText(name: string, text: string, mime?: string): void | Promise<void>;
 }
 
 export interface SetupResult {
@@ -88,6 +90,8 @@ const PENDING_KEYS = Object.keys(DEFAULTS) as Array<keyof Pending>;
 type Item =
   | { kind: 'boot'; key: keyof Pending }
   | { kind: 'new-alias' }
+  | { kind: 'alias-import' }
+  | { kind: 'alias-export' }
   | { kind: 'alias'; name: string }
   | { kind: 'command'; cmd: BiosCommandInfo }
   | { kind: 'data'; id: 'persist' | 'backup' | 'fsck' | 'wipe' }
@@ -98,7 +102,7 @@ interface Prompt {
   hint: string;
   value: string;
   max: number;
-  purpose: 'alias-name' | 'alias-cmd' | 'alias-edit' | 'wipe';
+  purpose: 'alias-name' | 'alias-cmd' | 'alias-edit' | 'command-filter' | 'wipe';
   target?: string;
   error?: string | undefined;
 }
@@ -212,6 +216,7 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
   let helpOpen = false;
   let status = 'Enter chooses · ←→ switches tabs · F1 help · F10 saves and exits';
   let prompt: Prompt | undefined;
+  let cmdFilter = '';
   let exitAsk = false;
   let running = true;
   let wiped = false;
@@ -227,9 +232,19 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
       case 'Boot':
         return PENDING_KEYS.map((key) => ({ kind: 'boot', key }) as Item);
       case 'Alias':
-        return [{ kind: 'new-alias' }, ...aliasNames().map((name) => ({ kind: 'alias', name }) as Item)];
-      case 'Cmds':
-        return commands.map((cmd) => ({ kind: 'command', cmd }) as Item);
+        return [
+          { kind: 'new-alias' },
+          { kind: 'alias-import' },
+          { kind: 'alias-export' },
+          ...aliasNames().map((name) => ({ kind: 'alias', name }) as Item),
+        ];
+      case 'Cmds': {
+        const q = cmdFilter.trim().toLowerCase();
+        const shown = q
+          ? commands.filter((c) => c.name.includes(q) || c.aliases.some((a) => a.toLowerCase().includes(q)) || c.group.toLowerCase().includes(q) || c.summary.toLowerCase().includes(q))
+          : commands;
+        return shown.map((cmd) => ({ kind: 'command', cmd }) as Item);
+      }
       case 'Data':
         return [
           { kind: 'data', id: 'persist' },
@@ -406,20 +421,25 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
       if (!item) break;
       const yy = Y0 + 3 + i;
       if (item.kind === 'new-alias') row(c, yy, ' ► New alias...', idx === sel);
+      else if (item.kind === 'alias-import') row(c, yy, ' ► Import aliases and disabled list...', idx === sel);
+      else if (item.kind === 'alias-export') row(c, yy, ' ► Export aliases and disabled list...', idx === sel);
       else if (item.kind === 'alias') row(c, yy, `   ${padEnd(item.name, 14)} = ${aliases[item.name] ?? ''}`, idx === sel);
       drew++;
     }
     if (!drew) row(c, Y0 + 3, ' (no aliases yet)');
-    if (names.length > visible - 1) row(c, LAST_ROW - 0, `   showing ${Math.min(list.length, start + visible)} of ${list.length}`, false, DARKGRAY, bodyBg);
+    row(c, LAST_ROW - 1, '   I import - E export - N new - D delete', false, DARKGRAY, bodyBg);
+    if (names.length > visible - 3) row(c, LAST_ROW - 0, `   showing ${Math.min(list.length, start + visible)} of ${list.length}`, false, DARKGRAY, bodyBg);
   }
 
   function drawCommands(c: Canvas): void {
     const on = commands.filter((x) => !disabled.has(x.name)).length;
-    row(c, Y0, `Commands: ${on} on, ${disabled.size} off`);
+    const filterTxt = cmdFilter ? `  [filter: ${cmdFilter}]` : '  [/ to filter]';
+    row(c, Y0, `Commands: ${on} on, ${disabled.size} off${filterTxt}`);
     row(c, Y0 + 1, '──────────────────────────────────────────────');
     const visible = LAST_ROW - (Y0 + 3) + 1;
     const { list, start } = scrolledWindow('Cmds', visible);
     const sel = selection.Cmds;
+    let drew = 0;
     for (let i = 0; i < visible; i++) {
       const item = list[start + i];
       if (!item || item.kind !== 'command') continue;
@@ -428,7 +448,9 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
       const aliasTxt = cmd.aliases.length ? ` (${cmd.aliases.slice(0, 2).join(',')})` : '';
       const yy = Y0 + 3 + i;
       row(c, yy, ` [${off ? 'OFF' : 'ON '}] ${padEnd(cmd.name, 12)}${aliasTxt}${cmd.summary ? ` - ${cmd.summary}` : ''}`, start + i === sel);
+      drew++;
     }
+    if (!drew) row(c, Y0 + 3, ` (no commands match '${cmdFilter}')`);
   }
 
   function drawData(c: Canvas): void {
@@ -519,9 +541,9 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
       case 'Boot':
         return ['Boot Settings', '+/- or Enter changes', 'a value. F10 saves and', 'exits. F9 loads the', 'defaults.'];
       case 'Alias':
-        return ['Aliases', 'Make your own commands.', 'Enter edits, N creates,', 'D deletes. The alias runs', 'its command text plus', 'any arguments typed', 'after the alias name.'];
+        return ['Aliases', 'Make your own commands.', 'Enter edits, N creates,', 'D deletes, I imports', 'JSON, E exports JSON.', 'The alias runs its command', 'text plus any arguments', 'typed after the alias name.'];
       case 'Cmds':
-        return ['Commands', 'Enter toggles the', 'highlighted command.', 'F9 enables every', 'command. Disabled', 'commands refuse to run.', 'bios cannot be disabled.'];
+        return ['Commands', 'Enter toggles the', 'highlighted command.', '/ filters by name, alias,', 'group or summary.', 'F9 enables every', 'command. Disabled', 'commands refuse to run.', 'bios cannot be disabled.'];
       case 'Data':
         return ['Data & Security', 'Enter runs an item.', 'Persistence is up to', 'Chrome. Wipe deletes all', 'files, checkpoints,', 'settings and aliases and', 'starts a new slate.'];
       case 'Diag':
@@ -719,9 +741,139 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
     });
   }
 
+  function parseAliasMap(raw: unknown): { map: Record<string, string>; bad: number } {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an alias object');
+    const map: Record<string, string> = {};
+    let bad = 0;
+    for (const [k, v] of Object.entries(raw)) {
+      const name = k.trim().toLowerCase();
+      if (!ALIAS_NAME.test(name) || commandNames.has(name) || typeof v !== 'string') {
+        bad++;
+        continue;
+      }
+      const cmdText = v.replace(PRINTABLE_CONTROL, '').trim().slice(0, 160);
+      if (!cmdText) {
+        bad++;
+        continue;
+      }
+      map[name] = cmdText;
+    }
+    return { map, bad };
+  }
+
+  async function importAliasLists(): Promise<void> {
+    let text: string | null;
+    try {
+      text = await env.importText('.json,application/json');
+    } catch (e) {
+      status = `Import failed: ${errMsg(e)}`;
+      return;
+    }
+    if (text === null) {
+      status = 'Import cancelled.';
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      status = 'Import failed: not valid JSON.';
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      status = 'Import failed: expected a JSON object.';
+      return;
+    }
+    const root = parsed as Record<string, unknown>;
+    let aliasesIn: Record<string, string> = {};
+    let badAliases = 0;
+    if (root.aliases !== undefined) {
+      try {
+        const parsedMap = parseAliasMap(root.aliases);
+        aliasesIn = parsedMap.map;
+        badAliases = parsedMap.bad;
+      } catch (e) {
+        status = `Import failed: ${errMsg(e)}`;
+        return;
+      }
+    }
+    const disabledIn = new Set<string>();
+    let badCommands = 0;
+    if (root.disabled !== undefined) {
+      if (!Array.isArray(root.disabled)) {
+        status = 'Import failed: disabled must be an array.';
+        return;
+      }
+      for (const item of root.disabled) {
+        if (typeof item !== 'string') {
+          badCommands++;
+          continue;
+        }
+        const name = item.trim().toLowerCase();
+        if (!commandNames.has(name) || name === 'bios') {
+          badCommands++;
+          continue;
+        }
+        disabledIn.add(name);
+      }
+    }
+    const nextAliases: Record<string, string> = { ...aliases };
+    let added = 0;
+    let updated = 0;
+    for (const [k, v] of Object.entries(aliasesIn)) {
+      if (k in nextAliases) {
+        if (nextAliases[k] !== v) updated++;
+      } else added++;
+      nextAliases[k] = v;
+    }
+    const nextDisabled = new Set<string>([...disabled, ...disabledIn]);
+    nextDisabled.delete('bios');
+    const disabledChanged = nextDisabled.size !== disabled.size || [...nextDisabled].some((x) => !disabled.has(x));
+    if (!added && !updated && !disabledChanged) {
+      status = `Nothing to import${badAliases + badCommands ? ` (${badAliases + badCommands} skipped).` : '.'}`;
+      return;
+    }
+    try {
+      if (added || updated) await env.saveSetting('aliases', nextAliases);
+      if (disabledChanged) await env.saveSetting('commands.disabled', [...nextDisabled].sort());
+    } catch (e) {
+      status = `Could not save: ${errMsg(e)}`;
+      return;
+    }
+    for (const k of Object.keys(aliases)) delete aliases[k];
+    Object.assign(aliases, nextAliases);
+    disabled.clear();
+    for (const x of nextDisabled) disabled.add(x);
+    selection.Alias = 0;
+    selection.Cmds = 0;
+    status = `Imported ${added} new and ${updated} updated aliases, ${disabledIn.size} disabled entries${badAliases + badCommands ? ` (${badAliases + badCommands} skipped)` : ''}.`;
+  }
+
+  async function exportAliasLists(): Promise<void> {
+    const payload = JSON.stringify(
+      { format: 'xzvac-bios-lists', version: 1, aliases: { ...aliases }, disabled: [...disabled].sort() },
+      null,
+      2,
+    ) + '\n';
+    try {
+      await env.exportText('xzvac-bios-lists.json', payload, 'application/json');
+      status = `Exported ${aliasNames().length} aliases and ${disabled.size} disabled commands.`;
+    } catch (e) {
+      status = `Export failed: ${errMsg(e)}`;
+    }
+  }
+
   async function submitPrompt(): Promise<void> {
     const p = prompt;
     if (!p) return;
+    if (p.purpose === 'command-filter') {
+      cmdFilter = p.value.replace(PRINTABLE_CONTROL, '').trim().slice(0, 32);
+      prompt = undefined;
+      selection.Cmds = 0;
+      scrolls.Cmds = 0;
+      status = cmdFilter ? `Showing commands matching '${cmdFilter}'.` : 'Command filter cleared.';
+      return;
+    }
     if (p.purpose === 'alias-name') {
       const name = p.value.trim().toLowerCase();
       if (!ALIAS_NAME.test(name)) {
@@ -764,7 +916,7 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
         return;
       }
       prompt = undefined;
-      selection.Alias = aliasNames().indexOf(name) + 1;
+      selection.Alias = aliasNames().indexOf(name) + 3;
       status = `Alias '${name}' saved: ${name} runs '${cmdText}'.`;
       return;
     }
@@ -903,6 +1055,24 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
       openNewAlias();
       return;
     }
+    if (t === 'Alias' && (key === 'i' || key === 'I')) {
+      await importAliasLists();
+      return;
+    }
+    if (t === 'Alias' && (key === 'e' || key === 'E')) {
+      await exportAliasLists();
+      return;
+    }
+    if (t === 'Cmds' && (key === '/' || key === '\x06')) {
+      openPrompt({
+        title: 'Filter commands',
+        hint: 'Type part of a command name, alias, group or summary.\nPress Enter to apply; clear the box to show every command.',
+        value: cmdFilter,
+        max: 32,
+        purpose: 'command-filter',
+      });
+      return;
+    }
     if (t === 'Alias' && (key === 'd' || key === 'D' || key === '\x1b[3~')) {
       const item = selectedItem();
       if (item?.kind === 'alias') {
@@ -911,7 +1081,7 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
         delete aliases[name];
         try {
           await saveAliases();
-          selection.Alias = Math.max(0, Math.min(aliasNames().length, selection.Alias - 1));
+          selection.Alias = Math.max(0, Math.min(aliasNames().length + 2, selection.Alias - 1));
           status = `Deleted alias '${name}'.`;
         } catch (e) {
           if (prev !== undefined) aliases[name] = prev;
@@ -931,6 +1101,14 @@ export async function runSetup(env: SetupEnv, opts: { theme?: Theme } = {}): Pro
       }
       if (item.kind === 'new-alias') {
         openNewAlias();
+        return;
+      }
+      if (item.kind === 'alias-import') {
+        await importAliasLists();
+        return;
+      }
+      if (item.kind === 'alias-export') {
+        await exportAliasLists();
         return;
       }
       if (item.kind === 'alias') {

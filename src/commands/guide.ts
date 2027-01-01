@@ -27,9 +27,11 @@ HOW TO READ THIS GUIDE
   and saved state live in this browser profile using OPFS (Origin Private
   File System) for blobs and IndexedDB for metadata, checkpoints and settings.
   After the first visit a service worker caches the app, so it boots and
-  works offline. It needs a real web origin (https:// or http://localhost);
-  opening index.html from disk will not work. Network requests are only
-  same-origin app asset fetches (and the optional 'ping' timing the app host).
+  works offline; the tab bar shows an Offline: fresh/stale/missing badge
+  from the verify worker's precache reader. It needs a real web origin
+  (https:// or http://localhost); opening index.html from disk will not work.
+  Network requests are only same-origin app asset fetches (and the optional
+  'ping' timing the app host).
   The AI-free tools are deterministic: the Summariser, Prompt Builder, review
   scanner and change rules use local code only. No model, inference service
   or third-party API is involved. Files are not encrypted at rest; anyone
@@ -192,8 +194,9 @@ HOW TO READ THIS GUIDE
 ==============================================================================
   notepad [file]      Open the classic overlay text editor (alias: edit).
                       Ctrl+S saves; Esc closes. Files over 2 MB open
-                      read-only with a clear notice. The overlay is separate
-                      from the full IDE tab.
+                      read-only. Tabs keep several documents open: + or
+                      Ctrl+T adds one, Open loads a file, and each tab keeps
+                      its own text and unsaved state. Separate from the IDE.
   nano <file>         Edit inside the terminal on an alternate screen.
                       Grapheme-aware buffer, undo/redo ranges and crash
                       drafts. Keys: Ctrl+O save, Ctrl+X exit, Ctrl+G help,
@@ -324,6 +327,8 @@ HOW TO READ THIS GUIDE
   Video set. Choose a kind, name, tick files, create or edit. Saved sets
   can be played, edited and deleted. Preferences (volume, loop, shuffle,
   speed, slideshow interval, mute, fit) and sets persist in localStorage.
+  PLAYLIST FILES: Import reads JSON sets or M3U/M3U8 (matching paths or
+  file names); Export writes all sets as JSON; Export M3U writes the queue.
 
 ==============================================================================
 8. THE SUMMARISER TAB AND DETERMINISTIC ENGINE
@@ -331,11 +336,13 @@ HOW TO READ THIS GUIDE
   Open with 'launch newtab summariser' or the '+' menu. It is 100% AI-free:
   no model, no inference, no network. It compares a checkpoint with the
   saved files or with the unsaved Notepad editor buffer, and lets you save
-  checkpoints. You can pick the base checkpoint in the tab, refresh, type a
-  checkpoint message and save. A Summariser run shows symbol-aware change
-  tables, possible issues (TODO/FIXME markers, debug leftovers, loose
-  equality, secrets, bracket balance, duplicate blocks, missing tests),
-  and a rule-built Conventional Commit suggestion.
+  checkpoints. You can pick the base checkpoint, refresh, type a message
+  and save. Scope can be All files or one file/folder: a partial checkpoint
+  records only that scope and comparisons stay inside it. Each checkpoint
+  has Restore; blank restores the whole checkpoint (or partial scope), or
+  type a file/folder path to restore only that path. A run shows symbols,
+  possible issues (TODO/FIXME, debug leftovers, loose equality, secrets,
+  brackets, duplicates, missing tests) and a suggested commit message.
   The v3 engine builds a source model per changed file and a workspace
   import/dependency graph with layers, cycles, frameworks, entry points and
   symbol references. It produces per-file intent, behaviour, API contract
@@ -391,6 +398,8 @@ HOW TO READ THIS GUIDE
   status, saves a checkpoint first, then applies everything or nothing.
   Only text files under C:\home\user are accepted; binary patches and
   renames are refused; every hunk must match exactly.
+  SINGLE-HUNK REVERT: each hunk has Revert hunk (writes its old side into
+  the saved file or IDE buffer, leaving other hunks alone) and Undo revert.
 
 ==============================================================================
 10. CHECKPOINTS, BACKUP, RESTORE, IMPORT AND SHARE
@@ -442,13 +451,13 @@ HOW TO READ THIS GUIDE
                       Setting verify.auto runs a silent background self-check
                       about 4.5 s after the prompt unless something breaks.
   verify              Same independent worker: checks browser features, every
-                      file in the service worker precache list (cache or
-                      network, including page-loaded resources) and all
-                      filesystem data: IndexedDB index, OPFS blobs/sizes,
-                      checkpoints, journal checksums and recorded SHA-256
-                      hashes. Reports problems, never repairs. --json; --out
-                      copies; latest report at C:\system\logs\verify.json.
-                      Use 'fsck --repair' for repairs. Non-zero exit on failure.
+                      precached file (cache or network) and filesystem data
+                      (IndexedDB, OPFS blobs/sizes, checkpoints, journal,
+                      recorded SHA-256). --deep hashes every referenced blob
+                      byte-for-byte and validates checkpoint metadata.
+                      Reports problems, never repairs. --json; --out copies;
+                      latest report at C:\system\logs\verify.json. Use
+                      'fsck --repair' for repairs. Non-zero exit on failure.
   bios [--quick] [--theme gray|blue]
                       Full-screen BIOS setup immediately (covers the whole
                       viewport including tab strip). --quick prints only the
@@ -459,10 +468,10 @@ HOW TO READ THIS GUIDE
                       sound, font size and verify.auto; F9 loads defaults;
                       F10 saves Boot settings and exits; Esc exits and asks
                       when settings changed. Alias creates, edits and deletes
-                      command aliases (expanded only at the command position;
-                      existing command names reserved; N new, D/Delete
-                      remove). Cmds turns commands on/off (disabled commands
-                      refuse to run; 'bios' cannot be disabled). Data shows
+                      command aliases (N new, D/Delete remove; I imports and
+                      E exports a JSON alias/disabled-command list). Cmds
+                      turns commands on/off ('bios' stays on; / filters by
+                      name, alias, group or summary). Data shows
                       storage, request persistence, backup, fsck and Wipe ALL
                       filesystem data (type WIPE; deletes files, checkpoints,
                       settings, aliases and disabled-command entries, then
