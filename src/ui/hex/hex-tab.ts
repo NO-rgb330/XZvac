@@ -8,7 +8,7 @@ import type { CoreApi, TabFileEntry } from '../../shell/protocol';
 import { formatBytes } from '../../shell/format';
 import type { ToolController } from '../tool';
 import { uploadsEnabled } from '../upload-gate';
-import { BlobSource, PagedSource, type ByteSource } from '../../hex/source';
+import { BlobSource, type ByteSource } from '../../hex/source';
 import { clampOffset, parseOffset } from '../../hex/offset';
 import { formatOffset, offsetDigits } from '../../hex/view';
 import type { HexSearchRequest, TextEncoding, NumberEndian } from '../../hex/search';
@@ -20,6 +20,7 @@ import { HexGrid, type HexSelection } from './grid';
 import type { HexMinimap, MapMode } from './minimap';
 import type { HexInspector } from './inspector';
 import type { DrawerTab, FindingsJob, HexDrawer, StringsJob } from './drawer';
+import type { HexToolsController, HexToolsHost } from './tools-types';
 import './hex.css';
 
 const HTML = `
@@ -40,7 +41,7 @@ const HTML = `
     <button id="hx-drawer-toggle" class="hx-btn" type="button" aria-pressed="false" title="Open or close the Strings drawer (D)">Strings</button>
     <button id="hx-insp-toggle" class="hx-btn" type="button" aria-pressed="true" title="Show or hide the Inspector (I)">Inspector</button>
     <button id="hx-contrast" class="hx-btn" type="button" aria-pressed="false" title="High-contrast byte colours">Contrast</button>
-    <span class="hx-badge" title="Files open read-only">Read-only</span>
+    <button id="hx-edit-badge" class="hx-badge" type="button" aria-pressed="false" title="Files open read-only; click for edit mode">Read-only</button>
   </div>
   <div class="hx-bar">
     <label class="hx-field" for="hx-goto">Go to</label>
@@ -51,6 +52,7 @@ const HTML = `
     <span class="hx-msg" id="hx-msg" role="status"></span>
     <span class="spacer"></span>
     <button id="hx-find-toggle" class="hx-btn" type="button" title="Find bytes, text or a number (Ctrl+F)">Find</button>
+    <button id="hx-tools-btn" class="hx-btn" type="button">Tools</button>
     <label class="hx-field" for="hx-copy-fmt">Copy as</label>
     <select id="hx-copy-fmt" class="hx-select" aria-label="Copy as format"><option value="hex">Hex (DE AD BE EF)</option><option value="plain">Plain (deadbeef)</option><option value="c">C array</option><option value="python">Python bytes</option><option value="base64">Base64</option><option value="text">Text</option></select>
     <button id="hx-copy-btn" class="hx-btn" type="button" title="Copy the selection (Ctrl+C)">Copy</button>
@@ -174,9 +176,18 @@ export class HexTab implements ToolController {
   private drawerOpen = false;
   private drawerTab: DrawerTab = 'strings';
   private fileName = '';
+  private readonly editBadge: HTMLButtonElement;
+  private tools: HexToolsController | undefined;
+  private toolsLoading = false;
+  private toolQueue: Array<(t: HexToolsController) => void> = [];
+  private baseSource: ByteSource | undefined;
+  private baseBlob: Blob | undefined;
+  private baseLength = 0;
+  private editMode = false;
+  private addressFormat: ((offset: number) => string) | undefined;
+  private findingsState: Finding[] = [];
 
   private source: ByteSource | undefined;
-  private paged: PagedSource | undefined;
   private blob: Blob | undefined;
   private path: string | undefined;
   private fileLength = 0;
@@ -249,6 +260,7 @@ export class HexTab implements ToolController {
     this.searchRunBtn = q<HTMLButtonElement>('hx-search-run');
     this.searchPrevBtn = q<HTMLButtonElement>('hx-search-prev');
     this.searchNextBtn = q<HTMLButtonElement>('hx-search-next');
+    this.editBadge = q<HTMLButtonElement>('hx-edit-badge');
 
     this.copyFmtSel.value = 'hex';
     this.applyInspectorWidth(this.loadInspectorWidth());
@@ -331,6 +343,8 @@ export class HexTab implements ToolController {
       if ([8, 16, 32].includes(value)) this.grid.setBytesPerRow(value);
     });
     q<HTMLButtonElement>('hx-copy-btn').addEventListener('click', () => void this.copySelection());
+    this.editBadge.addEventListener('click', () => this.whenTools((t) => t.toggleEditMode()));
+    q<HTMLButtonElement>('hx-tools-btn').addEventListener('click', () => this.whenTools());
     this.inspectorToggleBtn.addEventListener('click', () => this.toggleInspector());
     this.resizeEl.addEventListener('mousedown', (e) => this.startResize(e));
     this.mapModeSel.addEventListener('change', () => {
@@ -449,7 +463,35 @@ export class HexTab implements ToolController {
   }
 
   requestClose(): boolean {
-    return true;
+    return !this.tools || this.tools.confirmDiscard(true);
+  }
+
+  // ------------------------------------------------------------------ tools host
+
+  private whenTools(action?: (t: HexToolsController) => void): void {
+    if (!this.shutdownFlag && this.tools) {
+      if (action) action(this.tools);
+      else this.tools.open();
+      return;
+    }
+    this.toolQueue.push(action ?? ((t) => t.open()));
+    this.loadTools();
+  }
+
+  private loadTools(): void {
+    if (this.toolsLoading || this.shutdownFlag) return;
+    this.toolsLoading = true;
+    void import('./tools')
+      .then(({ createTools }) => {
+        this.toolsLoading = false;
+        if (this.shutdownFlag || this.tools) return;
+        const t = (this.tools = createTools(this as unknown as HexToolsHost));
+        for (const fn of this.toolQueue.splice(0)) fn(t);
+      })
+      .catch((e: unknown) => {
+        this.toolsLoading = false;
+        this.msg(`The Hex tools could not load: ${(e as Error)?.message ?? String(e)}`, true);
+      });
   }
 
   focus(): void {
@@ -460,6 +502,11 @@ export class HexTab implements ToolController {
     this.shutdownFlag = true;
     this.openSeq++;
     this.fileSeq++;
+    this.tools?.shutdown();
+    this.tools?.onFileClosed();
+    this.toolQueue = [];
+    this.tools = undefined;
+    this.toolsLoading = false;
     this.cancelSearch(false);
     this.searchSeq++;
     this.matchIndex = -1;
@@ -481,8 +528,11 @@ export class HexTab implements ToolController {
     this.mapWorker?.terminate();
     this.mapWorker = undefined;
     this.blob = undefined;
-    this.paged?.invalidate();
-    this.paged = undefined;
+    this.baseBlob = undefined;
+    this.baseSource = undefined;
+    this.baseLength = 0;
+    this.addressFormat = undefined;
+    this.findingsState = [];
     this.source = undefined;
     this.path = undefined;
     this.fileName = '';
@@ -514,6 +564,7 @@ export class HexTab implements ToolController {
   // ------------------------------------------------------------------ opening files
 
   async openPath(path: string, offset?: number): Promise<void> {
+    if (this.tools && !this.tools.confirmDiscard(false)) return;
     const seq = ++this.openSeq;
     this.msg(`Opening ${path.slice(path.lastIndexOf('/') + 1)}...`);
     try {
@@ -531,6 +582,7 @@ export class HexTab implements ToolController {
   }
 
   private openExternal(file: File): void {
+    if (this.tools && !this.tools.confirmDiscard(false)) return;
     this.openSeq++;
     this.loadBlob(file, file.name, undefined, undefined);
   }
@@ -551,20 +603,27 @@ export class HexTab implements ToolController {
     this.cancelStringsJob();
     this.cancelFindingsJob();
     this.grid.setAnnotations([]);
+    this.grid.setModifiedRanges([]);
+    this.findingsState = [];
+    this.addressFormat = undefined;
+    this.grid.setAddressColumn(false, undefined);
+    this.tools?.onFileClosed();
     this.blob = blob;
     this.path = path;
     this.fileName = name;
     this.fileLength = blob.size;
     const source = new BlobSource(blob);
-    const paged = new PagedSource(source);
     this.source = source;
-    this.paged = paged;
+    this.baseSource = source;
+    this.baseBlob = blob;
+    this.baseLength = blob.size;
     const bpr = Number(this.bprSel.value) || 16;
     const initial = offset === undefined ? 0 : clampOffset(offset, blob.size);
-    this.grid.setSource(paged, bpr, initial);
+    this.grid.setSource(source, bpr, initial);
     this.fileEl.textContent = name;
     this.fileEl.title = path ?? name;
     this.sizeEl.textContent = formatBytes(blob.size);
+    this.sizeEl.classList.remove('hx-len-changed');
     this.shaEl.textContent = 'SHA-256: ...';
     this.shaEl.title = 'SHA-256';
     this.emptyEl.hidden = blob.size > 0;
@@ -578,7 +637,9 @@ export class HexTab implements ToolController {
     this.ensureInspector();
     this.refreshInspector();
     this.withMinimap((m) => m.setFile(blob.size));
+    this.withMinimap((m) => m.setFindings([]));
     this.drawer?.setFile(blob.size, name, this.drawerOpen);
+    this.tools?.onFileOpened();
     const start = (): void => {
       if (seq === this.fileSeq && !this.shutdownFlag) this.startHash(blob, seq);
     };
@@ -801,7 +862,10 @@ export class HexTab implements ToolController {
         this.drawer = new HexDrawer(this.drawerEl, {
           startStrings: (minLength, onProgress) => this.startStringsJob(minLength, onProgress),
           startFindings: (align, onProgress) => this.startFindingsJob(align, onProgress),
-          onFindings: (findings) => this.withMinimap((m) => m.setFindings(findings)),
+          onFindings: (findings) => {
+            this.findingsState = findings;
+            this.withMinimap((m) => m.setFindings(findings));
+          },
           onShowFinding: (finding) => this.showFinding(finding),
           onCarve: (finding, suggestedEnd) => void this.carveFinding(finding, suggestedEnd),
           copy: (text) => this.copyText(text),
@@ -811,8 +875,14 @@ export class HexTab implements ToolController {
             this.msg(`Jumped to string at 0x${formatOffset(offset, offsetDigits(this.fileLength))}.`);
           },
           onClose: () => this.closeDrawer(),
+          formatAddress: (offset) => (this.addressFormat ? this.addressFormat(offset) : '—'),
+          onBookmark: (finding) => {
+            const length = Math.max(1, finding.length ?? finding.headerLength ?? 1);
+            this.whenTools((t) => t.addBookmarkRange(finding.offset, length, finding.type));
+          },
         });
         this.drawer.setFile(this.fileLength, this.fileName, false);
+        if (this.findingsState.length) this.drawer.restoreFindings(this.findingsState);
         if (this.drawerOpen) this.drawer.show(this.drawerTab);
       })
       .catch((e: unknown) => {
@@ -910,7 +980,12 @@ export class HexTab implements ToolController {
         this.inspector = new HexInspector(this.inspectorEl, {
           copy: (text) => this.copyText(text),
           msg: (text, err) => this.msg(text, err),
+          writeBytes: (offset, bytes) => {
+            if (!this.tools) return Promise.resolve({ ok: false, error: 'The Hex tools are still loading.' });
+            return this.tools.writeBytes(offset, bytes);
+          },
         });
+        this.inspector.setEditMode(this.editMode);
         this.refreshInspector();
       })
       .catch((e: unknown) => {
@@ -985,6 +1060,14 @@ export class HexTab implements ToolController {
       this.gotoInput.select();
       return;
     }
+    const onGrid = target === this.gridHost || this.gridHost.contains(target);
+    if (this.tools) {
+      if (this.tools.keyDown(e, typing, onGrid)) return;
+    } else if ((e.ctrlKey || e.metaKey) && key === 's') {
+      e.preventDefault();
+      this.whenTools((t) => void t.saveDefault());
+      return;
+    }
     if (e.key === 'F3') {
       e.preventDefault();
       this.nextMatch(e.shiftKey ? -1 : 1);
@@ -1014,8 +1097,16 @@ export class HexTab implements ToolController {
       } else if (!this.findbar.hidden && target && this.findbar.contains(target)) {
         e.preventDefault();
         this.closeFindbar();
+      } else if (!this.layerOpen() && this.grid.selection) {
+        e.preventDefault();
+        this.grid.clearSelection();
       }
     }
+  }
+
+  private layerOpen(): boolean {
+    const layer = this.wrapEl.querySelector('.hx-tools-layer') as HTMLElement | null;
+    return !!layer && !layer.hidden;
   }
 
   // ------------------------------------------------------------------ go to / cursor / selection
@@ -1028,6 +1119,13 @@ export class HexTab implements ToolController {
     const raw = this.gotoInput.value.trim();
     if (!raw) {
       this.msg('Type an offset first, for example 0x400, 64K, +32 or end-16.', true);
+      return;
+    }
+    if (raw.startsWith('@')) {
+      this.whenTools((t) => {
+        void t.goTo(raw);
+        this.grid.focus();
+      });
       return;
     }
     const parsed = parseOffset(raw, { length: this.fileLength, current: this.grid.cursorOffset });
@@ -1104,7 +1202,7 @@ export class HexTab implements ToolController {
   }
 
   private async copySelection(): Promise<void> {
-    if (!this.source || !this.paged) {
+    if (!this.source) {
       this.msg('Open a file first.', true);
       return;
     }
@@ -1115,14 +1213,14 @@ export class HexTab implements ToolController {
     const { CLIPBOARD_LIMIT, copyAsBlob, copyAsText, copyExtension } = await import('../../hex/copyas');
     try {
       if (count > CLIPBOARD_LIMIT) {
-        const blob = await copyAsBlob(this.paged, range.start, range.end + 1, format);
+        const blob = await copyAsBlob(this.source, range.start, range.end + 1, format);
         const digits = offsetDigits(this.fileLength);
         const name = `hex-${formatOffset(range.start, digits)}-${formatOffset(range.end, digits)}.${copyExtension(format)}`;
         this.downloadBlob(name, blob);
         this.msg(`Selection is ${formatBytes(count)} (over the 1 MB clipboard limit); downloaded ${name} instead.`);
         return;
       }
-      const bytes = await this.paged.read(range.start, range.end + 1);
+      const bytes = await this.source.read(range.start, range.end + 1);
       const text = copyAsText(bytes, format);
       const ok = await this.copyText(text);
       if (ok) this.msg(`Copied ${count} byte${count === 1 ? '' : 's'} as ${this.copyFmtSel.selectedOptions[0]?.textContent ?? format}.`);
@@ -1243,6 +1341,7 @@ export class HexTab implements ToolController {
           ? `Stopped at ${res.matches.length.toLocaleString('en-US')} matches (limit); scanned ${formatBytes(res.scanned)}.`
           : '';
         this.updateMatchUi();
+        this.tools?.previewReplace();
         if (this.matches.length) {
           this.selectMatch(0);
           this.msg(`Found ${this.matches.length.toLocaleString('en-US')} match${this.matches.length === 1 ? '' : 'es'}${res.truncated ? ' (limit reached)' : ''}.`);

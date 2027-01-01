@@ -248,6 +248,49 @@ export async function tabSaveBinary(vfs: Vfs | null, path: string, blob: Blob): 
   }
 }
 
+/** Create a new file in XZvac from a Blob; never overwrites an existing file. */
+export async function tabSaveBinaryAs(
+  vfs: Vfs | null,
+  dirPath: string | undefined,
+  name: string,
+  blob: Blob,
+): Promise<TabSaveBinary> {
+  if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
+  if (!(blob instanceof Blob)) return { ok: false, error: 'The new file content is not readable.' };
+  const clean = (name ?? '').trim();
+  if (!clean) return { ok: false, error: 'Type a file name first.' };
+  if (!validName(clean)) {
+    return { ok: false, error: "That name can't be used. Avoid \\ / : * ? \" < > | and keep it under 255 characters." };
+  }
+  const home = homeDir(vfs);
+  if (!home) return { ok: false, error: 'The home folder is missing.' };
+  let targetDir = home;
+  if (dirPath) {
+    if (typeof dirPath !== 'string' || !dirPath.startsWith(HOME_DIR) || dirPath.includes('..') || dirPath.includes('\\') || dirPath.includes('\0')) {
+      return { ok: false, error: 'That folder is outside your home folder.' };
+    }
+    const dirNode = dirPath === HOME_DIR ? home : vfs.tree.lookup(dirPath);
+    if (!dirNode) return { ok: false, error: `No folder called '${dirPath.replace(/^\/home\/user\/?/, '')}'.` };
+    if (dirNode.type !== 'dir') return { ok: false, error: `'${dirNode.name}' is a file, not a folder.` };
+    targetDir = dirNode;
+  }
+  if (vfs.tree.childByName(targetDir.id, clean)) {
+    return { ok: false, error: `A file called '${clean}' already exists. Choose another name to keep the original.` };
+  }
+  try {
+    const created = await vfs.writeNewFile({
+      dirId: targetDir.id,
+      name: clean,
+      source: blob,
+      mime: blob.type || 'application/octet-stream',
+    });
+    await vfs.flush().catch(() => undefined);
+    return { ok: true, path: vfs.tree.pathOf(created.id), name: created.name, size: created.size };
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? 'The file could not be saved.' };
+  }
+}
+
 export async function tabCommit(vfs: Vfs | null, message: string): Promise<TabCommitResult> {
   if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
   const msg = (message ?? '').replace(/\s+/g, ' ').trim();

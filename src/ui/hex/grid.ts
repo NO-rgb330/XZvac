@@ -43,6 +43,7 @@ export interface HexGridEvents {
 interface RowCells {
   el: HTMLDivElement;
   off: HTMLSpanElement;
+  addr: HTMLSpanElement;
   hex: HTMLSpanElement[];
   text: HTMLSpanElement[];
 }
@@ -82,6 +83,9 @@ export class HexGrid {
   private jumpHistory: number[] = [];
   private jumpIndex = -1;
   private annotations: GridAnnotation[] = [];
+  private modified: Array<{ start: number; end: number }> = [];
+  private addressVisible = false;
+  private addressOf: ((offset: number) => string) | undefined;
 
   constructor(host: HTMLElement, private readonly events: HexGridEvents) {
     this.host = host;
@@ -249,6 +253,52 @@ export class HexGrid {
     if (!annotations.length) this.host.removeAttribute('title');
   }
 
+  /** Highlight edited byte ranges (current document offsets). */
+  setModifiedRanges(ranges: Array<{ start: number; end: number }>): void {
+    this.modified = ranges;
+    this.applyModified();
+  }
+
+  /** Show or hide the optional address column; the formatter comes from the address map. */
+  setAddressColumn(visible: boolean, format?: (offset: number) => string): void {
+    this.addressVisible = visible;
+    this.addressOf = format;
+    this.host.classList.toggle('hx-show-addr', visible);
+    this.render();
+  }
+
+  /**
+   * Point the grid at changed content without resetting scroll history or focus.
+   * Used after edits and undo/redo where only the length and bytes changed.
+   */
+  updateContent(source: ByteSource | undefined, length: number, cursor = this.cursor): void {
+    if (this.destroyed) return;
+    this.source = source;
+    this.fileLength = length;
+    this.rowCount = hexRowCount(length, this.bytesPerRow);
+    this.cursor = clampOffset(cursor, length);
+    if (this.selectionAnchor !== undefined) this.selectionAnchor = clampOffset(this.selectionAnchor, length);
+    if (!this.jumpHistory.length) this.jumpHistory = [this.cursor];
+    this.jumpIndex = Math.min(this.jumpIndex, this.jumpHistory.length - 1);
+    this.layout();
+    this.syncScroll();
+    this.render();
+    this.emitCursor();
+    this.emitSelection();
+  }
+
+  /** Enable or disable keyboard byte entry styling. */
+  setEditMode(on: boolean): void {
+    this.host.classList.toggle('hx-edit-mode', on);
+  }
+
+  /** Move the cursor without adding a jump-history entry (used after typing a byte). */
+  moveCursor(offset: number): void {
+    if (this.destroyed) return;
+    this.selectionAnchor = undefined;
+    this.setCursor(clampOffset(offset, this.fileLength));
+  }
+
   focus(): void {
     if (!this.destroyed) this.host.focus();
   }
@@ -309,6 +359,8 @@ export class HexGrid {
       el.className = 'hx-row';
       const off = document.createElement('span');
       off.className = 'hx-off';
+      const addr = document.createElement('span');
+      addr.className = 'hx-addr';
       const hexWrap = document.createElement('span');
       hexWrap.className = 'hx-hex';
       const textWrap = document.createElement('span');
@@ -327,9 +379,9 @@ export class HexGrid {
         textWrap.append(t);
         text.push(t);
       }
-      el.append(off, hexWrap, textWrap);
+      el.append(off, addr, hexWrap, textWrap);
       frag.append(el);
-      pool.push({ el, off, hex, text });
+      pool.push({ el, off, addr, hex, text });
     }
     this.rowsEl.replaceChildren(frag);
     this.rowPool = pool;
@@ -365,6 +417,7 @@ export class HexGrid {
       row.el.hidden = false;
       const base = rowIndex * this.bytesPerRow;
       row.off.textContent = formatOffset(base, digits);
+      row.addr.textContent = this.addressVisible && this.addressOf ? this.addressOf(base) : '';
       for (let col = 0; col < this.bytesPerRow; col++) {
         const byteIndex = base + col;
         const h = row.hex[col]!;
@@ -386,6 +439,7 @@ export class HexGrid {
     }
     this.applySelection();
     this.applyAnnotations();
+    this.applyModified();
     this.host.dataset.topRow = String(this.topRow);
     this.host.dataset.cursor = String(this.cursor);
     this.events.onView(
@@ -421,6 +475,7 @@ export class HexGrid {
         }
         this.applySelection();
         this.applyAnnotations();
+        this.applyModified();
       },
       (error: unknown) => {
         if (token !== this.renderToken || this.destroyed) return;
@@ -474,6 +529,41 @@ export class HexGrid {
           cell.classList.toggle('hx-field-1', n === 1);
           cell.classList.toggle('hx-field-2', n === 2);
         }
+      }
+    }
+  }
+
+  private applyModified(): void {
+    if (!this.modified.length) {
+      for (const row of this.rowPool) {
+        for (let col = 0; col < this.bytesPerRow; col++) {
+          row.hex[col]?.classList.remove('hx-mod');
+          row.text[col]?.classList.remove('hx-mod');
+        }
+      }
+      return;
+    }
+    const isMod = (idx: number): boolean => {
+      let lo = 0;
+      let hi = this.modified.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const r = this.modified[mid]!;
+        if (idx < r.start) hi = mid - 1;
+        else if (idx >= r.end) lo = mid + 1;
+        else return true;
+      }
+      return false;
+    };
+    const pool = this.rowPool;
+    for (let i = 0; i < pool.length; i++) {
+      const row = pool[i]!;
+      if (row.el.hidden) continue;
+      const base = (this.topRow + i) * this.bytesPerRow;
+      for (let col = 0; col < this.bytesPerRow; col++) {
+        const on = base + col < this.fileLength && isMod(base + col);
+        row.hex[col]!.classList.toggle('hx-mod', on);
+        row.text[col]!.classList.toggle('hx-mod', on);
       }
     }
   }

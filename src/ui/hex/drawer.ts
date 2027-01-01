@@ -47,6 +47,12 @@ export interface HexDrawerCallbacks {
   copy(text: string): Promise<boolean>;
   onJump(offset: number, length: number): void;
   onClose(): void;
+  /** Format a file offset as a load address (or the em dash when unmapped). */
+  formatAddress?(offset: number): string;
+  /** Bookmark a finding's range. */
+  onBookmark?(finding: Finding): void;
+  /** Export the current low-confidence setting or findings list when restored. */
+  restoredFindings?(): Finding[];
 }
 
 const HTML = `
@@ -81,13 +87,14 @@ const HTML = `
     <span id="hx-sig-status" class="hx-meta hx-str-status" role="status"></span>
     <span class="spacer"></span>
     <button id="hx-sig-copy" class="hx-btn" type="button" disabled>Copy details</button>
+    <button id="hx-sig-bookmark" class="hx-btn" type="button" disabled title="Bookmark this finding's range (Ctrl+B)">Bookmark</button>
     <button id="hx-sig-carve" class="hx-btn" type="button" disabled>Carve</button>
     <button id="hx-sig-json" class="hx-btn" type="button">Export JSON</button>
     <button id="hx-sig-csv" class="hx-btn" type="button">Export CSV</button>
   </div>
   <div class="hx-str-wrap">
     <table class="hx-find-table">
-      <thead><tr><th>Offset</th><th>End</th><th>Size</th><th>Type</th><th>Confidence</th><th>Details</th></tr></thead>
+      <thead><tr><th>Offset</th><th>Address</th><th>End</th><th>Size</th><th>Type</th><th>Confidence</th><th>Details</th></tr></thead>
       <tbody id="hx-sig-rows"></tbody>
     </table>
     <div id="hx-sig-empty" class="hx-empty">Click Scan to look for known binary structures.</div>
@@ -176,6 +183,7 @@ export class HexDrawer {
   private readonly sigPrevBtn: HTMLButtonElement;
   private readonly sigNextBtn: HTMLButtonElement;
   private readonly sigCopyBtn: HTMLButtonElement;
+  private readonly sigBookmarkBtn: HTMLButtonElement;
   private readonly sigCarveBtn: HTMLButtonElement;
 
   private activeTab: DrawerTab = 'strings';
@@ -247,6 +255,7 @@ export class HexDrawer {
     this.sigPrevBtn = q<HTMLButtonElement>('hx-sig-prev');
     this.sigNextBtn = q<HTMLButtonElement>('hx-sig-next');
     this.sigCopyBtn = q<HTMLButtonElement>('hx-sig-copy');
+    this.sigBookmarkBtn = q<HTMLButtonElement>('hx-sig-bookmark');
     this.sigCarveBtn = q<HTMLButtonElement>('hx-sig-carve');
     hideLabel(this.emptyEl);
     hideLabel(this.sigEmptyEl);
@@ -271,6 +280,9 @@ export class HexDrawer {
       }
     });
     this.sigCopyBtn.addEventListener('click', () => this.copyFindingDetails());
+    this.sigBookmarkBtn.addEventListener('click', () => {
+      if (this.findingSelected) this.callbacks.onBookmark?.(this.findingSelected);
+    });
     this.sigCarveBtn.addEventListener('click', () => this.carveSelected());
     q<HTMLButtonElement>('hx-sig-json').addEventListener('click', () => this.exportFindings('json'));
     q<HTMLButtonElement>('hx-sig-csv').addEventListener('click', () => this.exportFindings('csv'));
@@ -379,6 +391,33 @@ export class HexDrawer {
       if (this.activeTab === 'findings') this.startFindingsScan();
       else this.startScan();
     }
+  }
+
+  /** Format an offset as an address for the Address columns. */
+  private addressText(offset: number): string {
+    return this.callbacks.formatAddress?.(offset) ?? '—';
+  }
+
+  /** Refresh rows after the address mapping or show-address setting changed. */
+  refreshAddresses(): void {
+    if (!this.scanning) this.render();
+    if (!this.findingsScanning) this.renderFindings();
+  }
+
+  /** Load findings from a session file without rescanning (metadata only). */
+  restoreFindings(findings: Finding[]): void {
+    if (this.findingsScanning) return;
+    this.findings = findings.map((f) => ({ ...f, reasons: [...f.reasons] }));
+    this.findingsScanned = true;
+    this.findingSelected = undefined;
+    this.findingPage = 0;
+    this.sigFilterInput.value = '';
+    this.applyFindingFilters();
+  }
+
+  /** Current findings (for saving a session). */
+  currentFindings(): Finding[] {
+    return this.findings.map((f) => ({ ...f }));
   }
 
   /** Called after the drawer becomes visible, optionally switching tab first. */
@@ -563,6 +602,7 @@ export class HexDrawer {
       this.sigPrevBtn.disabled = true;
       this.sigNextBtn.disabled = true;
       this.sigCopyBtn.disabled = true;
+      this.sigBookmarkBtn.disabled = true;
       this.sigCarveBtn.disabled = true;
       return;
     }
@@ -577,6 +617,7 @@ export class HexDrawer {
     this.sigPageEl.textContent = total ? `${start + 1}-${end} of ${total}` : '0 / 0';
     const selectedVisible = this.findingSelected !== undefined && this.filteredFindings.includes(this.findingSelected);
     this.sigCopyBtn.disabled = !selectedVisible;
+    this.sigBookmarkBtn.disabled = !selectedVisible;
     this.sigCarveBtn.disabled = !selectedVisible;
     this.sigRowsEl.replaceChildren();
     if (!total) {
@@ -609,6 +650,7 @@ export class HexDrawer {
       tr.title = 'Click to jump to this structure';
       tr.append(
         cell(formatOffset(f.offset, digits)),
+        cell(this.addressText(f.offset)),
         cell(endOff === undefined ? '—' : formatOffset(endOff, digits)),
         cell(findingSize(f)),
         cell(typeText),
@@ -945,7 +987,7 @@ export class HexDrawer {
         return td;
       };
       const offsetText = formatOffset(s.offset, digits);
-      tr.append(cell(offsetText), cell('—'), cell(String(s.length)), cell(ENCODING_LABEL.get(s.encoding) ?? s.encoding), cell(CATEGORY_LABEL.get(s.category) ?? s.category));
+      tr.append(cell(offsetText), cell(this.addressText(s.offset)), cell(String(s.length)), cell(ENCODING_LABEL.get(s.encoding) ?? s.encoding), cell(CATEGORY_LABEL.get(s.category) ?? s.category));
       const textCell = document.createElement('td');
       textCell.className = 'hx-str-text';
       const key = this.keyFor(s);

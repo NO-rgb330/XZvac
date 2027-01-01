@@ -101,6 +101,14 @@ const SPLIT_GROUPS = [
     priority: 20,
   },
   {
+    // Lazy Hex tools chunk (edit/address/bookmarks/templates/session); loaded on
+    // demand from the Hex tab, so it is a lazy xz- runtime chunk, not a cmd- chunk.
+    name: 'xz-hex-tools',
+    test: /[\\/]src[\\/]ui[\\/]hex[\\/]tools\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
     name: 'xz-notepad',
     test: /[\\/]src[\\/]ui[\\/]notepad[\\/]/,
     includeDependenciesRecursively: false,

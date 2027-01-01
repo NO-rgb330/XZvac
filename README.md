@@ -117,7 +117,7 @@ is uploaded, and the app keeps working offline after the first visit.
     128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
-  - **Hex Analyser** (milestone 4, read-only) - opens any file in a virtualised hex grid
+  - **Hex Analyser** (milestones 1-6) - opens any file in a virtualised hex grid
     without loading the whole file. Open with `hex <file> [offset]` (decimal, `0x` hex, or a
     suffix such as `64K`/`2M`), `launch newtab hex analyser`, the `+` menu, or **Open in Hex
     Analyser** in the IDE file tree. The toolbar shows file name, size, SHA-256 computed in a
@@ -179,9 +179,33 @@ is uploaded, and the app keeps working offline after the first visit.
     width/height, endian, contrast and map-mode preferences persist locally. Keyboard
     navigation also has Ctrl+Home/End, Alt+Left/Right jump history, Tab column switching
     and Ctrl+G/Go to expressions (`0x400`, `64K`, `2M`, `+32`, `-16`, `end`, `end-512`).
-    Milestone 4 is still read-only: byte editing/save, addresses, bookmarks/sessions/
-    templates, disassembly, diff and the `hexdump`/`strings`/`scan`/`entropy`/`carve`
-    commands come in later milestones.
+    **Editing** starts read-only: click the toolbar **Read-only** badge (or Edit mode in
+    Tools) to switch on deliberately. A piece table provides overwrite, insert, delete and
+    fill-selection with unlimited in-memory undo/redo (Ctrl+Z/Ctrl+Y); edited bytes are
+    highlighted in the grid and a length change is always visible. Insert/delete in a
+    firmware-looking image warns first because later offsets shift. Saving builds a new
+    Blob from original slices and changed pieces without copying the whole file: **Save as**
+    writes a new file in XZvac (original untouched), **Save over** asks first and replaces
+    the open file only if the write succeeds; Ctrl+S saves, a failed save keeps the edits,
+    and closing with unsaved edits asks first. Patches export/import as JSON `{offset, old,
+    new}` hunks (`xzvac-hex-patch`); applying verifies the old bytes first and changes
+    nothing on a mismatch. The Inspector gains edit mode with clickable bit buttons and
+    u8/i8/u16/i16/u32/i32 writes with range checks, and search adds Replace (same length by
+    default with a preview; length change is opt-in). **Tools** holds the address,
+    bookmark, template and session panels. ELF program headers (falling back to allocated
+    sections) or PE image base + sections give an address map; unmapped bytes show an em
+    dash, `@0x...` in Go to resolves addresses, an optional address column appears in the
+    grid, Strings and Findings, and labelled base presets (STM32 flash `0x08000000`, etc.)
+    or a manual base override the header map. A raw Cortex-M vector table is offered as a
+    suggestion with reasons and never applied automatically. **Bookmarks** (Ctrl+B or the
+    Findings bookmark button) store a named range, note and colour, with jump/delete.
+    **Templates** are strict JSON `{name, endian, fields:[{name, type, length?}]}` (fixed
+    types/lengths only, no expressions) applied at any offset with grid annotations and a
+    field/value table. **Sessions** are ordinary XZvac JSON files (`*.hexsession.json`)
+    holding bookmarks, notes, base address, architecture, templates and findings plus the
+    file's SHA-256 and size, never file bytes or strings; loading checks the open file and
+    shows a mismatch warning while still restoring the annotations. Disassembly, diff and
+    the `hexdump`/`strings`/`scan`/`entropy`/`carve` commands come in later milestones.
   - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
     (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8** and **v1.0.15**, and this release
     is saved as build **v1.0.16**; `builds` lists the saved builds and the active one. `change
@@ -258,8 +282,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 229 Vitest unit tests in 26 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as/entropy/strings/Tier 1 signatures/scanner/carving, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
-npm run e2e        # 67 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 10 minutes)
+npm test           # 278 Vitest unit tests in 28 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as/entropy/strings/Tier 1 signatures/scanner/carving/piece table/patch/addresses/templates/bookmarks/session, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
+npm run e2e        # 69 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 10 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -297,12 +321,13 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.5 KB | 15 KB |
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.4 KB | 15 KB |
 | `assets/cmd-hex-*.js` (Hex Analyser command) | 0.9 KB | 15 KB |
-| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI, findings wiring) | 13.8 KB (+ 2.6 KB CSS) | 15 KB (guard added) |
+| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI, findings wiring, tools host) | 14.4 KB (+ 2.6 KB CSS) | 15 KB (guard added) |
+| `assets/xz-hex-tools-*.js` (lazy Tools panel: editing/save/patch/replace, addresses, bookmarks, templates, sessions) | 13.9 KB | not a `cmd-*` chunk (lazy on first Tools/edit use) |
 | `assets/cmd-minimap-*.js` (lazy entropy/byte-class/findings minimap) | 2.6 KB | 15 KB (guard added) |
-| `assets/cmd-inspector-*.js` (lazy Inspector + transform preview + XOR finder) | 6.0 KB | 15 KB (guard added) |
-| `assets/cmd-drawer-*.js` (lazy Findings + Strings drawer, filters, export) | 6.9 KB | 15 KB (guard added) |
+| `assets/cmd-inspector-*.js` (lazy Inspector + edit mode + transform preview + XOR finder) | 6.8 KB | 15 KB (guard added) |
+| `assets/cmd-drawer-*.js` (lazy Findings + Strings drawer, filters, export, addresses, bookmark action) | 7.1 KB | 15 KB (guard added) |
 | `assets/cmd-copyas-*.js` (lazy copy-as encoders/export Blob) | 1.0 KB | 15 KB (generic cmd-*) |
-| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 3.3 KB | 15 KB (guard added) |
+| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 4.5 KB | 15 KB (guard added) |
 | `assets/hex.worker-*.js` (Hex SHA-256, search, entropy map, strings and Tier 1 signature scanner worker) | 14.2 KB | 15 KB (guard added) |
 | `assets/disasm.worker-*.js` (reserved for the disassembly milestone) | not built yet | 15 KB (guard added) |
 | `assets/cmd-guide-*.js` (main in-app user guide) | 14.6 KB | 15 KB |
@@ -425,8 +450,14 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
   (uImage/SquashFS/DTB/PEM/ELF fixtures plus a low-confidence gzip, low-confidence hiding,
   filter/sort, alignment rescan, row jump + header shading, `data size` field hover, Copy
   details, byte-exact carve, unknown-length carve prompt, JSON/CSV export and Findings
-  minimap blocks/hover). (The GitHub Pages deployment itself runs through the workflow and
-  is smoke-checked at the live URL.)
+  minimap blocks/hover), plus editing (read-only guard, deliberate edit mode, grid typing,
+  undo/redo, overwrite/insert/delete with firmware-length warning, highlight and length
+  change), patch verification/export, Inspector bit/value writes and range checks, search
+  replace preview/apply, Save as/Save over hash checks, unsaved-close guard and
+  deleted-in-XZvac status, and addresses (ELF map, address column, `@address` go-to, gap em
+  dash, presets, manual override), Cortex-M suggestion, Strings/Findings addresses,
+  bookmarks, strict templates and session save/load/mismatch warning. (The GitHub Pages
+  deployment itself runs through the workflow and is smoke-checked at the live URL.)
 
 ## Layout
 
@@ -436,9 +467,9 @@ public/               service worker, eval worker, skull art, icons, manifest, f
 src/main.ts           xterm, line editor, splash timing, MainApi implementation, lazy workspace loader
 src/ui/workspace.ts   tab strip + IDE, Summariser and Hex tool loading; lazy-loads the media tab
 src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
-src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid + field annotations (grid.ts), lazy minimap (minimap.ts), lazy Inspector/transforms (inspector.ts), lazy Findings/Strings drawer (drawer.ts) and hex.css
+src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid + field annotations (grid.ts), lazy minimap (minimap.ts), lazy Inspector/transforms (inspector.ts), lazy Findings/Strings drawer (drawer.ts), lazy Tools panel (tools.ts + tools-types.ts) and hex.css
 src/ui/tool.ts        ToolController interface shared by the tab controllers
-src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search, entropy map, strings scan/categories/export
+src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search, entropy map, strings scan/categories/export, piece-table editing, patch export/apply, address maps + Cortex-M suggestion, strict structure templates, bookmarks, session files
 src/hex/signatures/   Tier 1 signature validators (uImage, SquashFS, ELF, PE, gzip, XZ, ZIP, PEM, DTB), streaming scanner, findings export and safe carve names
 src/workers/hex.worker.ts  background SHA-256, search, entropy-map, strings and Tier 1 signature scanner worker for the Hex Analyser
 src/workers/regex.worker.ts  disposable regex worker (also filters string texts with a UI timeout)

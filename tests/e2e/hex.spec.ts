@@ -976,6 +976,443 @@ test('Findings scanner detects tier 1 fixtures, annotates fields, carves bytes, 
   await expect(page.locator('#hx-minimap')).toHaveAttribute('title', /SquashFS 4\.0 — high confidence/);
 });
 
+test('editing is deliberate, supports undo/redo, inspector writes, replace, save as/over and patch verification', async ({ page }) => {
+  test.setTimeout(120_000);
+  await boot(page);
+  const original = sampleBytes();
+  const originalSha = createHash('sha256').update(original).digest('hex');
+  await importFiles(page, [{ name: 'sample.bin', mimeType: 'application/octet-stream', buffer: original }]);
+  await run(page, 'hex sample.bin');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  await expect(page.locator('#hx-edit-badge')).toHaveText('Read-only');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('7F 45 4C 46');
+
+  // Typing in read-only mode never changes a byte.
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('9');
+  await page.keyboard.press('0');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('7F 45 4C 46');
+  await expect(page.locator('.hx-byte.hx-mod')).toHaveCount(0);
+
+  // Deliberate edit mode through the toolbar badge; typed hex writes bytes and highlights them.
+  await page.click('#hx-edit-badge');
+  await expect(page.locator('#hx-edit-badge')).toHaveText('Edit mode');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('9');
+  await page.keyboard.press('0');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('90 45 4C 46');
+  await expect(page.locator('#hx-file')).toHaveText('sample.bin *');
+  await expect(page.locator('.hx-byte.hx-mod')).toHaveCount(1);
+  // Each nibble is its own undo step: undo the low nibble, then the high nibble.
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('9F 45 4C 46');
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('7F 45 4C 46');
+  await page.keyboard.press('Control+y');
+  await page.keyboard.press('Control+y');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('90 45 4C 46');
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('7F 45 4C 46');
+  await expect(page.locator('.hx-byte.hx-mod')).toHaveCount(0);
+
+  // Tools: overwrite, insert (length change is always visible), undo the insert.
+  await page.click('#hx-tools-btn');
+  await expect(page.locator('.hx-tools-panel')).toBeVisible();
+  await page.fill('#hx-goto', '4');
+  await page.press('#hx-goto', 'Enter');
+  await page.fill('#hx-edit-bytes', 'AA BB');
+  await page.click('#hx-edit-overwrite');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('7F 45 4C 46 AA BB 41 0A');
+  await expect(page.locator('.hx-byte.hx-mod')).toHaveCount(2);
+  await page.fill('#hx-edit-bytes', 'CC');
+  // Firmware-looking names warn before an insert/delete shifts every later offset.
+  let insertMessage = '';
+  page.once('dialog', (d) => {
+    insertMessage = d.message();
+    void d.accept();
+  });
+  await page.click('#hx-edit-in');
+  await expect.poll(() => insertMessage).toContain('shifts every later offset');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('7F 45 4C 46 CC AA BB 41');
+  await expect(page.locator('#hx-size')).toContainText('(was 64 B)');
+  await page.click('#hx-edit-undo');
+  await expect(page.locator('#hx-size')).toHaveText('64 B');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('7F 45 4C 46 AA BB 41 0A');
+
+  // Patch import verifies old bytes first; a mismatch changes nothing.
+  await page.fill(
+    '#hx-patch-text',
+    JSON.stringify({ format: 'xzvac-hex-patch', version: 1, fileSize: 64, resultSize: 64, hunks: [{ offset: 8, old: '0809', new: '1234' }] }),
+  );
+  await page.click('#hx-patch-apply');
+  await expect(page.locator('#hx-edit-status')).toContainText('Applied 1 hunk');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('12 34 0A 0B');
+  await page.fill(
+    '#hx-patch-text',
+    JSON.stringify({ format: 'xzvac-hex-patch', version: 1, fileSize: 64, resultSize: 64, hunks: [{ offset: 8, old: 'FFFF', new: '0000' }] }),
+  );
+  await page.click('#hx-patch-apply');
+  await expect(page.locator('#hx-edit-status')).toContainText('Nothing was changed');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('12 34');
+
+  // Patch export contains the hunks relative to the original bytes.
+  const dlWait = page.waitForEvent('download');
+  await page.click('#hx-patch-export');
+  const patchDl = await dlWait;
+  expect(patchDl.suggestedFilename()).toBe('sample.bin.hexpatch.json');
+  const patchText = readFileSync((await patchDl.path())!, 'utf8');
+  expect(patchText).toContain('xzvac-hex-patch');
+  expect(patchText).toContain('AABB');
+  expect(patchText).toContain('1234');
+
+  // Inspector edit mode: clickable bits, value writes and range checks.
+  await page.click('#hx-tools-close');
+  await page.fill('#hx-goto', '0');
+  await page.press('#hx-goto', 'Enter');
+  await expect(page.locator('.hx-insp-edit')).toBeVisible();
+  await page.locator('.hx-bits-row .hx-bit', { hasText: /^7$/ }).click();
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('FF 45 4C 46');
+  const u8row = page.locator('.hx-insp-edit-row', { hasText: 'u8' });
+  await u8row.locator('input').fill('65');
+  await u8row.locator('button').click();
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('41 45 4C 46');
+  await u8row.locator('input').fill('999');
+  await u8row.locator('button').click();
+  await expect(page.locator('#hx-msg')).toContainText('u8 must be from 0 to 255');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('41 45 4C 46');
+
+  // Search and replace: same length is the default, preview explains the effect.
+  await page.click('#hx-find-toggle');
+  await page.selectOption('#hx-search-mode', 'hex');
+  await page.fill('#hx-search-pattern', '12 34');
+  await page.click('#hx-search-run');
+  await expect(page.locator('#hx-search-count')).toHaveText('1 / 1');
+  await expect(page.locator('#hx-replace-pattern')).toBeVisible();
+  await page.fill('#hx-replace-pattern', '01 02 03');
+  await expect(page.locator('#hx-replace-preview')).toContainText('Same-length is the default');
+  await page.fill('#hx-replace-pattern', '56 57');
+  await expect(page.locator('#hx-replace-preview')).toContainText('1 match');
+  await expect(page.locator('#hx-replace-preview')).toContainText('length unchanged');
+  await page.click('#hx-replace-all');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('56 57');
+  await expect(page.locator('#hx-grid .hx-row').first()).not.toContainText('12 34');
+
+  // Save as keeps the original and writes the edited copy into XZvac.
+  await page.click('#hx-tools-btn');
+  await page.fill('#hx-save-name', 'sample-edited.bin');
+  await page.click('#hx-save-as');
+  await expect(page.locator('#hx-edit-status')).toContainText('Saved as sample-edited.bin');
+  await expect(page.locator('#hx-file')).toHaveText('sample-edited.bin');
+  const expected = Buffer.from(original);
+  expected[0] = 0x41;
+  expected[4] = 0xaa;
+  expected[5] = 0xbb;
+  expected[8] = 0x56;
+  expected[9] = 0x57;
+  const expectedSha = createHash('sha256').update(expected).digest('hex');
+  await page.click('#tab-btn-cmd');
+  expect(await runOut(page, 'hash sample-edited.bin')).toContain(expectedSha);
+  expect(await runOut(page, 'hash sample.bin')).toContain(originalSha);
+  expect(await runOut(page, 'dir')).toContain('sample-edited.bin');
+  await page.click('.tab[data-tab="hex"] .tab-main');
+
+  // Save over asks first; Cancel changes nothing, OK replaces the XZvac file.
+  await page.click('#hx-tools-close');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('4');
+  await page.keyboard.press('3');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('43 45 4C 46');
+  await page.click('#hx-tools-btn');
+  const messages: string[] = [];
+  page.once('dialog', (d) => {
+    messages.push(d.message());
+    void d.dismiss();
+  });
+  await page.click('#hx-save-over');
+  await page.click('#tab-btn-cmd');
+  expect(await runOut(page, 'hash sample-edited.bin')).toContain(expectedSha);
+  await page.click('.tab[data-tab="hex"] .tab-main');
+  expect(messages.at(-1)).toContain('Save over sample-edited.bin');
+  page.once('dialog', (d) => {
+    messages.push(d.message());
+    void d.accept();
+  });
+  await page.click('#hx-save-over');
+  await expect(page.locator('#hx-edit-status')).toContainText('Saved over sample-edited.bin');
+  const expected2 = Buffer.from(expected);
+  expected2[0] = 0x43;
+  const expected2Sha = createHash('sha256').update(expected2).digest('hex');
+  await page.click('#tab-btn-cmd');
+  expect(await runOut(page, 'hash sample-edited.bin')).toContain(expected2Sha);
+  await page.click('.tab[data-tab="hex"] .tab-main');
+
+  // Closing with unsaved edits asks; Cancel keeps the tab and its edits.
+  await page.click('#hx-tools-close');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('5');
+  await page.keyboard.press('5');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('55 45 4C 46');
+  page.once('dialog', (d) => {
+    messages.push(d.message());
+    void d.dismiss();
+  });
+  await page.click('.tab[data-tab="hex"] .tab-x');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  expect(messages.at(-1)).toContain('unsaved edits');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('55 45 4C 46');
+
+  // The open file is noticed as deleted in XZvac while its old blob stays readable.
+  await page.click('#tab-btn-cmd');
+  await runOut(page, 'del -y sample-edited.bin');
+  await page.click('.tab[data-tab="hex"] .tab-main');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('#hx-file-status')).toContainText('Deleted in XZvac');
+  await expect(page.locator('#hx-grid .hx-row').first()).toContainText('55 45 4C 46');
+});
+
+function fixtureElfAddressable(): Buffer {
+  const b = Buffer.alloc(0x300);
+  b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0);
+  b.writeUInt16LE(2, 16);
+  b.writeUInt16LE(40, 18);
+  b.writeUInt32LE(1, 20);
+  b.writeBigUInt64LE(0x400100n, 24);
+  b.writeBigUInt64LE(64n, 32);
+  b.writeUInt16LE(64, 52);
+  b.writeUInt16LE(56, 54);
+  b.writeUInt16LE(3, 56);
+  b.writeUInt16LE(64, 58);
+  const ph = [
+    { at: 64, type: 6, off: 0, vaddr: 0x400000, filesz: 0 },
+    { at: 120, type: 1, off: 0, vaddr: 0x400000, filesz: 0x200 },
+    { at: 176, type: 1, off: 0x280, vaddr: 0x402000, filesz: 0x80 },
+  ];
+  for (const p of ph) {
+    b.writeUInt32LE(p.type, p.at);
+    b.writeBigUInt64LE(BigInt(p.off), p.at + 8);
+    b.writeBigUInt64LE(BigInt(p.vaddr), p.at + 16);
+    b.writeBigUInt64LE(BigInt(p.vaddr), p.at + 24);
+    b.writeBigUInt64LE(BigInt(p.filesz), p.at + 32);
+    b.writeBigUInt64LE(BigInt(p.filesz), p.at + 40);
+    b.writeBigUInt64LE(0x1000n, p.at + 48);
+  }
+  return b;
+}
+
+test('addresses, go-to by address, bookmarks, templates and sessions work and reload identically', async ({ page }) => {
+  test.setTimeout(120_000);
+  await boot(page);
+  const elf = fixtureElfAddressable();
+  await importFiles(page, [{ name: 'addr.bin', mimeType: 'application/octet-stream', buffer: elf }]);
+  await run(page, 'hex addr.bin');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  await page.click('#hx-tools-btn');
+  await expect(page.locator('.hx-tools-panel')).toBeVisible();
+  await page.click('.hx-tools-tab[data-ttab="address"]');
+  await expect(page.locator('#hx-addr-info')).toContainText('ELF program headers');
+  await expect(page.locator('#hx-addr-info')).toContainText('ARM');
+  await expect(page.locator('#hx-grid')).not.toHaveClass(/hx-show-addr/);
+
+  // Address column is opt-in; mapped offsets show base + offset, gaps show an em dash.
+  await page.check('#hx-addr-show');
+  await expect(page.locator('#hx-grid')).toHaveClass(/hx-show-addr/);
+  const rowAt = (off: number) =>
+    page
+      .locator('#hx-grid .hx-row:not([hidden])')
+      .filter({ has: page.locator('.hx-off', { hasText: off.toString(16).toUpperCase().padStart(8, '0') }) });
+  await expect(rowAt(0).locator('.hx-addr')).toHaveText('0x00400000');
+  await page.fill('#hx-goto', '0x220');
+  await page.press('#hx-goto', 'Enter');
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000220 (544)');
+  await expect(rowAt(0x220).locator('.hx-addr')).toHaveText('—');
+
+  // @address go-to, including an address in the gap.
+  await page.fill('#hx-goto', '@0x402010');
+  await page.press('#hx-goto', 'Enter');
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000290 (656)');
+  await expect(page.locator('#hx-msg')).toContainText('0x00402010');
+  await page.fill('#hx-goto', '@0x401000');
+  await page.press('#hx-goto', 'Enter');
+  await expect(page.locator('#hx-msg')).toContainText('not mapped to this file');
+  await expect(page.locator('#hx-cursor')).toHaveText('Offset 0x00000290 (656)');
+
+  // Labelled presets and manual base override the header map; clearing returns to it.
+  await page.selectOption('#hx-addr-preset', 'stm32-flash');
+  await expect(page.locator('#hx-addr-base')).toHaveValue('0x08000000');
+  await expect(page.locator('#hx-addr-info')).toContainText('Manual base address');
+  await expect(rowAt(0x290).locator('.hx-addr')).toHaveText('0x08000290');
+  await page.click('#hx-addr-clear');
+  await expect(page.locator('#hx-addr-info')).toContainText('ELF program headers');
+
+  // Bookmark action from the Findings drawer.
+  await page.click('#hx-tools-close');
+  await page.click('#hx-findings-toggle');
+  await page.click('#hx-sig-scan');
+  await expect(page.locator('#hx-sig-rows tr').first()).toBeVisible({ timeout: 30_000 });
+  await page.locator('#hx-sig-rows tr').first().click();
+  await page.click('#hx-sig-bookmark');
+  await expect(page.locator('#hx-bm-status')).toContainText('Added bookmark');
+  await page.click('#hx-str-close');
+
+  // Cortex-M vector suggestion: offered with reasons, never applied automatically.
+  const cortex = Buffer.alloc(256);
+  cortex.writeUInt32LE(0x20001000, 0);
+  cortex.writeUInt32LE(0x08000081, 4);
+  cortex.write('Firmware build v1.2\0', 0x20, 'ascii');
+  await page.locator('#hx-file-input').setInputFiles({ name: 'cortex.bin', mimeType: 'application/octet-stream', buffer: cortex });
+  await expect(page.locator('#hx-file')).toHaveText('cortex.bin');
+  await page.click('#hx-tools-btn');
+  await page.click('.hx-tools-tab[data-ttab="address"]');
+  await expect(page.locator('#hx-addr-cortex')).toContainText('Cortex-M vector table suggestion');
+  await expect(page.locator('#hx-addr-cortex')).toContainText('Thumb bit set');
+  await expect(page.locator('#hx-addr-cortex')).toContainText('nothing has been applied');
+  await expect(page.locator('#hx-addr-base')).toHaveValue('');
+  await expect(page.locator('#hx-addr-info')).not.toContainText('Manual base address');
+  await page.click('#hx-addr-use-suggested');
+  await expect(page.locator('#hx-addr-base')).toHaveValue('0x08000000');
+  await expect(page.locator('#hx-addr-info')).toContainText('Manual base address');
+  await expect(page.locator('#hx-grid')).toHaveClass(/hx-show-addr/);
+  await expect(rowAt(0).locator('.hx-addr')).toHaveText('0x08000000');
+
+  // Strings list addresses from the active base.
+  await page.click('#hx-tools-close');
+  await page.click('#hx-drawer-toggle');
+  await page.click('#hx-str-scan');
+  await expect(page.locator('#hx-str-rows tr').first()).toBeVisible({ timeout: 30_000 });
+  const strRow = page.locator('#hx-str-rows tr', { hasText: 'Firmware build' });
+  await expect(strRow.locator('td').nth(1)).toHaveText('0x08000020');
+  await page.click('#hx-str-close');
+
+  // Bookmarks: Ctrl+B, named range with note and colour, jump and delete.
+  await page.fill('#hx-goto', '0x20');
+  await page.press('#hx-goto', 'Enter');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.down('Shift');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.up('Shift');
+  await page.keyboard.press('Control+b');
+  await expect(page.locator('#hx-bm-status')).toContainText('Added bookmark "Bookmark 1"');
+  await page.click('#hx-tools-btn');
+  await page.click('.hx-tools-tab[data-ttab="bookmarks"]');
+  await expect(page.locator('#hx-bm-list')).toContainText('Bookmark 1');
+  await expect(page.locator('#hx-bm-list')).toContainText('0x00000020');
+  await page.fill('#hx-bm-name', 'Header');
+  await page.fill('#hx-bm-note', 'vector table');
+  await page.selectOption('#hx-bm-colour', 'green');
+  await page.click('#hx-bm-add');
+  await expect(page.locator('#hx-bm-list')).toContainText('Header');
+  await expect(page.locator('#hx-bm-list')).toContainText('vector table');
+  await expect(page.locator('#hx-bm-list')).toContainText('green');
+  const bmRow = (name: string) => page.locator('#hx-bm-list .hx-bm-row', { hasText: name });
+  await bmRow('Bookmark 1').locator('button[data-act="delete"]').click();
+  await expect(page.locator('#hx-bm-list')).not.toContainText('Bookmark 1');
+  await page.locator('#hx-grid').focus();
+  await page.keyboard.press('Control+Home');
+  await bmRow('Header').locator('button[data-act="jump"]').click();
+  await expect(page.locator('#hx-selection')).toHaveText('Selection: 0x00000020-0x00000023 (4 bytes)');
+
+  // Strict structure templates: reject expressions, apply with annotations and output.
+  await page.click('.hx-tools-tab[data-ttab="templates"]');
+  await page.fill(
+    '#hx-tpl-json',
+    JSON.stringify({ name: 'Bad', endian: 'little', fields: [{ name: 'x', type: 'u32', expr: '1+1' }] }),
+  );
+  await page.click('#hx-tpl-import');
+  await expect(page.locator('#hx-tpl-status')).toContainText('Template not added');
+  await expect(page.locator('#hx-tpl-status')).toContainText('unknown key');
+  await page.fill(
+    '#hx-tpl-json',
+    JSON.stringify({
+      name: 'Config',
+      endian: 'little',
+      fields: [
+        { name: 'magic', type: 'bytes', length: 4 },
+        { name: 'version', type: 'u16' },
+        { name: 'flags', type: 'u16' },
+        { name: 'size', type: 'u32' },
+        { name: 'reserved', type: 'bytes', length: 20 },
+        { name: 'label', type: 'string', length: 16 },
+      ],
+    }),
+  );
+  await page.click('#hx-tpl-import');
+  await expect(page.locator('#hx-tpl-status')).toContainText('Added template "Config"');
+  await page.fill('#hx-tpl-offset', '0');
+  await page.locator('#hx-tpl-list .hx-tpl-row', { hasText: 'Config' }).locator('button[data-act="apply"]').click();
+  await expect(page.locator('#hx-tpl-status')).toContainText('Applied "Config"');
+  await expect(page.locator('#hx-tpl-out')).toContainText('magic');
+  await expect(page.locator('#hx-tpl-out tr', { hasText: 'version' })).toContainText('0x0081');
+  await expect(page.locator('#hx-tpl-out tr', { hasText: 'magic' })).toContainText('00 10 00 20');
+  await expect(page.locator('#hx-tpl-out tr', { hasText: 'label' })).toContainText('Firmware build');
+  await page.fill('#hx-tpl-offset', '0xF0');
+  await page.locator('#hx-tpl-list .hx-tpl-row', { hasText: 'Config' }).locator('button[data-act="apply"]').click();
+  await expect(page.locator('#hx-tpl-status')).toContainText('run past the end of the file');
+
+  // Session file: saved as an ordinary XZvac text file without bytes or strings.
+  await page.click('.hx-tools-tab[data-ttab="session"]');
+  await page.fill('#hx-session-arch', 'ARM Cortex-M');
+  await page.fill('#hx-session-notes', 'Boot notes for the board');
+  await page.click('#hx-session-save');
+  await expect(page.locator('#hx-session-status')).toContainText('Saved session cortex.bin.hexsession.json');
+  await expect(page.locator('#hx-session-list')).toContainText('cortex.bin.hexsession.json');
+  await page.click('#tab-btn-cmd');
+  expect(await runOut(page, 'dir')).toContain('cortex.bin.hexsession.json');
+  const sessionText = await runOut(page, 'type cortex.bin.hexsession.json');
+  expect(sessionText).toContain('"format": "xzvac-hex-session"');
+  expect(sessionText).toContain('"Header"');
+  expect(sessionText).toContain('"Config"');
+  expect(sessionText).toContain('ARM Cortex-M');
+  expect(sessionText).toContain('Boot notes for the board');
+  expect(sessionText).not.toContain('Firmware build');
+
+  // Wipe the state, then reload the session from XZvac and check it matches.
+  await page.click('.tab[data-tab="hex"] .tab-main');
+  await page.fill('#hx-session-arch', '');
+  await page.fill('#hx-session-notes', '');
+  await page.click('.hx-tools-tab[data-ttab="address"]');
+  await page.click('#hx-addr-clear');
+  await page.click('.hx-tools-tab[data-ttab="bookmarks"]');
+  await bmRow('Header').locator('button[data-act="delete"]').click();
+  await page.click('.hx-tools-tab[data-ttab="templates"]');
+  await page.locator('#hx-tpl-list .hx-tpl-row', { hasText: 'Config' }).locator('button[data-act="delete"]').click();
+  await page.click('.hx-tools-tab[data-ttab="session"]');
+  await page.click('#hx-session-refresh');
+  const sesRow = page.locator('#hx-session-list .hx-ses-row', { hasText: 'cortex.bin.hexsession.json' });
+  await expect(sesRow).toBeVisible();
+  await sesRow.locator('button[data-ses]').click();
+  await expect(page.locator('#hx-session-status')).toContainText('Session loaded; size and SHA-256 match this file.');
+  await expect(page.locator('#hx-session-warning')).toBeHidden();
+  await expect(page.locator('#hx-session-notes')).toHaveValue('Boot notes for the board');
+  await expect(page.locator('#hx-session-arch')).toHaveValue('ARM Cortex-M');
+  await page.click('.hx-tools-tab[data-ttab="address"]');
+  await expect(page.locator('#hx-addr-base')).toHaveValue('0x08000000');
+  await expect(page.locator('#hx-addr-info')).toContainText('Manual base address');
+  await page.click('.hx-tools-tab[data-ttab="bookmarks"]');
+  await expect(page.locator('#hx-bm-list')).toContainText('Header');
+  await expect(page.locator('#hx-bm-list')).toContainText('vector table');
+  await page.click('.hx-tools-tab[data-ttab="templates"]');
+  await expect(page.locator('#hx-tpl-list')).toContainText('Config');
+
+  // Loading the same session against a different file warns about the mismatch.
+  await page.locator('#hx-file-input').setInputFiles({
+    name: 'other.bin',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.alloc(64, 0x11),
+  });
+  await expect(page.locator('#hx-file')).toHaveText('other.bin');
+  await page.click('#hx-tools-btn');
+  await page.click('.hx-tools-tab[data-ttab="session"]');
+  await page.click('#hx-session-refresh');
+  await page.locator('#hx-session-list .hx-ses-row', { hasText: 'cortex.bin.hexsession.json' }).locator('button[data-ses]').click();
+  await expect(page.locator('#hx-session-warning')).toBeVisible();
+  await expect(page.locator('#hx-session-warning')).toContainText('Warning: file mismatch');
+  await expect(page.locator('#hx-session-status')).toContainText('mismatch');
+});
+
 test('launch and the + menu open the Hex Analyser tab', async ({ page }) => {
   test.setTimeout(120_000);
   await boot(page);

@@ -144,3 +144,51 @@
 @media (max-width: 900px) {
   .hx-inspector { position: absolute; right: 0; top: 0; bottom: 0; z-index: 12; width: min(360px, 88%) !important; max-width: 88%; box-shadow: -4px 0 0 #000000; }
 }
+
+/* Edit mode, addresses, bookmarks, templates and sessions (milestones 5 and 6) */
+.hx-badge { background: #101010; font: 16px/1.1 var(--vga); cursor: default; }
+.hx-badge:hover { color: #ffffff; border-color: #666666; }
+.hx-badge.on { color: #ffd75e; border-color: #b58b1c; background: #332806; }
+.hx-warn { color: #ffd75e; overflow: hidden; text-overflow: ellipsis; max-width: 46ch; }
+.hx-len-changed { color: #ffd75e; }
+.hx-mod { box-shadow: inset 0 -1px 0 #ffb000; }
+.hx-byte.hx-mod:not(.hx-cursor), .hx-char.hx-mod:not(.hx-cursor) { background: #3d2e00; }
+.hx-byte.hx-mod.hx-sel:not(.hx-cursor), .hx-char.hx-mod.hx-sel:not(.hx-cursor) { background: #4a3a12; }
+.hx-wrap.hx-edit .hx-grid { box-shadow: inset 0 2px 0 #b58b1c; }
+.hx-addr { display: none; flex: none; width: 10ch; color: #7db3e8; user-select: none; white-space: pre; }
+.hx-grid.hx-show-addr .hx-addr { display: inline-block; }
+.hx-replace { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.hx-replace-preview { white-space: normal; }
+.hx-tools-layer { position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 12px; background: rgba(0, 0, 0, 0.66); }
+.hx-tools-panel { display: flex; flex-direction: column; width: min(960px, 96%); max-height: 88%; background: #101010; border: 1px solid #555555; box-shadow: 6px 6px 0 #000000; color: #cfcfcf; }
+.hx-tools-head { display: flex; align-items: center; gap: 8px; flex: none; padding: 6px 8px; background: #0c0c0c; border-bottom: 1px solid #2a2a2a; }
+.hx-tools-tabs { display: flex; flex-wrap: wrap; gap: 2px; flex: none; padding: 4px 6px 0; background: #0c0c0c; border-bottom: 1px solid #2a2a2a; }
+.hx-tools-tab { border: 1px solid #444444; border-bottom: 0; background: #161616; color: #bdbdbd; font: 16px/1.1 var(--vga); padding: 4px 8px; cursor: default; }
+.hx-tools-tab.active { background: #243a5e; color: #ffffff; border-color: #3a6db8; }
+.hx-tools-body { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
+.hx-tools-pane { display: flex; flex-direction: column; gap: 6px; }
+.hx-tools-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.hx-tools-sec { color: #dddddd; border-bottom: 1px solid #2a2a2a; padding-bottom: 2px; margin-top: 6px; }
+.hx-tools-text { width: 100%; box-sizing: border-box; border: 1px solid #444444; background: #0c0c0c; color: #eeeeee; font: 16px/1.25 var(--vga); padding: 4px 6px; resize: vertical; }
+.hx-tools-status { white-space: normal; }
+.hx-tools-box { border: 1px solid #2a2a2a; padding: 6px; background: #0c0c0c; }
+.hx-tools-warn { border: 1px solid #b58b1c; background: #332806; color: #ffd75e; padding: 5px 6px; white-space: pre-wrap; }
+.hx-tools-reasons { margin: 4px 0; padding-left: 18px; color: #bdbdbd; }
+.hx-save-name { width: 30ch; flex: 0 1 30ch; }
+.hx-edit-small { width: 10ch; flex: none; }
+.hx-bm-note { width: 30ch; flex: 0 1 30ch; }
+.hx-bm-list, .hx-tpl-list, .hx-session-list { display: flex; flex-direction: column; gap: 3px; }
+.hx-bm-row, .hx-tpl-row, .hx-ses-row { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border: 1px solid #242424; background: #0d0d0d; }
+.hx-bm-swatch { flex: none; width: 12px; height: 12px; border: 1px solid #555555; }
+.hx-bm-info, .hx-tpl-info, .hx-ses-row > div { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hx-tpl-out { overflow: auto; max-height: 260px; }
+.hx-tpl-table { border-collapse: collapse; width: 100%; }
+.hx-tpl-table th, .hx-tpl-table td { border: 1px solid #2a2a2a; padding: 2px 5px; text-align: left; white-space: nowrap; }
+.hx-tpl-table th { color: #9a9a9a; background: #0c0c0c; }
+.hx-insp-edit { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; border-top: 1px solid #2a2a2a; padding-top: 5px; }
+.hx-bits-row { display: flex; gap: 2px; flex-wrap: wrap; }
+.hx-bit { width: 24px; border: 1px solid #444444; background: #161616; color: #777777; font: 16px/1.1 var(--vga); padding: 2px 0; cursor: default; }
+.hx-bit.on { background: #2b579a; color: #ffffff; border-color: #3a6db8; }
+.hx-insp-edit-row { display: flex; align-items: center; gap: 4px; }
+.hx-insp-edit-row .hx-insp-k { flex: none; width: 5ch; }
+.hx-insp-edit-in { flex: 1; min-width: 8ch; width: auto !important; }

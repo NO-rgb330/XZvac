@@ -8,7 +8,8 @@ const GUIDE = String.raw`
 ==============================================================================
   OPENING: 'hex <file> [offset]' (decimal, 0x hex, 64K, 2M), 'launch newtab
   hex analyser', the + menu, or Open in Hex Analyser in the IDE file tree.
-  Read-only for now. Open lists files in XZvac; From PC or dropping a file
+  Files open read-only; click the Read-only badge (or Edit mode in Tools) to
+  edit deliberately. Open lists files in XZvac; From PC or dropping a file
   opens a PC file in place while uploads are on ('fileupload true'), without
   importing it. Toolbar: name, size, background SHA-256, bytes/row 8/16/32
   grouped in 8s, Inspector toggle, high-contrast toggle, Go to, copy-as and
@@ -41,7 +42,43 @@ const GUIDE = String.raw`
   F3/Shift+F3 (or Prev/Next) walk them, and bright ticks on the minimap show
   where they are. Chunks overlap by the pattern length so matches across chunk
   boundaries are found exactly once. Results stop at 10,000 matches and say
-  when the limit is reached. Search is read-only; replace arrives with editing.
+  when the limit is reached. In edit mode the find bar adds Replace: same
+  length is the default, the preview shows the match count and whether length
+  changes, and Length must be ticked to allow a different length. Replace
+  changes one match; Replace all changes every match as one undo step.
+  EDITING AND SAVING: the piece table supports overwrite, insert, delete and
+  fill-selection; Ctrl+Z/Ctrl+Y undo and redo within a 64 MB undo budget.
+  Edited bytes are highlighted and a length change shows '(was N)'. Insert or
+  delete in a firmware-looking image asks first because later offsets shift.
+  The Inspector in edit mode adds clickable bit buttons and u8/i8/u16/i16/
+  u32/i32 writes with range checks. Save as (Ctrl+S) creates a new XZvac file
+  and keeps the original; Save over asks first and replaces the open XZvac
+  file only if the write succeeds; space is checked before writing and a
+  failed save keeps the edits. Closing or opening another file with unsaved
+  edits asks first. Patches export and import as JSON hunks {offset, old, new}
+  (format xzvac-hex-patch, version 1); applying verifies old bytes first and
+  changes nothing on a mismatch. If the open file is deleted or resized in
+  XZvac, a status line says so while the loaded copy stays readable.
+  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS: Tools opens a panel with
+  Edit & Save, Address, Bookmarks, Templates and Session pages. Address maps
+  come from ELF program headers (or allocated sections), PE image base plus
+  sections, or a manual base; unmapped bytes show an em dash. Go to accepts
+  @0x08000400, presets are labelled common bases (STM32 flash 0x08000000,
+  etc.) not detections, and the address column is an opt-in checkbox in the
+  Address page. A raw Cortex-M vector table offers a base suggestion with
+  reasons and is never applied until Use suggested base is clicked. Ctrl+B
+  bookmarks the selection (or cursor byte) with name, note and colour; the
+  Findings drawer can bookmark a finding too. Bookmarks list with Jump and
+  Delete. Templates are strict JSON {name, endian, fields:[{name, type,
+  length?}]} with fixed types and lengths only (no expressions): paste or load
+  one, Validate and add, then Apply at an offset (or the cursor); fields are
+  shaded in the grid and shown in a value table, with em dashes when a field
+  runs past the end of the file. Sessions save as ordinary XZvac files
+  (<file>.hexsession.json) holding bookmarks, notes, base address,
+  architecture, templates and findings plus the file's SHA-256 and size, never
+  file bytes or strings; the Session page lists XZvac sessions, loads one and
+  warns visibly when the open file's size or hash does not match while still
+  restoring the annotations.
   MINIMAP: narrow canvas beside the grid covering the whole file, with a box
   showing the visible region. 'Map' selects Entropy mean, Entropy max, Byte
   class or Findings (coloured blocks per detected structure, hover for type,
@@ -76,11 +113,13 @@ const GUIDE = String.raw`
   and offsets). Alignment can be any, 4, 16, 256 or 4096 (flash); results cap
   at 10,000 and say so; Cancel keeps what was found. Low confidence matches
   (magic only, weak or truncated headers) are hidden until Low confidence is
-  ticked. Columns: offset, end, size, type, confidence, details; sort, filter
+  ticked. Columns: offset, end, size, type, confidence, details (and address
+  when a base map is active); sort, filter
   and search, nested findings are indented under their container. Click a row
   to jump, select the header and shade its named fields; hovering a shaded
   byte shows the field name (for example 'data size'). Actions: Copy details,
-  Carve, Export JSON, Export CSV. Carve downloads the finding bytes exactly;
+  Bookmark (adds its range to bookmarks with Ctrl+B), Carve, Export JSON,
+  Export CSV. Carve downloads the finding bytes exactly;
   when the length is unknown (ELF, PE, gzip, XZ) it asks for an end offset and
   suggests the next finding's offset. A carved name taken from a header is
   sanitised (no path separators, control characters or folders). The drawer

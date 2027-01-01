@@ -50,6 +50,8 @@ export interface HexInspectorCallbacks {
   /** Copy plain text to the clipboard; resolves false when blocked. */
   copy(text: string): Promise<boolean>;
   msg(text: string, err?: boolean): void;
+  /** Write bytes at an offset (edit mode only). Omitted while read-only. */
+  writeBytes?(offset: number, bytes: Uint8Array): Promise<{ ok: boolean; error?: string }>;
 }
 
 const HTML = `
@@ -133,6 +135,8 @@ export class HexInspector {
   private steps: TransformStep[] = [];
   private valueSeq = 0;
   private selSeq = 0;
+  private editMode = false;
+  private lastBytes: Uint8Array | undefined;
 
   constructor(
     root: HTMLElement,
@@ -223,8 +227,16 @@ export class HexInspector {
     });
   }
 
+  /** Switch the values area between read-only copy buttons and editable fields. */
+  setEditMode(on: boolean): void {
+    if (this.editMode === on) return;
+    this.editMode = on;
+    this.renderValues(this.lastBytes ?? new Uint8Array(0));
+  }
+
   /** New file or tab closed: clear transforms and cached selection. */
   reset(): void {
+    this.lastBytes = undefined;
     this.source = undefined;
     this.selection = undefined;
     this.selectedBytes = undefined;
@@ -290,6 +302,7 @@ export class HexInspector {
   }
 
   private renderValues(bytes: Uint8Array): void {
+    this.lastBytes = bytes;
     this.valuesEl.replaceChildren();
     if (!bytes.length) {
       const empty = document.createElement('div');
@@ -385,6 +398,116 @@ export class HexInspector {
       frag.append(row);
     }
     this.valuesEl.append(frag);
+    if (this.editMode && this.callbacks.writeBytes) this.renderEdit(bytes);
+  }
+
+  private renderEdit(bytes: Uint8Array): void {
+    const box = document.createElement('div');
+    box.className = 'hx-insp-edit';
+    const title = document.createElement('div');
+    title.className = 'hx-insp-title';
+    title.textContent = this.editMode ? 'Edit bytes at cursor' : '';
+    box.append(title);
+    const little = this.endian === 'le';
+
+    const bitsRow = document.createElement('div');
+    bitsRow.className = 'hx-bits-row';
+    const b0 = bytes[0]!;
+    for (let bit = 7; bit >= 0; bit--) {
+      const on = (b0 & (1 << bit)) !== 0;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hx-bit' + (on ? ' on' : '');
+      btn.textContent = String(bit);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.title = `Toggle bit ${bit} (mask 0x${(1 << bit).toString(16)})`;
+      btn.addEventListener('click', () => {
+        void this.writeCursor(new Uint8Array([b0 ^ (1 << bit)]));
+      });
+      bitsRow.append(btn);
+    }
+    box.append(bitsRow);
+
+    const specs: Array<[string, number, number, number]> = [
+      ['u8', 1, 255, 0],
+      ['i8', 1, 127, -128],
+      ['u16', 2, 0xffff, 0],
+      ['i16', 2, 0x7fff, -0x8000],
+      ['u32', 4, 0xffffffff, 0],
+      ['i32', 4, 0x7fffffff, -0x80000000],
+    ];
+    for (const [label, size, max, min] of specs) {
+      if (bytes.length < size) continue;
+      let current = 0n;
+      for (let i = 0; i < size; i++) {
+        const b = bytes[little ? i : size - 1 - i]!;
+        current = (current << 8n) | BigInt(b);
+      }
+      const signed = min < 0;
+      let value = current;
+      if (signed && (value & (1n << BigInt(size * 8 - 1))) !== 0n) value -= 1n << BigInt(size * 8);
+      const row = document.createElement('div');
+      row.className = 'hx-insp-edit-row';
+      const k = document.createElement('span');
+      k.className = 'hx-insp-k';
+      k.textContent = label;
+      const input = document.createElement('input');
+      input.className = 'hx-goto hx-insp-edit-in';
+      input.type = 'text';
+      input.spellcheck = false;
+      input.autocomplete = 'off';
+      input.value = value.toString();
+      input.setAttribute('aria-label', `Write ${label} value at cursor`);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hx-btn';
+      btn.textContent = 'Write';
+      btn.addEventListener('click', () => {
+        const raw = input.value.trim();
+        let n: bigint;
+        try {
+          if (/^[+-]?0x[0-9a-f]+$/i.test(raw)) {
+            const neg = raw.startsWith('-');
+            n = BigInt(raw.replace(/^[+-]/, ''));
+            if (neg) n = -n;
+          } else if (/^[+-]?\d+$/.test(raw)) {
+            n = BigInt(raw);
+          } else {
+            this.callbacks.msg(`${label} needs a whole number (decimal or 0x hex).`, true);
+            return;
+          }
+        } catch {
+          this.callbacks.msg(`${label} value is not valid.`, true);
+          return;
+        }
+        if (n > BigInt(max) || n < BigInt(min)) {
+          this.callbacks.msg(`${label} must be from ${min} to ${max}.`, true);
+          return;
+        }
+        if (n < 0n) n += 1n << BigInt(size * 8);
+        const out = new Uint8Array(size);
+        for (let i = 0; i < size; i++) out[little ? i : size - 1 - i] = Number((n >> BigInt(i * 8)) & 0xffn);
+        void this.writeCursor(out);
+      });
+      row.append(k, input, btn);
+      box.append(row);
+    }
+    this.valuesEl.append(box);
+  }
+
+  private async writeCursor(bytes: Uint8Array): Promise<void> {
+    const write = this.callbacks.writeBytes;
+    if (!write) {
+      this.callbacks.msg('Switch edit mode on to change bytes.', true);
+      return;
+    }
+    let result: { ok: boolean; error?: string };
+    try {
+      result = await write(this.cursor, bytes);
+    } catch (e) {
+      result = { ok: false, error: (e as Error)?.message ?? String(e) };
+    }
+    if (!result.ok) this.callbacks.msg(result.error ?? 'The bytes could not be written.', true);
   }
 
   // ------------------------------------------------------------------ transforms

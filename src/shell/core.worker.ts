@@ -519,6 +519,9 @@ const api: CoreApi = {
   async tabSaveBinary(path: string, blob: Blob) {
     return guarded(async () => (await import('./tabs-core')).tabSaveBinary(vfs, path, blob));
   },
+  async tabSaveBinaryAs(dirPath: string | undefined, name: string, blob: Blob) {
+    return guarded(async () => (await import('./tabs-core')).tabSaveBinaryAs(vfs, dirPath, name, blob));
+  },
   async tabSummary(baseSnapshotId?: string) {
     return (await import('./prompt-core')).tabSummary(vfs, baseSnapshotId);
   },

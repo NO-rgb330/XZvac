@@ -1512,6 +1512,135 @@ the same, with cross-cutting fixes and resource reductions.
   terminal `scan`/`carve` commands, bookmarks, editing/save, addresses, disassembly,
   diff, and the still-unmeasured OPFS-backed 500 MB/1 GB memory checks.
 
+## Hex Analyser milestones 5-6: editing, saving, addresses, bookmarks, templates, sessions
+
+- **Editing model (`src/hex/piece-table.ts`):** the open file is the original `Blob`;
+  edits live in a piece table over that original, so the whole file is never copied into
+  memory. Overwrite (same length), insert, delete and fill are supported. Undo/redo is
+  unlimited within a 64 MB undo budget (`DEFAULT_UNDO_BUDGET`); when the budget is
+  exceeded the oldest commands are dropped while the newest edit is kept. Each byte edit
+  stores only the removed/inserted pieces, so undo/redo never copies the file. `toBlob`
+  builds the new content as a `Blob` of original slices plus added pieces. Unit tests in
+  `tests/unit/hex-edit.test.ts` include 1,000 random edits with full undo/redo equality
+  against a reference byte array.
+- **Lazy Tools panel (`src/ui/hex/tools.ts`, `tools-types.ts`):** all M5/M6 UI lives in
+  its own chunk, split by a `vite.config.ts` `SPLIT_GROUPS` entry (`xz-hex-tools`,
+  `includeDependenciesRecursively: false`) so the hot `cmd-hex-tab` chunk stays under its
+  15 KB gzip budget. `tools.ts` is loaded on the first Edit-mode toggle, Tools click,
+  `@address` go-to or Ctrl+S; it appends the file-status line, Save button and Bookmark
+  button into the toolbar and the Replace controls into the find bar at construction.
+  The full chunk measures 53.4 KB raw / 13.9 KB gzip and is outside the `cmd-*` budget.
+- **Deliberate editing:** files open read-only. The toolbar badge (`Read-only`) is a
+  button that toggles Edit mode; typing in the grid is ignored while read-only. Edits
+  stay in memory and modified bytes get `.hx-mod` highlighting. Length changes are shown
+  in the size display as `(was N)`. Start of a file edited in place never touches the
+  original until Save over.
+- **Firmware warning:** insert/delete confirms first when the file name looks like a
+  firmware/executable image (`.bin`, `.fw`, `.rom`, `.img`, `.uf2`, `.hex`) or an
+  address map / Cortex-M suggestion was detected, because shifting bytes invalidates
+  later offsets. Overwrite and fill never shift and do not warn.
+- **Saving:** Save defaults to Save as with a suggested `<name>.edited.<ext>` name,
+  writes a new file in XZvac through the new `tabSaveBinaryAs` shell API
+  (`protocol.ts`, `tabs-core.ts`, `core.worker.ts`) and keeps the original untouched.
+  Save over is an explicit button, asks with `window.confirm`, and replaces the open
+  XZvac file through the existing `tabSaveBinary` path (guarded `replaceContent`).
+  Both check `navigator.storage.estimate()` for free space before writing. On any
+  failure the original is untouched and the edits stay in the piece table. After a
+  successful save the saved Blob becomes the new baseline and the table is reset, so
+  the tab continues from the saved copy. Ctrl+S runs Save as.
+- **Close guard:** closing the tab or opening another file with unsaved edits asks via
+  `window.confirm` (`requestClose` / `confirmDiscard`); cancelling keeps the tab, edits
+  and current file. The open file is re-checked against XZvac on window focus and
+  visibility change: if deleted, a status line says "Deleted in XZvac while open; this
+  copy is still readable. Use Save as to keep your edits."; if its size changed, a
+  "Changed in XZvac" status suggests reopening. Worker errors (map, search, regex) are
+  reported in status/messages without disturbing the open file; all editing/saving into
+  XZvac is local, so it works offline.
+- **Patches (`src/hex/patch.ts`):** JSON format `xzvac-hex-patch` version 1 stores
+  `fileSize`, `resultSize` and hunks `{offset, old, new}` with hex byte strings
+  (supporting both the compact and verbose field names on import). Export writes one
+  hunk per modified range relative to the original. Apply verifies every hunk's old
+  bytes first against the current table; on any mismatch **nothing is changed**, and
+  the message says so. The whole apply is a single undo step.
+- **Inspector edit mode (`src/ui/hex/inspector.ts`):** when edit mode is on, the
+  Inspector shows clickable bit buttons for the cursor byte and rows for u8/i8, u16/i16,
+  u32/i32 with endianness from the endian toggle. Writes validate range first
+  (`<type> must be from <min> to <max>.`); out-of-range or non-numeric input changes
+  nothing. Writes go through the same `writeBytes` piece-table path and are undoable.
+- **Search replace (`tools.ts` + findbar):** Replace is only shown in edit mode. It uses
+  the current search matches; same-length replacement is the default and the preview
+  states the match count and that length is unchanged. A Length checkbox opts into
+  changing length (warned/confirmed); Replace replaces one match, Replace all replaces
+  every match as one undo step. Preview updates as the replacement or match set changes.
+- **Address maps (`src/hex/address.ts`):** mapping comes from ELF program headers
+  (PT_LOAD segments in file order, fallback to allocated sections), PE image base plus
+  sections, or a manual base typed by the user (linear over the whole file). Unmapped
+  bytes show an em dash, never an invented address. Go to accepts `@0x...` addresses
+  and reports an address not mapped to the file without moving the cursor. Labelled
+  presets (STM32 flash `0x08000000`, etc.) are common bases, not detections; a manual
+  base takes precedence and does not silently fall back to the header map; Clear manual
+  base returns to the detected map. The address column is opt-in (`Show address column`,
+  persisted in `localStorage` as `xzvac:hex:showAddress`) and appears in the grid as
+  well as the Address column in the Strings and Findings tables; the drawer uses the
+  active map formatter.
+- **Cortex-M suggestion:** `suggestCortexM` inspects the first 8 bytes (initial SP in
+  RAM, reset vector with Thumb bit), file length and existing manual base; it returns
+  reasons and a labelled base candidate. The Tools Address panel shows the reasons, says
+  nothing has been applied, and only the explicit "Use suggested base" button applies
+  it. It is never auto-applied.
+- **Bookmarks (`src/hex/bookmarks.ts`):** range (`offset`, `length`), name, note and one
+  of six colours; limits 5,000 bookmarks, 120-char name, 2,000-char note. Ctrl+B
+  bookmarks the selection (or cursor byte); the Findings drawer's Bookmark button adds
+  the current finding range. The Tools Bookmarks panel lists them with swatch, range,
+  note, Jump and Delete; adding from the panel uses the selection or cursor. Bookmarks
+  are reset on file change and stored in session files.
+- **Structure templates (`src/hex/templates.ts`):** strict JSON `{name, endian,
+  fields:[{name, type, length?}]}`; only types u8/i8/u16/i16/u24/i24/u32/i32/u64/i64/
+  f32/f64/bytes/string with explicit lengths for bytes/string; unknown keys, expressions
+  and code are rejected (`parseTemplate`). Limits: 256 fields, 64 KB per field, 1 MB
+  total, 100 templates. Applying at an offset (or the cursor when blank) validates the
+  offset, shades named fields in the grid, and shows a field/type/offset/size/value
+  table. Fields running past the end of the file show an em dash and a "Some fields run
+  past the end of the file" status instead of inventing bytes. Templates are reset on
+  file change and stored in session files.
+- **Sessions (`src/hex/session.ts`):** ordinary JSON files in XZvac named
+  `<file>.hexsession.json` (format `xzvac-hex-session`, version 1). They store the
+  file's SHA-256 and size, bookmarks, notes, base address, architecture, templates and
+  findings, and never file bytes, strings or extracted text. Saving uses
+  `tabListFiles` + `tabWriteText` (overwrites an existing same-named session,
+  `create` is false). The Session panel lists sessions in XZvac, loads one, and checks
+  the open file's size and SHA-256: on mismatch it shows a visible warning banner
+  (`Warning: file mismatch...`) and status while still restoring bookmarks, templates,
+  notes, base address and architecture. A changed archive/base shows the Manual base
+  state; loading a session resets stale preset text and warning state.
+- **Budget work and sizes:** `cmd-hex-tab` 14.4 KB / 15 KB, `xz-hex-tools` 13.9 KB
+  gzip (53.4 KB raw, lazy and outside the `cmd-*` budget), `cmd-drawer` 7.1 KB,
+  `cmd-inspector` 6.8 KB, `cmd-minimap` 2.6 KB, `cmd-copyas` 1.0 KB, `cmd-hex-guide`
+  4.5 KB, `hex.worker` 14.2 KB / 15 KB, core worker 38.0 KB / 40 KB, index 126.7 KB /
+  130 KB, `verify.worker` 18.3 KB / 20 KB, `cmd-ide-core` 15.0 KB / 15 KB,
+  `cmd-guide` 14.6 KB / 15 KB, `index.html` 5.3 KB / 8 KB. No budget was raised and
+  the version stays 1.0.16.
+- **Tests:** unit suite **278 tests / 28 files**, adding `tests/unit/hex-edit.test.ts`
+  (piece-table overwrite/insert/remove/fill/undo/redo/budget, randomized 1,000-edit
+  equivalence, patch export/parse/apply verification with mismatch atomicity) and
+  `tests/unit/hex-session.test.ts` (ELF/PE/manual address maps, unmapped gaps, preset
+  labels, `@address` go-to, Cortex-M suggestion cases, template parsing strictness and
+  application/truncation, bookmark validation/colour/limits, session serialization/
+  parsing/mismatch/does-not-contain-file-content). E2E: `tests/e2e/hex.spec.ts` adds
+  two tests (12 total in the file, 69 total in 19 specs) covering read-only typing,
+  deliberate edit mode, nibble undo/redo, overwrite/insert with firmware warning and
+  length label, patch apply/mismatch/export, Inspector bits/value/range error, replace
+  preview/all, Save as/Save over hash verification, unsaved close guard and
+  deleted-in-XZvac status; and ELF address mapping, address column, `@address` go-to,
+  gap em dash, preset/manual/clear, Findings bookmark action, Cortex-M suggestion not
+  auto-applied, Strings address column, Ctrl+B bookmarks with name/note/colour/jump/
+  delete, strict templates with rejection and application/overflow, session save/load
+  via XZvac without file content and mismatch warning against a different file.
+  Targeted run: 2 passed (36.3 s). Full `hex.spec.ts`: 12 passed (1.9 min).
+- **Not done in this batch:** disassembly, diff view, terminal `hexdump`/`strings`/
+  `scan`/`entropy`/`carve` commands, Tier 2 formats, and the full non-hex E2E suite was
+  not rerun in this batch (shell API additions are additive; hex spec was rerun).
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

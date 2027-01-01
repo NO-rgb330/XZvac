@@ -565,6 +565,8 @@ export interface CoreApi {
   tabOpenBinary(path: string): Promise<TabOpenBinary>;
   /** Save a replacement Blob over an existing file through guarded replaceContent. */
   tabSaveBinary(path: string, blob: Blob): Promise<TabSaveBinary>;
+  /** Save a Blob as a new file in the home folder (or dirPath) without touching the original. */
+  tabSaveBinaryAs(dirPath: string | undefined, name: string, blob: Blob): Promise<TabSaveBinary>;
   tabSummary(baseSnapshotId?: string): Promise<TabSummaryResult>;
   tabCommit(message: string): Promise<TabCommitResult>;
   // Deterministic diff / prompt engine (Summariser v2). Runs in the core worker, lazily.
