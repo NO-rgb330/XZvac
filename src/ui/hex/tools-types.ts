@@ -14,7 +14,7 @@ import type { HexInspector } from './inspector';
 import type { HexDrawer } from './drawer';
 import type { HexMinimap } from './minimap';
 
-export type ToolsTab = 'edit' | 'address' | 'bookmarks' | 'templates' | 'session' | 'analyze' | 'disasm' | 'diff';
+export type ToolsTab = 'edit' | 'address' | 'bookmarks' | 'templates' | 'session' | 'info' | 'containers' | 'analyze' | 'disasm' | 'diff' | 'case';
 
 export interface SaveFileResult {
   ok: boolean;

@@ -156,7 +156,7 @@ describe('editable custom signature file', () => {
       'not json',
       '[]',
       JSON.stringify({ format: 'wrong', version: 1, signatures: [] }),
-      JSON.stringify({ format: 'xzvac-hex-signatures', version: 2, signatures: [] }),
+      JSON.stringify({ format: 'xzvac-hex-signatures', version: 3, signatures: [] }),
       JSON.stringify({ format: 'xzvac-hex-signatures', version: 1, signatures: [], extra: 1 }),
       JSON.stringify({ format: 'xzvac-hex-signatures', version: 1, signatures: [{ name: 'X', magic: 'ZZ' }] }),
       JSON.stringify({ format: 'xzvac-hex-signatures', version: 1, signatures: [{ name: 'X', magic: 'A' }] }),

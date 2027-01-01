@@ -102,9 +102,31 @@ const SPLIT_GROUPS = [
   },
   {
     // Signature parsers and streaming scanner, shared lazily by the hex worker
-    // and the `scan` command; carve helpers and UI exports stay out of it.
+    // and the `scan` command; carve helpers, custom-schema compiler and UI exports stay out of it.
     name: 'xz-signatures',
-    test: /[\\/]src[\\/]hex[\\/]signatures[\\/](?!carve\.ts$|export\.ts$).+\.ts$/,
+    test: /[\\/]src[\\/]hex[\\/]signatures[\\/](?!carve\.ts$|export\.ts$|custom\.ts$).+\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
+    // Declarative custom signature compiler (v1/v2) shared by the hex worker,
+    // the `scan` command and the lazy Analyze/Case pages.
+    name: 'xz-hex-custom-sig',
+    test: /[\\/]src[\\/]hex[\\/]signatures[\\/]custom\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
+    // Pure structured-format parsers shared by the Info, Containers and Case pages.
+    name: 'xz-hex-formats',
+    test: /[\\/]src[\\/]hex[\\/]formats[\\/]/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
+    // Container listing/extraction core shared by the Containers page and Case recipes.
+    name: 'xz-hex-containers-core',
+    test: /[\\/]src[\\/]hex[\\/]containers\.ts$/,
     includeDependenciesRecursively: false,
     priority: 25,
   },
@@ -119,6 +141,24 @@ const SPLIT_GROUPS = [
     // Lazy Hex Analyze page (histogram, digraph, pointer/checksum finders, SquashFS, split view).
     name: 'xz-hex-analyze',
     test: /[\\/]src[\\/]ui[\\/]hex[\\/]analyze\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
+    name: 'xz-hex-case',
+    test: /[\\/]src[\\/]ui[\\/]hex[\\/]case\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
+    name: 'xz-hex-info',
+    test: /[\\/]src[\\/]ui[\\/]hex[\\/]info\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
+    name: 'xz-hex-containers',
+    test: /[\\/]src[\\/]ui[\\/]hex[\\/]containers\.ts$/,
     includeDependenciesRecursively: false,
     priority: 25,
   },

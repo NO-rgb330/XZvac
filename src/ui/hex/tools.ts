@@ -64,6 +64,9 @@ import type { TabFileEntry } from '../../shell/protocol';
 import type { HexDisasm } from './disasm';
 import type { HexDiff } from './diff';
 import type { HexAnalyze } from './analyze';
+import type { HexInfo } from './info';
+import type { HexContainers } from './containers';
+import type { HexCasePage } from './case';
 import type { HexToolsController, HexToolsHost, OpenFileHandle, SaveFileResult, ToolsTab } from './tools-types';
 
 const HTML = `
@@ -81,9 +84,12 @@ const HTML = `
       <button class="hx-tools-tab" type="button" data-ttab="bookmarks" role="tab">Bookmarks</button>
       <button class="hx-tools-tab" type="button" data-ttab="templates" role="tab">Templates</button>
       <button class="hx-tools-tab" type="button" data-ttab="session" role="tab">Session</button>
+      <button class="hx-tools-tab" type="button" data-ttab="info" role="tab">Info</button>
+      <button class="hx-tools-tab" type="button" data-ttab="containers" role="tab">Containers</button>
       <button class="hx-tools-tab" type="button" data-ttab="analyze" role="tab">Analyze</button>
       <button class="hx-tools-tab" type="button" data-ttab="disasm" role="tab">Disasm</button>
       <button class="hx-tools-tab" type="button" data-ttab="diff" role="tab">Diff</button>
+      <button class="hx-tools-tab" type="button" data-ttab="case" role="tab">Case</button>
     </nav>
     <div class="hx-tools-body">
       <div class="hx-tools-pane" data-tpanel="edit">
@@ -186,9 +192,12 @@ const HTML = `
         <div id="hx-session-list" class="hx-session-list"></div>
         <div id="hx-session-status" class="hx-meta hx-tools-status" role="status"></div>
       </div>
+      <div class="hx-tools-pane hx-info-pane" data-tpanel="info" hidden><div id="hx-info-root"></div></div>
+      <div class="hx-tools-pane hx-cont-pane" data-tpanel="containers" hidden><div id="hx-containers-root"></div></div>
       <div class="hx-tools-pane hx-an-pane" data-tpanel="analyze" hidden><div id="hx-analyze-root"></div></div>
       <div class="hx-tools-pane hx-dis-pane" data-tpanel="disasm" hidden><div id="hx-dis-root"></div></div>
       <div class="hx-tools-pane hx-diff-pane" data-tpanel="diff" hidden><div id="hx-diff-root"></div></div>
+      <div class="hx-tools-pane hx-case-pane" data-tpanel="case" hidden><div id="hx-case-root"></div></div>
     </div>
   </section>
 </div>`;
@@ -289,12 +298,18 @@ class Tools implements HexToolsController {
   private cortex: CortexMSuggestion | undefined;
   private showAddress = false;
   private lastApplied: TemplateApplication | undefined;
+  private info: HexInfo | undefined;
+  private infoLoading = false;
+  private containers: HexContainers | undefined;
+  private containersLoading = false;
   private analyze: HexAnalyze | undefined;
   private analyzeLoading = false;
   private disasm: HexDisasm | undefined;
   private disasmLoading = false;
   private diff: HexDiff | undefined;
   private diffLoading = false;
+  private casePage: HexCasePage | undefined;
+  private caseLoading = false;
 
   constructor(private readonly host: HexToolsHost) {
     const wrap = elex('div');
@@ -548,6 +563,156 @@ class Tools implements HexToolsController {
     this.refreshPanel();
   }
 
+  private ensureCase(): void {
+    if (this.casePage) {
+      this.casePage.onShow();
+      return;
+    }
+    if (this.caseLoading) return;
+    this.caseLoading = true;
+    const seq = this.fileSeq;
+    void import('./case')
+      .then(({ createCasePage }) => {
+        this.caseLoading = false;
+        if (this.casePage) {
+          if (this.tab === 'case' && !this.layer.hidden) this.casePage.onShow();
+          return;
+        }
+        this.casePage = createCasePage({
+          root: this.q('hx-case-root'),
+          getFile: () => {
+            const f = this.openFile();
+            return f ? { name: f.name, length: f.length, source: f.source } : undefined;
+          },
+          getContext: () => ({
+            notes: this.notes,
+            bookmarks: this.bookmarks.map((b) => ({ ...b })),
+            templates: this.templates.map((t) => ({ ...t })),
+            findings: this.host.findingsState.map((x) => ({ ...x })),
+          }),
+          listCaseFiles: async () => {
+            try {
+              return await this.host.core.tabListFiles();
+            } catch {
+              return [];
+            }
+          },
+          readTextFile: async (path) => {
+            try {
+              const res = await this.host.core.tabReadText(path);
+              return res.ok ? res.text : undefined;
+            } catch {
+              return undefined;
+            }
+          },
+          writeTextFile: async (fileName, text) => {
+            try {
+              const files = await this.host.core.tabListFiles();
+              const existing = files.find((f) => f.path === '/home/user/' + fileName);
+              const res = await this.host.core.tabWriteText(existing ? existing.path : null, fileName, text, '\n', false, '/home/user');
+              return res.ok ? { ok: true } : { ok: false, error: res.error };
+            } catch (e) {
+              return { ok: false, error: (e as Error)?.message ?? String(e) };
+            }
+          },
+        });
+        if (seq !== this.fileSeq) { /* still shown on demand */ }
+        if (this.tab === 'case' && !this.layer.hidden) this.casePage.onShow();
+      })
+      .catch((e: unknown) => {
+        this.caseLoading = false;
+        this.host.msg(`The Case tab could not load: ${(e as Error)?.message ?? String(e)}`, true);
+      });
+  }
+
+  private ensureInfo(): void {
+    if (this.info) {
+      this.info.onShow();
+      return;
+    }
+    if (this.infoLoading) return;
+    this.infoLoading = true;
+    const seq = this.fileSeq;
+    void import('./info')
+      .then(({ createInfo }) => {
+        this.infoLoading = false;
+        if (this.info) {
+          if (this.tab === 'info' && !this.layer.hidden) this.info.onShow();
+          return;
+        }
+        this.info = createInfo({
+          root: this.q('hx-info-root'),
+          getFile: () => {
+            const f = this.openFile();
+            return f ? { name: f.name, length: f.length, source: f.source } : undefined;
+          },
+          jumpTo: (offset, length) => {
+            if (!this.openFile()) return;
+            const len = Math.max(1, length ?? 1);
+            const start = Math.max(0, Math.min(offset, Math.max(0, this.fileLength() - 1)));
+            const end = Math.min(Math.max(0, this.fileLength() - 1), start + len - 1);
+            this.host.grid.selectRange(start, end);
+          },
+        });
+        if (seq !== this.fileSeq) this.info.onFileChanged();
+        if (this.tab === 'info' && !this.layer.hidden) this.info.onShow();
+      })
+      .catch((e: unknown) => {
+        this.infoLoading = false;
+        this.host.msg(`The Info tab could not load: ${(e as Error)?.message ?? String(e)}`, true);
+      });
+  }
+
+  private ensureContainers(): void {
+    if (this.containers) {
+      this.containers.onShow();
+      return;
+    }
+    if (this.containersLoading) return;
+    this.containersLoading = true;
+    const seq = this.fileSeq;
+    void import('./containers')
+      .then(({ createContainers }) => {
+        this.containersLoading = false;
+        if (this.containers) {
+          if (this.tab === 'containers' && !this.layer.hidden) this.containers.onShow();
+          return;
+        }
+        this.containers = createContainers({
+          root: this.q('hx-containers-root'),
+          getFile: () => {
+            const f = this.openFile();
+            return f ? { name: f.name, length: f.length, source: f.source } : undefined;
+          },
+          jumpTo: (offset, length) => {
+            if (!this.openFile()) return;
+            const len = Math.max(1, length ?? 1);
+            const start = Math.max(0, Math.min(offset, Math.max(0, this.fileLength() - 1)));
+            const end = Math.min(Math.max(0, this.fileLength() - 1), start + len - 1);
+            this.host.grid.selectRange(start, end);
+          },
+          saveBinaryAs: async (name, blob) => {
+            try {
+              const res = await this.host.core.tabSaveBinaryAs(undefined, name, blob);
+              return res.ok ? { ok: true, path: res.path } : { ok: false, error: res.error };
+            } catch (e) {
+              return { ok: false, error: (e as Error)?.message ?? String(e) };
+            }
+          },
+          openPath: async (path) => {
+            const h = this.host as unknown as { openPath?: (p: string) => Promise<void> };
+            if (typeof h.openPath === 'function') await h.openPath(path);
+          },
+        });
+        if (seq !== this.fileSeq) this.containers.onFileChanged();
+        if (this.tab === 'containers' && !this.layer.hidden) this.containers.onShow();
+      })
+      .catch((e: unknown) => {
+        this.containersLoading = false;
+        this.host.msg(`The Containers tab could not load: ${(e as Error)?.message ?? String(e)}`, true);
+      });
+  }
+
   private ensureAnalyze(): void {
     if (this.analyze) {
       this.analyze.onShow();
@@ -716,9 +881,12 @@ class Tools implements HexToolsController {
     else if (this.tab === 'address') this.renderAddress();
     else if (this.tab === 'bookmarks') this.renderBookmarks();
     else if (this.tab === 'templates') this.renderTemplates();
+    else if (this.tab === 'info') this.ensureInfo();
+    else if (this.tab === 'containers') this.ensureContainers();
     else if (this.tab === 'analyze') this.ensureAnalyze();
     else if (this.tab === 'disasm') this.ensureDisasm();
     else if (this.tab === 'diff') this.ensureDiff();
+    else if (this.tab === 'case') this.ensureCase();
     else this.refreshSessionPanel();
   }
 
@@ -793,6 +961,8 @@ class Tools implements HexToolsController {
     const h = this.host;
     this.disasm?.onFileChanged();
     this.diff?.onFileChanged();
+    this.info?.onFileChanged();
+    this.containers?.onFileChanged();
     this.analyze?.onFileChanged();
     h.source = source;
     h.blob = blob;
@@ -825,6 +995,8 @@ class Tools implements HexToolsController {
     this.statusKey = '';
     this.disasm?.onFileChanged();
     this.diff?.onFileChanged();
+    this.info?.onFileChanged();
+    this.containers?.onFileChanged();
     this.analyze?.onFileChanged();
     this.replaceWrap.hidden = !this.host.editMode;
     this.setReplacePreview('', false);
@@ -883,6 +1055,8 @@ class Tools implements HexToolsController {
     this.statusKey = '';
     this.disasm?.onFileChanged();
     this.diff?.onFileChanged();
+    this.info?.onFileChanged();
+    this.containers?.onFileChanged();
     this.analyze?.onFileChanged();
     if (this.host.editMode) this.applyEditModeUi(false);
     this.host.addressFormat = undefined;
@@ -992,6 +1166,9 @@ class Tools implements HexToolsController {
     this.replaceWrap.remove();
     this.disasm?.shutdown();
     this.diff?.shutdown();
+    this.casePage?.shutdown();
+    this.info?.shutdown();
+    this.containers?.shutdown();
     this.analyze?.shutdown();
   }
 

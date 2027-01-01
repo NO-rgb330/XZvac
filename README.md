@@ -211,19 +211,32 @@ is uploaded, and the app keeps working offline after the first visit.
     or a manual base override the header map. A raw Cortex-M vector table is offered as a
     suggestion with reasons and never applied automatically. **Bookmarks** (Ctrl+B or the
     Findings bookmark button) store a named range, note and colour, with jump/delete.
-    **Templates** are strict JSON `{name, endian, fields:[{name, type, length?}]}` (fixed
-    types/lengths only, no expressions) applied at any offset with grid annotations and a
-    field/value table. **Sessions** are ordinary XZvac JSON files (`*.hexsession.json`)
+    **Templates** are strict JSON applied at any offset with grid annotations and a
+    field/value table. Version 1 fields are `{name, type, length?}` with fixed integer,
+    float, bytes and string types. Version 2 still rejects expressions/code but adds
+    `count` on any field, nested `struct` fields (bounded depth/expansion), `bitfield`
+    with named bit widths, `pointer` with optional `base` and resolved target offsets,
+    string encodings (`ascii`, `utf-8`, `utf-16le`, `utf-16be`), `enum` labels on
+    integers/bitfields, and `when` conditions (`equals`, `min`, `max`) on previously
+    declared fields. Both versions round-trip through the canonical template JSON and
+    session files. **Sessions** are ordinary XZvac JSON files (`*.hexsession.json`)
     holding bookmarks, notes, base address, architecture, templates and findings plus the
     file's SHA-256 and size, never file bytes or strings; loading checks the open file and
     shows a mismatch warning while still restoring the annotations. **Analyze** (Tools ->
     Analyze) adds a selection byte histogram and 256x256 byte-pair (digraph) plot, a
-    pointer finder for 4-byte LE/BE values resolving into mapped segments (click a hit to
-    jump to its target), a checksum finder (CRC-32, Adler-32, FNV-1a, CRC-16 and sums)
+    pointer finder for 4- or 8-byte LE/BE values resolving into mapped segments (width
+    selector, aligned-or-any stride; click a hit to jump to its target), **Find string
+    refs** scans strings in the first 8 MB and lists 4/8-byte pointers that reference
+    their mapped addresses, a checksum finder (CRC-32, Adler-32, FNV-1a, CRC-16 and sums)
     with optional target-byte matching, gzip-region decompression into a new XZvac file
     with a size limit, a read-only SquashFS 4 listing, a split view of two offsets, and an
     editable strict-JSON custom signature file (`/home/user/hex-signatures.json`,
-    `xzvac-hex-signatures` v1) shared with Findings and `scan`. **Disassembly** (Tools ->
+    `xzvac-hex-signatures` v1 or v2) shared with Findings and `scan`. v2 accepts magic
+    wildcards (`??`, nibble `?`), a byte `mask` ANDed into the magic, `alignment`
+    (1-4096), `additional` patterns, `values` (u8/u16/u32/u64 LE/BE), `strings` in
+    ASCII/UTF-8/UTF-16, and `checksum` validation (crc32, adler32, fnv1a32, sum8,
+    sum16le, sum16be) with bounded header/body reads; v1 files keep their old strict
+    schema. Saving normalizes to v2. **Disassembly** (Tools ->
     Disasm, or the Disasm bar button) loads a local vendored copy of Capstone
     (Capstone.js 5.0.9, BSD-3-Clause, no CDN) in its own lazy worker only on first use.
     The architecture and mode are shown at all times and pre-selected from ELF, PE or
@@ -236,7 +249,13 @@ is uploaded, and the app keeps working offline after the first visit.
     addresses; direct branch/call targets are clickable to follow, Alt+Left or Back
     returns, and direct call targets inside the listing get guessed labels such as
     `sub_00400090 (guess)`. **Export text** and **Export JSON** (`xzvac-hex-disasm` v1)
-    download the loaded listing with labels. **Binary Diff** (Tools -> Diff, or the Diff bar
+    download the loaded listing with labels. **Analyze functions** decodes up to 16 KB
+    from the selection/cursor and builds a function list, basic-block CFG, call graph
+    (callers/callees), and call/jump/data/string cross-references; the side panel jumps
+    between blocks and xrefs. Labels, comments, manually defined functions and imported
+    symbols (`{address: name}` or exported annotations JSON) are validated and persisted
+    in `localStorage` per file name+size; **Export annotations** writes JSON and IDA or
+    Ghidra Python scripts applying the labels/comments. **Binary Diff** (Tools -> Diff, or the Diff bar
     button) compares the open file A with another XZvac file or a PC file B in two modes.
     **Same offsets** compares bytes at equal offsets for equal-size patched images;
     **Aligned** finds content-defined chunk anchors with a rolling hash and runs Myers diff
@@ -246,7 +265,37 @@ is uploaded, and the app keeps working offline after the first visit.
     inside; a minimap of differences can be clicked to jump; side-by-side hex rows scroll
     together; the diff exports as JSON (`xzvac-hex-diff` v1), text or a standalone
     script-free HTML report with byte previews; and **Compare instructions** disassembles
-    the first 16 KB of both files into an instruction-level diff (same/changed/added/removed).
+    a selectable range (A offset, B offset, 1-256 KB; decimal, `0x` hex or K/M suffix) or
+    auto-starts at 0 / PE `.text`, detecting the architecture from each file header, and
+    shows an instruction-level diff (same/changed/added/removed; 3,000 instructions and
+    2,000 rows shown per side).
+    **Info** (Tools -> Info) is a structured binary inspector producing a report and JSON
+    export for ELF (32/64, headers, segments, sections, symbols, imports/exports,
+    relocations, notes), PE/PE+ (sections, directories, imports/exports, resources, TLS,
+    relocations, Rich header, overlay, optional CLR header and .NET metadata: BSJB root,
+    streams, module/MVID, assembly identity, types with methods, assembly references,
+    resources, managed entry point), Mach-O (including fat headers), WebAssembly, Java
+    class, Android DEX, Flattened Device Tree, MBR/GPT partitions and Intel HEX /
+    Motorola S-record. Heuristics add packer/toolchain markers (UPX, ASPack, VMProtect,
+    .NET/BSJB, Go/Rust, MSVC, GCC/Clang, PyInstaller, AutoIt, Electron), packer-like
+    section names and high-entropy section warnings; every row/region with an offset
+    jumps in the grid.
+    **Containers** (Tools -> Containers) lists archives and firmware without mounting or
+    executing anything: ZIP (shared ZIP reader), TAR and TAR.GZ, gzip/xz/bzip2/zstd/LZ4
+    streams, SquashFS 4 listings with bounded regular-file extraction (full blocks and
+    fragments), CramFS directory listings, UBI/UBIFS/JFFS2 recovery-style structure scans,
+    U-Boot uImage, Android boot images, FDT, MBR/GPT partitions and Intel HEX/S-record
+    segments. Entries can be filtered and extracts are saved as a new XZvac file with a
+    chosen max size (1-128 MB default 16 MB) and sanitized name; unsupported extraction
+    paths fail with a clear message.
+    **Case** (Tools -> Case) is a workspace stored as ordinary JSON (`*.hexcase.json`,
+    `xzvac-hex-case` v1). It keeps a case name/notes/history and up to 200 files with
+    size/SHA-256, notes, findings, bookmarks, templates, disassembly annotations and
+    evidence entries (hash, info, scan, strings, containers). **Add current file** gathers
+    the live context; allowlisted recipes (strict JSON list of `hash`, `info`, `scan`,
+    `strings` with minLength/max, `containers`, `report`; no expressions/code) run on the
+    open file and record evidence. Cases save/load/import and export a Markdown report or
+    a standalone script-free HTML report with escaped content.
     **Tier 2 formats** are detected by the same streaming scanner: JFFS2 nodes (header
     CRC), CramFS (both byte orders), UBI erase-counter and volume-ID headers, UBIFS
     nodes, Zstandard frames, LZ4 frames, bzip2 streams, LZMA-alone streams (weak magic
@@ -345,8 +394,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 382 Vitest unit tests in 32 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as/entropy/strings/Tier 1 + Tier 2 signatures/scanner/carving/piece table/patch/addresses/templates/bookmarks/session, disassembly detection/engine/native-Capstone fixtures, binary diff same-offset/aligned/view/exports, terminal formatters, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
-npm run e2e        # 72 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 10 minutes)
+npm test           # 425 Vitest unit tests in 38 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as/entropy/strings/Tier 1 + Tier 2 signatures/scanner/carving/piece table/patch/addresses/templates (v1/v2)/bookmarks/session, binary format parsers + .NET metadata + containers/case workspace, disassembly detection/engine/native-Capstone/analysis fixtures, binary diff same-offset/aligned/instruction-range/view/exports, terminal formatters, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
+npm run e2e        # 84 Playwright tests in 22 specs in real Chrome against a fresh build + preview (about 13 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -385,10 +434,16 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.8 KB | 15 KB |
 | `assets/cmd-hex-*.js` (Hex Analyser command) | 0.5 KB | 15 KB |
 | `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI, findings wiring, tools host) | 14.3 KB (+ 4.1 KB CSS) | 15 KB (guard added) |
-| `assets/xz-hex-tools-*.js` (lazy Tools panel: editing/save/patch/replace, addresses, bookmarks, templates, sessions, Disasm and Diff tabs) | 15.4 KB | not a `cmd-*` chunk (lazy on first use) |
-| `assets/xz-hex-analyze-*.js` (lazy Analyze page: histogram, digraph, pointer/checksum, gzip, SquashFS, split view, custom signatures) | 6.1 KB | not a `cmd-*` chunk (lazy on first use) |
-| `assets/cmd-disasm-*.js` (lazy Disassembly tab UI) | 6.5 KB | 15 KB (generic cmd-*) |
-| `assets/cmd-diff-*.js` (lazy Binary Diff tab UI, hex-diff chunk) | 10.1 KB | 15 KB (generic cmd-*) |
+| `assets/xz-hex-tools-*.js` (lazy Tools panel: editing/save/patch/replace, addresses, bookmarks, templates, sessions, Disasm and Diff tabs) | 16.6 KB | not a `cmd-*` chunk (lazy on first use) |
+| `assets/xz-hex-analyze-*.js` (lazy Analyze page: histogram, digraph, pointer/checksum, string refs, gzip, SquashFS, split view, custom signatures) | 7.0 KB | not a `cmd-*` chunk (lazy on first use) |
+| `assets/xz-hex-info-*.js` / `xz-hex-containers-*.js` / `xz-hex-case-*.js` (lazy Info, Containers and Case pages) | 2.1 / 2.5 / 4.5 KB | 15 / 15 / 20 KB (guards added) |
+| `assets/xz-hex-formats-*.js` (shared ELF/PE/Mach-O/.NET/WASM/Java/DEX/FDT/MBR/GPT/HEX/SREC parsers) | 20.7 KB | 25 KB (guard added) |
+| `assets/xz-hex-containers-core-*.js` (shared container listing/extraction core) | 7.4 KB | 20 KB (guard added) |
+| `assets/xz-hex-custom-sig-*.js` (shared v1/v2 custom signature compiler, one per build graph) | 4.4 KB each | 10 KB (guard added) |
+| `assets/cmd-disasm-*.js` (lazy Disassembly UI chunk) | 11.2 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-diff-*.js` (lazy Binary Diff UI chunk) | 10.5 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-containers-*.js` (shared container helper chunk) | 8.6 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-intelhex-*.js` / `cmd-squashfs-*.js` (shared HEX/SREC and SquashFS helpers) | 5.0 / 3.4 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-carve-*.js` (lazy carve helpers + `carve` command) | 0.4 / 1.0 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-hexdump-*.js` (lazy `hexdump` command) | 0.7 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-strings-*.js` (lazy `strings` command + shared string formatter) | 0.6 / 2.3 KB | 15 KB (generic cmd-*) |
@@ -400,7 +455,7 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | `assets/cmd-copyas-*.js` (lazy copy-as encoders/export Blob) | 1.0 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 6.4 KB | 15 KB (guard added) |
 | `assets/hex.worker-*.js` (Hex SHA-256, search, entropy map, strings and scanner worker; parser code is in the shared signatures chunk) | 8.4 KB | 15 KB (guard added) |
-| `assets/xz-signatures-*.js` (Tier 1 + Tier 2 + custom signature validators and streaming scanner, shared by the hex worker and `scan`; one chunk per main/worker build) | 14.7 KB each | 15 KB (guard added) |
+| `assets/xz-signatures-*.js` (Tier 1 + Tier 2 signature validators and streaming scanner, shared by the hex worker and `scan`; custom schema compiler split into `xz-hex-custom-sig`) | 13.5-13.6 KB each | 15 KB (guard added) |
 | `assets/disasm.worker-*.js` (Disassembly worker; lazy-loads the vendored Capstone chunk and WASM) | 3.5 KB | 15 KB (guard added) |
 | `assets/diff.worker-*.js` (same-offset and aligned binary diff worker) | 3.5 KB | 15 KB (guard added) |
 | `assets/xz-capstone-*.js` + `assets/capstone-*.wasm` (vendored Capstone.js 5.0.9, lazy on first disassembly; precached for offline) | 83.3 KB gz JS + 3.2 MB WASM (976.3 KB gz) | vendored third-party, not a `cmd-*` budget |

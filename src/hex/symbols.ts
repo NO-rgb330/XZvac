@@ -240,3 +240,42 @@ export function formatSymbolLine(s: BinarySymbol): string {
   const size = s.size ? ` size=${s.size}` : '';
   return `0x${s.address.toString(16).toUpperCase().padStart(8, '0')} ${s.kind.padEnd(8)} ${s.name}${size} [${s.source}]`;
 }
+
+/** Read the ELF/PE entry point address (virtual address), or undefined when unavailable. */
+export async function readEntryPoint(source: ByteSource): Promise<number | undefined> {
+  try {
+    if (source.length < 32) return undefined;
+    const h = await readAt(source, 0, 4096);
+    if (h.length >= 4 && h[0] === 0x7f && h[1] === 0x45 && h[2] === 0x4c && h[3] === 0x46) {
+      const cls = h[4];
+      const data = h[5];
+      if ((cls !== 1 && cls !== 2) || (data !== 1 && data !== 2)) return undefined;
+      const le = data === 1;
+      const is64 = cls === 2;
+      if (is64) return u64(h, 24, le);
+      return u32(h, 24, le);
+    }
+    if (h.length >= 64 && h[0] === 0x4d && h[1] === 0x5a) {
+      const peOff = u32(h, 0x3c, true);
+      if (peOff === undefined || peOff + 24 > h.length) return undefined;
+      if (h[peOff] !== 0x50 || h[peOff + 1] !== 0x45) return undefined;
+      const optSize = u16(h, peOff + 20, true) ?? 0;
+      const opt = peOff + 24;
+      if (opt + 2 > h.length || optSize < 2) return undefined;
+      const magic = u16(h, opt, true);
+      const rva = u32(h, opt + 16, true);
+      if (rva === undefined || rva === 0) return undefined;
+      if (magic === 0x10b) {
+        const base = u32(h, opt + 28, true);
+        return base === undefined ? undefined : base + rva;
+      }
+      if (magic === 0x20b) {
+        const base = u64(h, opt + 24, true);
+        return base === undefined ? undefined : base + rva;
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Lazy Binary Diff tab UI (milestone 8). Compare the open file (A) with a
  * second file from XZvac or the PC (B) in same-offset or aligned mode, with
  * side-by-side virtualised rows, synced scrolling, change list, minimap and
@@ -65,7 +65,13 @@ const HTML = `
     <button id="hx-diff-export-json" class="hx-btn" type="button" disabled>Export JSON</button>
     <button id="hx-diff-export-text" class="hx-btn" type="button" disabled>Export text</button>
     <button id="hx-diff-export-html" class="hx-btn" type="button" disabled title="Download a standalone HTML report">Export HTML report</button>
-    <button id="hx-diff-instr-run" class="hx-btn" type="button" disabled title="Disassemble the first 16 KB of both files and compare instructions">Compare instructions</button>
+    <button id="hx-diff-instr-run" class="hx-btn" type="button" disabled title="Disassemble both files and compare instructions">Compare instructions</button>
+    <label class="hx-field" for="hx-diff-instr-aoff">A off</label>
+    <input id="hx-diff-instr-aoff" class="hx-goto hx-edit-small" type="text" placeholder="auto" spellcheck="false" autocomplete="off">
+    <label class="hx-field" for="hx-diff-instr-boff">B off</label>
+    <input id="hx-diff-instr-boff" class="hx-goto hx-edit-small" type="text" placeholder="auto" spellcheck="false" autocomplete="off">
+    <label class="hx-field" for="hx-diff-instr-len">Bytes</label>
+    <input id="hx-diff-instr-len" class="hx-goto hx-edit-small" type="text" value="16384" spellcheck="false" autocomplete="off">
   </div>
   <div id="hx-diff-b-label" class="hx-meta"></div>
   <div id="hx-diff-status" class="hx-meta hx-tools-status" role="status"></div>
@@ -169,6 +175,9 @@ class Diff implements HexDiff {
   private readonly instrWrap: HTMLElement;
   private readonly instrStatus: HTMLElement;
   private readonly instrList: HTMLElement;
+  private readonly instrAOff: HTMLInputElement;
+  private readonly instrBOff: HTMLInputElement;
+  private readonly instrLen: HTMLInputElement;
   private readonly runBtn: HTMLButtonElement;
 
   private files: TabFileEntry[] = [];
@@ -213,6 +222,9 @@ class Diff implements HexDiff {
     this.instrWrap = q('hx-diff-instr-wrap');
     this.instrStatus = q('hx-diff-instr-status');
     this.instrList = q('hx-diff-instr-list');
+    this.instrAOff = q<HTMLInputElement>('hx-diff-instr-aoff');
+    this.instrBOff = q<HTMLInputElement>('hx-diff-instr-boff');
+    this.instrLen = q<HTMLInputElement>('hx-diff-instr-len');
     this.runBtn = q<HTMLButtonElement>('hx-diff-run');
 
     q('hx-diff-refresh').addEventListener('click', () => void this.refreshFileList());
@@ -469,7 +481,7 @@ class Diff implements HexDiff {
     if (!res || !view) return;
     const s = res.stats;
     this.statsEl.textContent =
-      `${res.mode === 'aligned' ? 'Aligned' : 'Same-offset'} diff: ${s.changes} change${s.changes === 1 ? '' : 's'} â€” ` +
+      `${res.mode === 'aligned' ? 'Aligned' : 'Same-offset'} diff: ${s.changes} change${s.changes === 1 ? '' : 's'} — ` +
       `${s.bytesChanged.toLocaleString('en-US')} byte${s.bytesChanged === 1 ? '' : 's'} changed, ` +
       `${s.bytesAdded.toLocaleString('en-US')} added, ${s.bytesRemoved.toLocaleString('en-US')} removed` +
       (s.replaced ? ` (${s.replaced} gap${s.replaced === 1 ? '' : 's'} reported as replaced after a limit)` : '');
@@ -494,12 +506,12 @@ class Diff implements HexDiff {
       title.textContent = `#${i + 1} ${c.kind}`;
       const ranges = document.createElement('span');
       ranges.className = 'hx-meta';
-      ranges.textContent = ` A ${padOffset(c.startA)}..${padOffset(c.startA + c.lengthA)} (${c.lengthA} B) â†’ B ${padOffset(c.startB)}..${padOffset(c.startB + c.lengthB)} (${c.lengthB} B)`;
+      ranges.textContent = ` A ${padOffset(c.startA)}..${padOffset(c.startA + c.lengthA)} (${c.lengthA} B) → B ${padOffset(c.startB)}..${padOffset(c.startB + c.lengthB)} (${c.lengthB} B)`;
       const inside = findingsForChange(c, findings);
       const insideEl = document.createElement('span');
       insideEl.className = 'hx-meta hx-diff-inside';
       insideEl.textContent = inside.length ? ` inside: ${inside.join(', ')}` : ' no findings';
-      btn.title = `${diffChangeLabel(c)}${inside.length ? ` â€” inside: ${inside.join(', ')}` : ''}`;
+      btn.title = `${diffChangeLabel(c)}${inside.length ? ` — inside: ${inside.join(', ')}` : ''}`;
       btn.append(title, ranges, insideEl);
       frag.append(btn);
     });
@@ -737,13 +749,35 @@ class Diff implements HexDiff {
     this.instrStatus.classList.remove('err');
     this.instrStatus.textContent = `Disassembling ${a.name} and ${b.name}...`;
     try {
-      const maxBytes = 16 * 1024;
-      const [ab, bb] = await Promise.all([
-        a.source.read(0, Math.min(a.length, maxBytes)),
-        b.source.read(0, Math.min(b.length, maxBytes)),
-      ]);
-      const detA = detectDisasmArch(ab.subarray(0, Math.min(4096, ab.length)));
-      const detB = detectDisasmArch(bb.subarray(0, Math.min(4096, bb.length)));
+      const parseOff = (raw: string): number | undefined => {
+        const t = raw.trim();
+        if (!t) return undefined;
+        let v: number;
+        if (/^0x[0-9a-f]+$/i.test(t)) v = parseInt(t, 16);
+        else {
+          const m = /^(\d+)\s*(k|m)?$/i.exec(t);
+          if (!m) return undefined;
+          v = Number(m[1]) * (m[2]?.toLowerCase() === 'm' ? 1024 * 1024 : m[2]?.toLowerCase() === 'k' ? 1024 : 1);
+        }
+        return Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+      };
+      const rawLen = parseOff(this.instrLen.value) ?? 16 * 1024;
+      if (rawLen < 1 || rawLen > 256 * 1024) {
+        this.instrStatus.textContent = 'Bytes must be between 1 and 256K.';
+        this.instrStatus.classList.add('err');
+        return;
+      }
+      const manualA = parseOff(this.instrAOff.value);
+      const manualB = parseOff(this.instrBOff.value);
+      if ((this.instrAOff.value.trim() && manualA === undefined) || (this.instrBOff.value.trim() && manualB === undefined)) {
+        this.instrStatus.textContent = 'Offsets must be decimal, 0x hex or end with K/M.';
+        this.instrStatus.classList.add('err');
+        return;
+      }
+      const headerA = await a.source.read(0, Math.min(a.length, 4096));
+      const headerB = await b.source.read(0, Math.min(b.length, 4096));
+      const detA = detectDisasmArch(headerA.subarray(0, Math.min(4096, headerA.length)));
+      const detB = detectDisasmArch(headerB.subarray(0, Math.min(4096, headerB.length)));
       const arch: DisasmArch | undefined = detA?.arch ?? detB?.arch;
       if (!arch) {
         this.instrStatus.textContent = 'No ELF, PE or uImage architecture was detected in either file.';
@@ -757,10 +791,10 @@ class Diff implements HexDiff {
         const text = map.segments.find((s) => s.name === '.text');
         return text?.offset ?? map.segments[0]?.offset ?? 0;
       };
-      const startA = startFor(mapA);
-      const startB = startFor(mapB);
-      const aLen = Math.max(0, Math.min(a.length - startA, maxBytes));
-      const bLen = Math.max(0, Math.min(b.length - startB, maxBytes));
+      const startA = manualA !== undefined ? Math.min(manualA, Math.max(0, a.length - 1)) : startFor(mapA);
+      const startB = manualB !== undefined ? Math.min(manualB, Math.max(0, b.length - 1)) : startFor(mapB);
+      const aLen = Math.max(0, Math.min(a.length - startA, rawLen));
+      const bLen = Math.max(0, Math.min(b.length - startB, rawLen));
       if (aLen <= 0 || bLen <= 0) {
         this.instrStatus.textContent = 'There are no code bytes to compare.';
         this.instrStatus.classList.add('err');
@@ -807,7 +841,7 @@ class Diff implements HexDiff {
           const td = document.createElement('td');
           if (!tok) {
             td.className = 'hx-diff-instr-empty';
-            td.textContent = 'â€”';
+            td.textContent = '—';
             return td;
           }
           const addr = document.createElement('span');

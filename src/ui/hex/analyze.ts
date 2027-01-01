@@ -8,6 +8,8 @@ import type { ByteSource } from '../../hex/source';
 import { parseMagnitude, parseOffset } from '../../hex/offset';
 import { byteClass, formatOffset, hexByte, offsetDigits } from '../../hex/view';
 import { byteHistogram, checksumValues, digraphCounts, findPointers, topDigraphs, valueBytes } from '../../hex/analysis';
+import { findStringPointerXrefs } from '../../hex/disasm/analysis';
+import { scanStrings } from '../../hex/strings';
 import { decompressGzipLimited } from '../../hex/decompress';
 import { listSquashFs, type SquashEntry } from '../../hex/squashfs';
 import { formatHexdump } from '../../hex/terminal';
@@ -58,8 +60,11 @@ const HTML = `
   <section class="hx-an-box">
     <div class="hx-tools-sec">Pointer finder</div>
     <div class="hx-tools-row">
-      <label class="hx-check"><input id="hx-an-ptr-aligned" type="checkbox" checked> 4-byte aligned only</label>
+      <label class="hx-check"><input id="hx-an-ptr-aligned" type="checkbox" checked> aligned only</label>
+      <label class="hx-field" for="hx-an-ptr-width">Width</label>
+      <select id="hx-an-ptr-width" class="hx-select" aria-label="Pointer width"><option value="4">4 bytes</option><option value="8">8 bytes</option></select>
       <button id="hx-an-ptr-run" class="hx-btn hx-primary" type="button">Find pointers</button>
+      <button id="hx-an-str-refs-run" class="hx-btn" type="button" title="Scan for pointer words that reference mapped strings">Find string refs</button>
       <button id="hx-an-ptr-cancel" class="hx-btn" type="button" hidden>Cancel</button>
       <span id="hx-an-ptr-status" class="hx-meta" role="status"></span>
     </div>
@@ -116,7 +121,7 @@ const HTML = `
   </section>
   <section class="hx-an-box">
     <div class="hx-tools-sec">Custom signature file (C:\\home\\user\\${CUSTOM_SIGNATURES_FILE})</div>
-    <p class="hx-meta">Strict JSON: format "xzvac-hex-signatures", version 1, signatures with name, magic hex, optional magicOffset, headerBytes, confidence (low/medium/high), minFileSize, maxFileSize. The Findings scanner and scan command read this file.</p>
+    <p class="hx-meta">Strict JSON: format "xzvac-hex-signatures", version 1 or 2. v1: name, magic hex, optional magicOffset, headerBytes, confidence, minFileSize, maxFileSize. v2 adds ??/nibble wildcards, mask (byte bitmask, ANDed into magic), alignment (1-4096), additional [{offset, magic}], values [{offset, size 1/2/4/8, endian, value}], strings [{offset, text, encoding}], and checksum {type: crc32/adler32/fnv1a32/sum8/sum16le/sum16be, offset, length, valueOffset, size, endian}. No expressions or code. The Findings scanner and scan command read this file.</p>
     <textarea id="hx-an-sig-json" class="hx-tools-text" rows="8" spellcheck="false"></textarea>
     <div class="hx-tools-row">
       <button id="hx-an-sig-save" class="hx-btn hx-primary" type="button">Validate and save</button>
@@ -146,6 +151,7 @@ class Analyze implements HexAnalyze {
   private readonly histInfo: HTMLElement;
   private readonly digraphInfo: HTMLElement;
   private readonly ptrAligned: HTMLInputElement;
+  private readonly ptrWidth: HTMLSelectElement;
   private readonly ptrStatus: HTMLElement;
   private readonly ptrMapEl: HTMLElement;
   private readonly ptrList: HTMLElement;
@@ -182,6 +188,7 @@ class Analyze implements HexAnalyze {
     this.histInfo = q('hx-an-hist-info');
     this.digraphInfo = q('hx-an-digraph-info');
     this.ptrAligned = q<HTMLInputElement>('hx-an-ptr-aligned');
+    this.ptrWidth = q<HTMLSelectElement>('hx-an-ptr-width');
     this.ptrStatus = q('hx-an-ptr-status');
     this.ptrMapEl = q('hx-an-ptr-map');
     this.ptrList = q('hx-an-ptr-list');
@@ -206,6 +213,7 @@ class Analyze implements HexAnalyze {
 
     q('hx-an-refresh').addEventListener('click', () => void this.refreshSelection());
     q('hx-an-ptr-run').addEventListener('click', () => void this.runPointerScan());
+    q('hx-an-str-refs-run').addEventListener('click', () => void this.runStringRefScan());
     this.ptrCancel.addEventListener('click', () => {
       this.ptrAbort?.abort();
     });
@@ -267,7 +275,7 @@ class Analyze implements HexAnalyze {
     }
     const map = this.host.getAddressMap();
     this.ptrMapEl.textContent = map
-      ? `Address map: ${map.detail} · ${map.segments.length} segment(s). 4-byte LE/BE values that point inside the mapped file are listed.`
+      ? `Address map: ${map.detail} · ${map.segments.length} segment(s). 4- or 8-byte LE/BE values that point inside the mapped file are listed.`
       : 'No address map: set a manual base in the Address page or open an ELF/PE image to find pointers.';
     if (!this.chkStart.value.trim()) this.chkStart.value = `0x${formatOffset(this.defaultStart(), offsetDigits(f.length))}`;
     if (!this.chkLen.value.trim()) this.chkLen.value = String(this.defaultLength());
@@ -424,10 +432,12 @@ class Analyze implements HexAnalyze {
     this.ptrCancel.hidden = false;
     this.ptrList.replaceChildren();
     this.setStatus(this.ptrStatus, 'Scanning for pointers...');
-    const stride = this.ptrAligned.checked ? 4 : 1;
+    const width: 4 | 8 = this.ptrWidth.value === '8' ? 8 : 4;
+    const stride = this.ptrAligned.checked ? width : 1;
     try {
       const res = await findPointers(f.source, map, {
         stride,
+        width,
         max: 2000,
         cancelled: () => abort.signal.aborted,
         onProgress: (done, total, hits) => {
@@ -464,6 +474,77 @@ class Analyze implements HexAnalyze {
       );
     } catch (e) {
       this.setStatus(this.ptrStatus, `Pointer scan failed: ${(e as Error)?.message ?? String(e)}`, true);
+    } finally {
+      this.ptrCancel.hidden = true;
+    }
+  }
+
+  private async runStringRefScan(): Promise<void> {
+    const f = this.host.getFile();
+    if (!f) {
+      this.setStatus(this.ptrStatus, 'Open a file first.', true);
+      return;
+    }
+    const map = this.host.getAddressMap();
+    if (!map || !map.segments.length) {
+      this.setStatus(this.ptrStatus, 'No address mapping. Set a manual base in the Address page or open an ELF/PE image.', true);
+      return;
+    }
+    this.ptrAbort?.abort();
+    const abort = new AbortController();
+    this.ptrAbort = abort;
+    this.ptrCancel.hidden = false;
+    this.ptrList.replaceChildren();
+    this.setStatus(this.ptrStatus, 'Scanning strings and pointer references...');
+    try {
+      const scanLen = Math.min(f.length, 8 * 1024 * 1024);
+      const win = {
+        length: scanLen,
+        read: async (start: number, end: number) => f.source.read(Math.min(start, scanLen), Math.min(end, scanLen)),
+      };
+      const strRes = await scanStrings(win, { minLength: 4, maxStrings: 2000, cancelled: () => abort.signal.aborted });
+      if (abort.signal.aborted) {
+        this.setStatus(this.ptrStatus, 'Cancelled.');
+        return;
+      }
+      const strings = strRes.strings.map((st) => ({ offset: st.offset, length: st.length, text: st.text }));
+      if (!strings.length) {
+        this.setStatus(this.ptrStatus, 'No strings of at least 4 characters found in the scanned window.');
+        return;
+      }
+      const width: 4 | 8 = this.ptrWidth.value === '8' ? 8 : 4;
+      const stride = this.ptrAligned.checked ? width : 1;
+      const res = await findStringPointerXrefs(f.source, map, strings, {
+        stride,
+        max: 1000,
+        cancelled: () => abort.signal.aborted,
+        onProgress: (done, total) => this.setStatus(this.ptrStatus, `Scanned ${done.toLocaleString('en-US')} / ${total.toLocaleString('en-US')} bytes for string refs...`),
+      });
+      if (abort.signal.aborted) {
+        this.setStatus(this.ptrStatus, 'Cancelled.');
+        return;
+      }
+      if (!res.hits.length) {
+        this.setStatus(this.ptrStatus, `No pointer references to the ${strings.length} mapped string(s) were found.`);
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const hit of res.hits.slice(0, MAX_POINTER_ROWS)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'hx-an-row';
+        btn.title = 'Jump to the referencing word';
+        btn.textContent = `${hit.kind} at 0x${formatOffset(hit.fromOffset, offsetDigits(f.length))} -> string @ 0x${formatOffset(hit.stringOffset, offsetDigits(f.length))} "${hit.text.slice(0, 48)}"`;
+        btn.addEventListener('click', () => {
+          this.host.jumpTo(hit.fromOffset, width);
+          this.setStatus(this.ptrStatus, `Jumped to reference at 0x${formatOffset(hit.fromOffset, offsetDigits(f.length))}.`);
+        });
+        frag.append(btn);
+      }
+      this.ptrList.replaceChildren(frag);
+      this.setStatus(this.ptrStatus, `Found ${res.hits.length} string pointer reference${res.hits.length === 1 ? '' : 's'} in ${res.scanned.toLocaleString('en-US')} bytes (${strings.length} strings).`);
+    } catch (e) {
+      this.setStatus(this.ptrStatus, `String reference scan failed: ${(e as Error)?.message ?? String(e)}`, true);
     } finally {
       this.ptrCancel.hidden = true;
     }
@@ -715,7 +796,7 @@ class Analyze implements HexAnalyze {
       return;
     }
     const normalized = JSON.stringify(
-      { format: 'xzvac-hex-signatures', version: 1, signatures: parsed.specs },
+      { format: 'xzvac-hex-signatures', version: 2, signatures: parsed.specs },
       null,
       2,
     ) + '\n';

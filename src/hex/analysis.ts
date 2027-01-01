@@ -35,6 +35,7 @@ export interface PointerHit {
   endian: 'le' | 'be';
   targetOffset: number;
   targetAddress: number;
+  width: 4 | 8;
 }
 
 export interface PointerScanOptions {
@@ -42,6 +43,8 @@ export interface PointerScanOptions {
   length?: number;
   /** Byte step; default 4 (aligned words). */
   stride?: number;
+  /** Pointer width in bytes: 4 (default) or 8. */
+  width?: 4 | 8;
   max?: number;
   onProgress?: (done: number, total: number, hits: number) => void;
   cancelled?: () => boolean;
@@ -55,7 +58,7 @@ export interface PointerScanOutcome {
   total: number;
 }
 
-/** Find 4-byte little- and big-endian values that resolve into mapped segments. */
+/** Find 4- or 8-byte little- and big-endian values that resolve into mapped segments. */
 export async function findPointers(
   source: ByteSource,
   map: AddressMap | undefined,
@@ -68,7 +71,8 @@ export async function findPointers(
   const end = start + length;
   const stride = Math.max(1, Math.floor(opts.stride ?? 4));
   const max = Math.max(1, Math.min(10000, Math.floor(opts.max ?? 2000)));
-  if (!map || map.segments.length === 0 || length < 4) {
+  const width: 4 | 8 = opts.width === 8 ? 8 : 4;
+  if (!map || map.segments.length === 0 || length < width) {
     return { hits, truncated: false, cancelled: false, scanned: 0, total: length };
   }
   const chunkSize = 1024 * 1024;
@@ -83,24 +87,33 @@ export async function findPointers(
     }
     const chunkEnd = Math.min(end, pos + chunkSize);
     const chunk = await source.read(pos, chunkEnd);
-    if (chunk.length < 4) break;
+    if (chunk.length < width) break;
     const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     // Keep alignment relative to the file start.
     let rel = (stride - (pos % stride)) % stride;
-    for (; rel + 4 <= chunk.length; rel += stride) {
+    for (; rel + width <= chunk.length; rel += stride) {
       const abs = pos + rel;
-      const le = view.getUint32(rel, true);
-      const be = view.getUint32(rel, false);
+      let le: number;
+      let be: number;
+      if (width === 8) {
+        const le8 = view.getBigUint64(rel, true);
+        const be8 = view.getBigUint64(rel, false);
+        if (le8 > BigInt(Number.MAX_SAFE_INTEGER) && be8 > BigInt(Number.MAX_SAFE_INTEGER)) continue;
+        le = le8 <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(le8) : -1;
+        be = be8 <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(be8) : -1;
+      } else {
+        le = view.getUint32(rel, true);
+        be = view.getUint32(rel, false);
+      }
       for (const [value, endian] of [[le, 'le'], [be, 'be']] as const) {
-        if (value === 0) continue;
+        if (value <= 0) continue;
         const targetOffset = offsetOf(map, value);
         if (targetOffset === undefined || targetOffset >= total) continue;
-        hits.push({ offset: abs, value, endian, targetOffset, targetAddress: value });
+        hits.push({ offset: abs, value, endian, targetOffset, targetAddress: value, width });
         if (hits.length >= max) {
           truncated = true;
           break outer;
         }
-        // The same word can be a valid pointer in both endiannesses only for palindromic bytes.
         if (le === be) break;
       }
     }

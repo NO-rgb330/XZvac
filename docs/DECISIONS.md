@@ -1992,8 +1992,99 @@ size budget and without bumping the version from **1.0.16**.
   `mkimage`, `gzip`, `xz`, `readelf`, `objdump` and `7z` are not installed on
   this machine; Python Capstone validation from M7 still applies.
 
-### Verification and measurements
-- Unit suite: **408 tests / 36 files** passing (includes 10,000-input Tier 2
+### Second add-all - reverse-engineering toolkit
+
+- **Structured binary inspector (`Info` tab):** new pure `ByteSource` parsers in
+  `src/hex/formats/` (`core`, `elf`, `pe`, `macho`, `packs`, `fdt`, `partitions`,
+  `intelhex`, `dotnet`, `index`) produce one `BinaryReport` model (summary fields,
+  sections, tables, tree entries, notes, hints) rendered by the lazy
+  `src/ui/hex/info.ts` page with clickable offsets and JSON export.
+  - ELF 32/64 headers, program headers, section headers/names, symbols,
+    relocations, dynamic/import/export tables and debug/comment notes.
+  - PE/PE+ headers, sections, data directories, imports/exports, resources, TLS,
+    relocations, certificate table, Rich header, overlay, COFF symbols. When the
+    CLR directory is present, `dotnet.ts` additionally decodes the CLI header,
+    BSJB metadata root/version, streams and #~ tables (Module, TypeDef, MethodDef,
+    Assembly, AssemblyRef, ManifestResource, nested/generic tables accounted for
+    in row sizing), heaps and managed entry point; unsupported/truncated tables
+    stop cleanly with a note.
+  - Mach-O/fat headers, WebAssembly sections/types/imports/exports/names, Java
+    class constant pool/members/code attributes, DEX header tables, FDT nodes and
+    properties, MBR/GPT partition entries, and Intel HEX / Motorola S-record
+    segments plus bounded image assembly.
+  - Heuristics add packer/toolchain markers (UPX, ASPack, VMProtect, .NET/BSJB,
+    Go/Rust, MSVC, GCC/Clang, PyInstaller, AutoIt, Electron), packer-like section
+    names and entropy warnings for executable sections.
+- **Container browser (`Containers` tab):** `src/hex/containers.ts` detects and
+  lists ZIP (existing ZIP reader adapter), TAR, TAR.GZ, gzip/xz/bzip2/zstd/LZ4
+  streams, SquashFS 4, CramFS (both byte orders), UBI/UBIFS/JFFS2 recovery-style
+  structure scans, uImage, Android boot images, FDT, MBR/GPT and HEX/S-record
+  images. `extractContainerEntry` is bounded (default 16 MB, 1-128 MB selector)
+  and writes a new XZvac file with a sanitized name; SquashFS extraction in
+  `squashfs.ts` handles full uncompressed data blocks and fragments, with clear
+  errors for unsupported/corrupt data. Nothing is mounted or executed.
+- **Disassembly workbench:** new `src/hex/disasm/analysis.ts` discovers functions
+  (entry/symbols/call-target seeds/manual functions), basic-block CFGs with
+  successors, a call graph and call/jump/data/string cross-references, plus
+  pointer-based string references. The Disasm side panel shows functions, CFG
+  blocks and xrefs; labels, comments, manual functions and imported symbols
+  (`{address:name}` or exported annotations JSON) are validated and persisted in
+  `localStorage` per file name+size. Exports include JSON and IDA/Ghidra Python
+  scripts. Analyze decodes a 16 KB selection/cursor window with capped lists.
+- **Instruction diff range:** Binary Diff now accepts explicit A/B offsets and a
+  byte length (1-256 KB; decimal, `0x` hex or K/M suffix), detects architecture
+  from the file headers, and falls back to 0 / PE `.text` when offsets are blank;
+  invalid input reports a clear error instead of guessing.
+- **Analyze upgrades:** the pointer finder supports width 4 or 8 bytes with the
+  existing aligned/any stride choice, and **Find string refs** maps strings in
+  the first 8 MB to the 4/8-byte pointers that reference their mapped addresses.
+- **Templates v2:** `src/hex/templates.ts` stays strict JSON with no expressions
+  or code. v2 adds `count`, nested `struct` (`fields`), `bitfield` (`bits`),
+  `pointer` (length 4/8, optional `base` resolved to a file offset), string
+  `encoding`, `enum` labels and `when` (`equals`/`min`/`max` against previously
+  declared fields, validated at parse time); depth, field-count, expanded-field,
+  JSON and byte-size limits remain enforced. v1 templates are unchanged.
+- **Custom signatures v2:** `src/hex/signatures/custom.ts` accepts v1 and v2
+  files (v1 remains strict and rejects v2 keys/wildcards). v2 adds `??` and
+  nibble wildcards, byte `mask` ANDed into the magic, `alignment` 1-4096,
+  `additional` patterns, `values` (1/2/4/8 byte LE/BE), `strings`
+  (ASCII/UTF-8/UTF-16LE/BE) and `checksum` validation (crc32, adler32, fnv1a32,
+  sum8, sum16le, sum16be) over bounded header/body reads; `mask` must leave the
+  first byte fixed for streaming search. Canonical output is v2. The custom
+  compiler moved to its own shared chunk (`xz-hex-custom-sig`) so the existing
+  `xz-signatures` 15 KB guard stays green.
+- **Case workspace and reports:** `src/hex/casefile.ts` and lazy
+  `src/ui/hex/case.ts` implement `xzvac-hex-case` v1 JSON (`*.hexcase.json`)
+  with name/notes/history and up to 200 file entries (size, SHA-256, notes,
+  findings, bookmarks, templates, annotations, evidence). Recipes are strict
+  JSON allowlists (`hash`, `info`, `scan`, `strings`, `containers`, `report`)
+  with no expressions/code and run only on the open file; cases save to
+  `/home/user`, load/import, and export Markdown plus a standalone script-free
+  HTML report with escaped content.
+- **Build/chunking:** Vite split groups add `xz-hex-info`, `xz-hex-containers`,
+  `xz-hex-case`, `xz-hex-formats`, `xz-hex-containers-core` and
+  `xz-hex-custom-sig`; `scripts/size-budget.mjs` adds explicit guards for these
+  new lazy chunks and none of the existing limits were raised.
+- **Verification:** new unit tests `hex-v2.test.ts` (signature v2, template v2,
+  case/report/recipe, disasm analysis/string refs) and `hex-formats.test.ts`
+  (ELF, PE/.NET metadata, FDT, MBR, Intel HEX, WASM, Java, DEX, containers,
+  synthetic SquashFS extraction, TAR/TAR.GZ extraction, ZIP, uImage, GPT,
+  Mach-O and S-record parsing) bring the unit suite to **425 tests / 38 files**
+  (all passing). E2E: all **84 Playwright tests across 22 specs** passed on
+  this build line in grouped runs (including the new `addall2.spec.ts` 3/3,
+  `hex.spec.ts` 15/15, `hex-extras`, `addall`, `backup`, `bench`, `bios`,
+  `boot`, `editor`, `files`, `github-ide`, `ide-*`, `media`, `notepad-ide`,
+  `offline`, `prompt`, `recovery`, `system`, `tabs` and `verify`).
+  TypeScript `--noEmit`, `npm run build` and `npm run size` pass: `index`
+  128.7/130 KB, `core.worker` 39.2/40, `verify.worker` 19.9/20,
+  `cmd-hex-tab` 14.3/15, `cmd-guide` 14.9/15, `xz-signatures` 13.5-13.6/15
+  (three build graphs), `xz-hex-formats` 20.7/25, `xz-hex-info` 2.1/15,
+  `xz-hex-containers` 2.5/15, `xz-hex-case` 4.5/20, `xz-hex-custom-sig`
+  4.4/10, `xz-hex-containers-core` 7.4/20, `index.html` 5.8/8.
+
+### Previous add-all verification snapshot
+- Snapshot before the second add-all toolkit (current counts are in the section above): unit suite
+  **408 tests / 36 files** passing (includes 10,000-input Tier 2
   fuzz, gzip fuzz, instruction/symbol/playlist/revert tests). TypeScript
   `--noEmit`, `npm run build`, `npm run size` pass with no existing budget
   raised: `index` 128.7/130 KB, `core.worker` 39.2/40, `verify.worker`
@@ -2032,7 +2123,7 @@ size budget and without bumping the version from **1.0.16**.
 
 ## Ideas for later (not implemented)
 
-The add-all pass completed partial checkpoints + restore + hunk revert (saved file and IDE
+The first add-all pass completed partial checkpoints + restore + hunk revert (saved file and IDE
 buffer), `verify --deep`, BIOS alias/disabled import-export and command filter, Notepad
 multi-document tabs, media playlist import/export, the offline freshness badge, and the
 standalone script-free HTML Hex diff report. Still on the table:

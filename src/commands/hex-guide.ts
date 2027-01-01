@@ -59,10 +59,11 @@ const GUIDE = String.raw`
   (format xzvac-hex-patch, version 1); applying verifies old bytes first and
   changes nothing on a mismatch. If the open file is deleted or resized in
   XZvac, a status line says so while the loaded copy stays readable.
-  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS, ANALYZE, DISASM, DIFF:
+  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS, INFO, CONTAINERS, ANALYZE,
+  DISASM, DIFF, CASE:
   Tools opens a panel with Edit & Save, Address, Bookmarks, Templates,
-  Session, Analyze, Disasm and Diff pages (Disasm and Diff buttons also
-  appear on the bar). Address maps
+  Session, Info, Containers, Analyze, Disasm, Diff and Case pages (Disasm and
+  Diff buttons also appear on the bar). Address maps
   come from ELF program headers (or allocated sections), PE image base plus
   sections, or a manual base; unmapped bytes show an em dash. Go to accepts
   @0x08000400, presets are labelled common bases (STM32 flash 0x08000000,
@@ -71,11 +72,15 @@ const GUIDE = String.raw`
   reasons and is never applied until Use suggested base is clicked. Ctrl+B
   bookmarks the selection (or cursor byte) with name, note and colour; the
   Findings drawer can bookmark a finding too. Bookmarks list with Jump and
-  Delete. Templates are strict JSON {name, endian, fields:[{name, type,
-  length?}]} with fixed types and lengths only (no expressions): paste or load
-  one, Validate and add, then Apply at an offset (or the cursor); fields are
-  shaded in the grid and shown in a value table, with em dashes when a field
-  runs past the end of the file. Sessions save as ordinary XZvac files
+  Delete. Templates are strict JSON (no expressions or code). Version 1 fields
+  are {name, type, length?}; version 2 adds count, nested struct fields with a
+  fields list, bitfield with named bit widths, pointer (length 4/8, optional
+  base) with resolved target offsets, enum labels, string encodings ascii /
+  utf-8 / utf-16le / utf-16be, and when conditions (equals, min, max) that must
+  refer to a previously declared field. Paste or load one, Validate and add,
+  then Apply at an offset (or the cursor); fields are shaded in the grid and
+  shown in a value table, with em dashes when a field runs past the end of the
+  file. Sessions save as ordinary XZvac files
   (<file>.hexsession.json) holding bookmarks, notes, base address,
   architecture, templates and findings plus the file's SHA-256 and size, never
   file bytes or strings; the Session page lists XZvac sessions, loads one and
@@ -83,14 +88,20 @@ const GUIDE = String.raw`
   restoring the annotations.
   ANALYZE: Tools -> Analyze. Shows a byte histogram and 256x256 byte-pair
   (digraph) plot for the selection (or 4 KB from the cursor), a pointer
-  finder that lists 4-byte LE/BE values resolving inside mapped segments
-  (click a hit to jump to its target), a checksum finder (CRC-32, Adler-32,
+  finder (width 4 or 8 bytes, aligned-or-any stride) that lists LE/BE values
+  resolving inside mapped segments (click a hit to jump to its target),
+  Find string refs (scans strings in the first 8 MB and finds 4/8-byte
+  pointers to their mapped addresses), a checksum finder (CRC-32, Adler-32,
   FNV-1a, sums, CRC-16) over a range with optional target hex matching,
   gzip decompression of the selected region into a new XZvac file with a
   size limit, a read-only SquashFS 4 listing, and a split view of two
   offsets. The editable Custom signature file (C:\home\user\hex-signatures.json,
-  strict JSON format xzvac-hex-signatures version 1) adds user magic
-  patterns to Findings Scan and the scan command; saving validates it first.
+  strict JSON format xzvac-hex-signatures version 1 or 2) adds user patterns
+  to Findings Scan and the scan command; saving validates and normalizes it
+  to version 2. Version 2 accepts wildcard magic (?? and nibble ?), a byte
+  mask ANDed into the magic, alignment 1-4096, additional patterns, values
+  (1/2/4/8 bytes), strings (ascii/utf-8/utf-16le/utf-16be) and a checksum
+  (crc32, adler32, fnv1a32, sum8, sum16le, sum16be).
   DISASSEMBLY: Tools -> Disasm (or the Disasm bar button). The architecture
   and mode are shown at all times and pre-selected from ELF, PE or uImage
   headers; override the selector freely. When no header is recognised you
@@ -106,7 +117,12 @@ const GUIDE = String.raw`
   and PE symbol-table names label matching addresses; direct call targets
   inside the listing are labelled as guesses such as sub_00400090 (guess),
   not confirmed functions. Export text downloads the loaded listing with
-  labels and Export JSON downloads xzvac-hex-disasm version 1.
+  labels and Export JSON downloads xzvac-hex-disasm version 1. Analyze
+  functions decodes up to 16 KB from the selection/cursor and shows a
+  function list, basic-block CFG, call graph and call/jump/data/string xrefs.
+  Labels, comments, manual function starts and imported symbol JSON persist
+  locally per file name+size; annotations export as JSON or IDA/Ghidra
+  Python scripts.
   BINARY DIFF: Tools -> Diff (or the Diff bar button). Compares the open file
   (A) with another XZvac file or a PC file (B). Same offsets is fast, byte for
   byte, and right for equal-size patched images. Aligned handles inserted and
@@ -118,9 +134,28 @@ const GUIDE = String.raw`
   works with Prev/Next and the diff minimap (click to jump). Side-by-side hex
   rows scroll together and changed rows are highlighted. Export the list as
   JSON (xzvac-hex-diff version 1), a text report, or a standalone script-free
-  HTML report with byte previews. Compare instructions disassembles the first
-  16 KB of both files and shows an instruction-level diff (unchanged,
-  changed, added and removed rows).
+  HTML report with byte previews. Compare instructions disassembles a
+  selectable range (A offset, B offset, 1-256 KB; decimal, 0x hex or K/M)
+  or auto-starts at 0 / PE .text, detecting the architecture from the file
+  headers, and shows an instruction-level diff (unchanged, changed, added
+  and removed rows).
+  INFO: Tools -> Info parses structured formats into a report (also exportable
+  as JSON, with clickable offsets): ELF 32/64, PE/PE+ including optional CLR
+  header and .NET metadata (streams, assembly identity, types, methods,
+  resources, managed entry point), Mach-O/fat, WebAssembly, Java class, DEX,
+  FDT, MBR/GPT and Intel HEX / Motorola S-record. Hints list toolchain/packer
+  markers and high-entropy sections.
+  CONTAINERS: Tools -> Containers lists ZIP, TAR/TAR.GZ, gzip/xz/bzip2/zstd/LZ4
+  streams, SquashFS 4, CramFS, UBI/UBIFS/JFFS2 scans, U-Boot uImage, Android
+  boot images, FDT, MBR/GPT and HEX/S-record segments. Read-only; selected
+  entries can be extracted with a fixed max size (1-128 MB) into a new XZvac
+  file with a sanitized name. Nothing is mounted or executed.
+  CASE: Tools -> Case stores a workspace as an ordinary *.hexcase.json file:
+  notes, history and up to 200 files with SHA-256/size, notes, findings,
+  bookmarks, templates, annotations and evidence. Recipes are strict JSON
+  arrays of allowlisted ops (hash, info, scan, strings with minLength/max,
+  containers, report) and never execute code. Cases save/load/import and
+  export Markdown or standalone script-free HTML reports.
   MINIMAP: narrow canvas beside the grid covering the whole file, with a box
   showing the visible region. 'Map' selects Entropy mean, Entropy max, Byte
   class or Findings (coloured blocks per detected structure, hover for type,

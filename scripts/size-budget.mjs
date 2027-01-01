@@ -16,6 +16,13 @@ const budgets = [
   [/^diff\.worker-.*\.js$/, 15, 'assets'],
   // Shared signature parser chunk (Tier 1 + Tier 2) used by the hex worker and `scan`.
   [/^xz-signatures-.*\.js$/, 15, 'assets'],
+  // Lazy reverse-engineering chunks: custom signature schema compiler and binary format parsers.
+  [/^xz-hex-custom-sig-.*\.js$/, 10, 'assets'],
+  [/^xz-hex-formats-.*\.js$/, 25, 'assets'],
+  [/^xz-hex-containers-core-.*\.js$/, 20, 'assets'],
+  [/^xz-hex-info-.*\.js$/, 15, 'assets'],
+  [/^xz-hex-containers-.*\.js$/, 15, 'assets'],
+  [/^xz-hex-case-.*\.js$/, 20, 'assets'],
   // Internal guard for the independent verify worker (checks + BIOS + integrity scan).
   [/^verify\.worker-.*\.js$/, 20, 'assets'],
 ];

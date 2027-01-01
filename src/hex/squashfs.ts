@@ -22,6 +22,8 @@ export interface SquashEntry {
   mode: number;
   mtime: number;
   target?: string;
+  /** Internal inode reference string (block offset << 16 | offset), used by extraction. */
+  ref?: string;
 }
 
 export interface SquashListing {
@@ -205,6 +207,10 @@ interface InodeInfo {
   dirBlockStart: number;
   dirBlockOffset: number;
   target: string;
+  blocksStart: number;
+  fragmentIndex: number;
+  fragmentOffset: number;
+  inodeBaseSize: number;
 }
 
 async function readInode(inodes: MetaReader, ref: bigint): Promise<InodeInfo> {
@@ -215,23 +221,36 @@ async function readInode(inodes: MetaReader, ref: bigint): Promise<InodeInfo> {
   const mode = u16le(head, 2);
   const mtime = u32le(head, 8);
   const inode = u32le(head, 12);
-  const info: InodeInfo = { type, mode, mtime, inode, fileSize: 0, dirBlockStart: 0, dirBlockOffset: 0, target: '' };
+  const info: InodeInfo = {
+    type, mode, mtime, inode, fileSize: 0, dirBlockStart: 0, dirBlockOffset: 0, target: '',
+    blocksStart: 0, fragmentIndex: 0xffffffff, fragmentOffset: 0, inodeBaseSize: 16,
+  };
   if (type === 1) {
     const b = await inodes.read(blockOff, offset, 32);
     info.dirBlockStart = u32le(b, 16);
     info.fileSize = u16le(b, 24);
     info.dirBlockOffset = u16le(b, 26);
+    info.inodeBaseSize = 32;
   } else if (type === 8) {
     const b = await inodes.read(blockOff, offset, 40);
     info.fileSize = u32le(b, 20);
     info.dirBlockStart = u32le(b, 24);
     info.dirBlockOffset = u16le(b, 34);
+    info.inodeBaseSize = 40;
   } else if (type === 2) {
     const b = await inodes.read(blockOff, offset, 32);
+    info.blocksStart = u32le(b, 16);
+    info.fragmentIndex = u32le(b, 20);
+    info.fragmentOffset = u32le(b, 24);
     info.fileSize = u32le(b, 28);
+    info.inodeBaseSize = 32;
   } else if (type === 9) {
     const b = await inodes.read(blockOff, offset, 56);
+    info.blocksStart = num64(u64le(b, 16), 'block start');
     info.fileSize = num64(u64le(b, 24), 'file size');
+    info.fragmentIndex = u32le(b, 44);
+    info.fragmentOffset = u32le(b, 48);
+    info.inodeBaseSize = 56;
   } else if (type === 3 || type === 10) {
     const b = await inodes.read(blockOff, offset, 22);
     const targetSize = u32le(b, 20);
@@ -240,6 +259,7 @@ async function readInode(inodes: MetaReader, ref: bigint): Promise<InodeInfo> {
       const target = await inodes.read(blockOff, offset + 22, targetSize);
       info.target = new TextDecoder('utf-8').decode(target);
     }
+    info.inodeBaseSize = 22 + u32le(b, 20);
   }
   return info;
 }
@@ -275,7 +295,7 @@ export async function listSquashFs(source: ByteSource, opts: SquashListOptions =
   const root = await readInode(inodes, rootRef);
   if (typeOf(root.type) !== 'dir') throw new Error('SquashFS root inode is not a directory.');
   const entries: SquashEntry[] = [
-    { path: '/', type: 'dir', typeName: 'dir', size: 0, inode: root.inode, mode: root.mode, mtime: root.mtime },
+    { path: '/', type: 'dir', typeName: 'dir', size: 0, inode: root.inode, mode: root.mode, mtime: root.mtime, ref: rootRef.toString() },
   ];
   const stack: Array<{ ref: bigint; path: string; depth: number; inode: InodeInfo }> = [
     { ref: rootRef, path: '/', depth: 0, inode: root },
@@ -319,7 +339,7 @@ export async function listSquashFs(source: ByteSource, opts: SquashListOptions =
         try {
           child = await readInode(inodes, ref);
         } catch {
-          child = { type: typeCode, mode: 0, mtime: 0, inode: inodeNumber, fileSize: 0, dirBlockStart: 0, dirBlockOffset: 0, target: '' };
+          child = { type: typeCode, mode: 0, mtime: 0, inode: inodeNumber, fileSize: 0, dirBlockStart: 0, dirBlockOffset: 0, target: '', blocksStart: 0, fragmentIndex: 0xffffffff, fragmentOffset: 0, inodeBaseSize: 16 };
         }
         const basicType = child.type > 7 ? child.type - 7 : child.type;
         const t = typeOf(child.type || typeCode);
@@ -331,6 +351,7 @@ export async function listSquashFs(source: ByteSource, opts: SquashListOptions =
           inode: child.inode || inodeNumber,
           mode: child.mode,
           mtime: child.mtime,
+          ref: ref.toString(),
         };
         if (child.target) entry.target = child.target;
         entries.push(entry);
@@ -358,6 +379,78 @@ export async function listSquashFs(source: ByteSource, opts: SquashListOptions =
     entries,
     truncated,
   };
+}
+
+export interface SquashExtractOptions {
+  maxBytes?: number;
+  cancelled?: () => boolean;
+}
+
+/** Extract one regular file from a SquashFS 4 image (bounded; fragments supported when metadata allows). */
+export async function extractSquashFile(source: ByteSource, wantedPath: string, opts: SquashExtractOptions = {}): Promise<Uint8Array> {
+  const maxBytes = Math.max(1, Math.min(opts.maxBytes ?? 16 * 1024 * 1024, 128 * 1024 * 1024));
+  const listing = await listSquashFs(source, { maxEntries: 20000, ...(opts.cancelled ? { cancelled: opts.cancelled } : {}) });
+  const want = '/' + wantedPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const entry = listing.entries.find((e) => e.path === want);
+  if (!entry) throw new Error(`No entry called '${want}' in this SquashFS image.`);
+  if (entry.type !== 'file') throw new Error(`'${want}' is a ${entry.type}, not a regular file.`);
+  if (entry.size > maxBytes) throw new Error(`'${want}' is ${entry.size} bytes (limit ${maxBytes}).`);
+  if (!entry.ref) throw new Error('SquashFS inode reference was not retained.');
+  const sb = await source.read(0, Math.min(96, source.length));
+  const compressor = COMPRESSORS[u16le(sb, 20)] ?? '';
+  const blockSize = u32le(sb, 12);
+  const fragments = u32le(sb, 16);
+  const inodeTableStart = num64(u64le(sb, 64), 'inode table offset');
+  const fragmentTableStart = num64(u64le(sb, 80), 'fragment table offset');
+  const inodes = new MetaReader(source, inodeTableStart, compressor);
+  const ref = BigInt(entry.ref);
+  const info = await readInode(inodes, ref);
+  if (info.type !== 2 && info.type !== 9) throw new Error('Unsupported SquashFS file inode.');
+  if (info.fileSize === 0) return new Uint8Array(0);
+  const hasFragment = info.fragmentIndex !== 0xffffffff;
+  const blockCount = hasFragment ? Math.floor(info.fileSize / blockSize) : Math.ceil(info.fileSize / blockSize);
+  if (blockCount > 65536) throw new Error('SquashFS file has too many data blocks.');
+  const blockOff = Number(ref >> 16n);
+  const offset = Number(ref & 0xffffn);
+  const sizesBytes = await inodes.read(blockOff, offset + info.inodeBaseSize, blockCount * 4);
+  const out = new Uint8Array(info.fileSize);
+  let outAt = 0;
+  let dataAt = info.blocksStart;
+  for (let i = 0; i < blockCount; i++) {
+    if (opts.cancelled?.()) throw new Error('SquashFS extraction cancelled.');
+    const raw = u32le(sizesBytes, i * 4);
+    const storedSize = raw & 0x00ffffff;
+    const uncompressed = (raw & 0x01000000) !== 0;
+    if (storedSize === 0) continue;
+    if (dataAt + storedSize > source.length) throw new Error('SquashFS data block is outside the file.');
+    const stored = await source.read(dataAt, dataAt + storedSize);
+    const data = uncompressed ? stored : await decompressMetadata(stored, compressor);
+    const take = Math.min(data.length, out.length - outAt);
+    out.set(data.subarray(0, take), outAt);
+    outAt += take;
+    dataAt += storedSize;
+  }
+  if (outAt < info.fileSize) {
+    if (!hasFragment) throw new Error('SquashFS file is truncated or sparse blocks are unsupported.');
+    if (fragments === 0 || fragmentTableStart >= source.length) throw new Error('SquashFS fragment table is missing.');
+    const fragTable = new MetaReader(source, fragmentTableStart, compressor);
+    const entriesLen = Math.min(fragments, 100000) * 16;
+    const table = await fragTable.read(0, 0, entriesLen);
+    const fAt = info.fragmentIndex * 16;
+    if (fAt + 16 > table.length) throw new Error('SquashFS fragment index is outside the fragment table.');
+    const startBlock = num64(u64le(table, fAt), 'fragment start');
+    const rawSize = u32le(table, fAt + 8);
+    const size = rawSize & 0x00ffffff;
+    const uncompressed = (rawSize & 0x01000000) !== 0;
+    if (startBlock + size > source.length) throw new Error('SquashFS fragment data is outside the file.');
+    const stored = await source.read(startBlock, startBlock + size);
+    const data = uncompressed ? stored : await decompressMetadata(stored, compressor);
+    const need = info.fileSize - outAt;
+    if (info.fragmentOffset + need > data.length) throw new Error('SquashFS fragment is shorter than the file needs.');
+    out.set(data.subarray(info.fragmentOffset, info.fragmentOffset + need), outAt);
+    outAt += need;
+  }
+  return out.subarray(0, outAt);
 }
 
 export function formatSquashSize(entry: SquashEntry): string {

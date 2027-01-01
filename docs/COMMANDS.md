@@ -77,7 +77,7 @@ Type `help <command>` in XZvac for details.
 | `head` |  | Files | Shows the first lines of a file | `head [-n 20] <file>` | lazy chunk |
 | `hexdump` |  | Files | Prints bytes as hex rows in the terminal | `hexdump <file> [offset] [length]` | lazy chunk |
 | `link` |  | Files | Gives a file a second name sharing the same bytes | `link <file> <new name>` | lazy chunk |
-| `scan` |  | Files | Lists binary structure findings (Tier 1 and Tier 2) | `scan [--all] [--json] <file>` | lazy chunk |
+| `scan` |  | Files | Lists binary structure findings (Tier 1, Tier 2 and custom) | `scan [--all] [--json] <file>` | lazy chunk |
 | `sort` |  | Files | Sorts the lines of a text file | `sort [-r] [-n] <file>` | lazy chunk |
 | `stat` |  | Files | Shows every inode field, including blob ID | `stat <path>` | lazy chunk |
 | `strings` |  | Files | Lists strings in a file | `strings <file> [-n 4]` | lazy chunk |
