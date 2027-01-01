@@ -1641,6 +1641,128 @@ the same, with cross-cutting fixes and resource reductions.
   `scan`/`entropy`/`carve` commands, Tier 2 formats, and the full non-hex E2E suite was
   not rerun in this batch (shell API additions are additive; hex spec was rerun).
 
+## Hex Analyser milestones 7-8: disassembly and binary diff
+
+- **Vendored Capstone (`src/hex/disasm/vendor/`):** pinned `@alexaltea/capstone-js`
+  **5.0.9** (Capstone core `cs_version()` 1280 / Capstone 5) with its BSD-3-Clause
+  `LICENSE` and `NOTICE.md`. The npm build's ES module glue (`capstone.js`, 331 KB),
+  `capstone.wasm` (3,299,566 bytes, SHA-256
+  `2e71bc203418c273c10c9f21fece3a000a616c96810839dc83eda4c5ca86bf2e`) and licence
+  are committed locally; no CDN or runtime network request is used. Local vendor
+  edits are limited to removing the Node-only file branch and CommonJS footer and
+  appending `export default MCapstone;`; the app always supplies `wasmBinary`.
+  The build contains ARM, AArch64, MIPS, x86, PowerPC, RISC-V and more; the needed
+  architectures are all present. Capstone is loaded only by
+  `disasm.worker.ts` on its first decode request, through a lazy dynamic import
+  (`xz-capstone-*.js` 83.3 KB gzip) plus the emitted `capstone-*.wasm` asset
+  (3.2 MB raw / 976 KB gzip). Both are precached by the service worker, so
+  disassembly works offline once installed.
+- **Disassembly architectures and modes (`src/hex/disasm/types.ts`):** ARM (A32),
+  Thumb (T32), AArch64, MIPS32/64 little- and big-endian, RISC-V 32/64, x86,
+  x86-64, PowerPC 32/64 big-endian. The selector always shows the label, bit
+  width and endianness alongside the page.
+- **Header pre-selection (`src/hex/disasm/detect.ts`):** ELF headers map e_machine
+  (+ class, endianness and entry Thumb bit for ARM) to an architecture; PE maps
+  the COFF machine field; uImage maps `ih_arch`. Detection returns provenance
+  reasons shown in the UI and can always be overridden. Files with no recognised
+  header leave the selector on "Choose architecture..." and require an explicit
+  choice instead of guessing; this avoids silently showing convincing nonsense.
+- **Decoding engine (`src/hex/disasm/engine.ts`):** injects the Capstone module
+  for unit testing/worker reuse and calls `disasm_iter` on the requested slice.
+  Undecodable bytes become `.byte` rows (one per byte) and decoding resumes after
+  the architecture's instruction width (1 x86, 2 Thumb, 4 fixed-width) so it
+  never stops at the first bad byte. The worker caps at 20,000 instructions per
+  request. Direct branch/call targets are parsed from operands into `target`;
+  indirect/register/memory branches are ignored. A warning is shown when at
+  least 8 bytes fail and failed/decoded bytes is at least 25%. Unit tests
+  compared all 13 architecture fixtures byte-for-byte against native Python
+  Capstone 5.0.7/core `cs_version` 1280 (same core version as the JS build) and
+  matched every address, size, byte sequence, mnemonic and operand; 10,000
+  random headers and 10,000 random decode slices (all architectures, cap 32)
+  were fuzzed without throw or hang.
+- **Disassembly UI (`src/ui/hex/disasm.ts`):** the Disasm page is a lazy tab in
+  the existing Tools panel (opened by the Disasm tab or the Disasm bar button),
+  which keeps `cmd-hex-tab` inside its 15 KB gzip budget; `cmd-disasm` is 5.2 KB
+  and `disasm.worker` 3.5 KB. It auto-selects the selection or 4 KB from the
+  cursor, shows Offset/Address/Bytes/Mnemonic/Operands, extends by another 4 KB
+  when the list is scrolled near the bottom (up to 50,000 rows), loads more
+  preserving the slice's address mapping (requests clamp to the mapped segment
+  when an ELF/PE/manual map exists), and uses the Tools address map so ELF
+  segment addresses and manual bases are reflected. Branch targets are buttons;
+  following one pushes history (Back button or Alt+Left). Direct call targets
+  landing on listed instructions get guessed labels such as
+  `sub_00400090 (guess)` with a title saying they are not confirmed. The UI
+  resets when the file, contents or address map changes. The `disasm.worker`
+  budget rule (15 KB) was already present and stays satisfied.
+- **Binary diff logic (`src/hex/diff.ts`):**
+  - **Same offsets** compares byte for byte, coalescing contiguous differing
+    bytes into a changed change and reporting a tail length difference as one
+    added/removed change.
+  - **Aligned** uses content-defined chunks from a 32-byte rolling polynomial
+    hash (base 257, boundary mask 0xff, min 32 / max 1024 bytes), hashes each
+    chunk with FNV-1a plus length, keeps hashes unique in both files whose bytes
+    match, and takes a longest increasing subsequence of B offsets as anchors.
+    Gaps between anchors are trimmed for equal prefix/suffix, then diffed with
+    Myers O(ND). Limits per gap: 64 KB combined gap bytes, 1024 edit distance and
+    80 ms. A gap exceeding a limit becomes one `replaced` change (counted in
+    `stats.replaced`, `limitHit` true) rather than thousands of edits. Stats
+    count changed bytes as the paired minimum per change plus added/removed
+    remainders.
+  - **Diff view (`buildDiffView`, `diffRowAt`, `diffRowForOffsetA`)** is a pure
+    segment/row model with 8 bytes per row, used by the virtualised panes and
+    unit-tested; `findingsForChange`, `diffToJson` (`xzvac-hex-diff` v1) and
+    `diffToText` are pure as well.
+  - Unit tests (`tests/unit/hex-diff.test.ts`, 15 tests) cover same-offset
+    grouping/tails, exact one-change insert/delete/modify, repetitive data,
+    empty files, over-size and high-edit-distance `replaced` gaps, 120 random
+    mutation scenarios with unchanged-gap equality checks, chunk coverage,
+    row-model lookups, finding overlap and both exports.
+- **Diff worker and UI (`src/workers/diff.worker.ts`, `src/ui/hex/diff.ts`):**
+  a new lazy worker (`diff.worker`, 3.5 KB; a new 15 KB budget guard was added
+  to `scripts/size-budget.mjs`, no existing budget raised) compares two Blobs
+  after reading them into `Uint8Array`; each file is capped at 128 MB with a
+  clear error. The Diff tab is a lazy Tools page (`cmd-diff` 6.6 KB) and bar
+  button. It picks file B from other XZvac files or From PC, offers Aligned
+  (default) and Same offsets modes (changing mode re-runs when a result is
+  shown), reports changes and bytes changed/added/removed, lists changes with
+  Prev/Next and finding names each change falls inside, draws a clickable
+  change minimap, and shows side-by-side virtualised hex rows with synced
+  scrolling and highlighted changed rows. JSON and text exports download from
+  the result. `PagedSource` moved to `src/hex/paged-source.ts` (only the diff
+  panes/tests use it, not the hex tab); the carve helpers are now loaded on
+  demand in `hex-tab.ts` (`cmd-carve` 0.4 KB) so `cmd-hex-tab` has margin
+  under 15 KB (14.2 KB).
+- **Offline fix found by the new test:** preview responses carry `Vary: Origin`
+  while service-worker install fetches have no Origin header; module-script
+  requests (dynamic imports) send one, so `cache.match(req)` missed and offline
+  dynamic imports failed. `public/sw.js` now uses `ignoreVary: true` on its
+  cache lookups. `tests/e2e/offline.spec.ts` was extended to open a precached
+  binary and run Disassembly while offline.
+- **Budget work and sizes:** `cmd-hex-tab` 14.2 KB / 15 KB, `cmd-disasm`
+  5.2 KB / 15 KB, `cmd-diff` 6.6 KB / 15 KB, `cmd-carve` 0.4 KB, `cmd-hex-guide`
+  5.3 KB / 15 KB, `cmd-drawer` 7.1 KB, `cmd-inspector` 6.8 KB, `cmd-minimap`
+  2.6 KB, `cmd-copyas` 1.0 KB, `xz-hex-tools` 14.8 KB (lazy, unbudgeted),
+  `hex.worker` 14.2 KB / 15 KB, `disasm.worker` 3.5 KB / 15 KB (existing guard),
+  `diff.worker` 3.5 KB / 15 KB (new guard), `core.worker` 38.0 KB / 40 KB,
+  `verify.worker` 18.3 KB / 20 KB, `index` 126.7 KB / 130 KB, `cmd-guide`
+  14.6 KB, `cmd-ide-core` 15.0 KB, `index.html` 5.3 KB / 8 KB; `xz-capstone`
+  83.3 KB gz + `capstone.wasm` 3222.2 KB raw / 976.3 KB gz (vendored third-party
+  assets, precached; 119 files total in the precache list). No budget was
+  raised and the version stays 1.0.16.
+- **Tests/measurements in this batch:** unit suite **315 tests / 30 files**
+  (`tests/unit/hex-disasm.test.ts` 22 tests, `tests/unit/hex-diff.test.ts` 15
+  tests). `tests/e2e/hex.spec.ts`: **14 passed in 2.0 min** (two new M7/M8
+  tests); `tests/e2e/offline.spec.ts`: **1 passed in 17.0 s** (extended offline
+  disassembly check). The repository now lists 71 Playwright tests in 19 specs;
+  the full non-hex E2E suite was not rerun in this batch. No native `mksquashfs`
+  or similar tools were needed for M7/M8; Capstone comparison used installed
+  Python capstone 5.0.7 in a temp target (not a repo dependency).
+- **Not done in this milestone batch:** milestone 9 Tier 2 signature formats,
+  terminal `hexdump`/`strings`/`scan`/`entropy`/`carve` commands, and final
+  polish; no disassembly editing (read-only listing). Diff materialises both
+  files in the worker up to 128 MB per side rather than streaming; aligned diff
+  is byte-level with no intraline/word view. Full non-hex E2E suite not rerun.
+
 ## Environment notes
 
 - Chrome used for tests and samples: 159.0.6778.x (headless on Windows). The isolated context

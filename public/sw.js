@@ -64,7 +64,7 @@ self.addEventListener('fetch', (event) => {
         return withEvalPolicy(res);
       } catch {
         const cache = await caches.open(CACHE);
-        const hit = await cache.match(req, { ignoreSearch: true });
+        const hit = await cache.match(req, { ignoreSearch: true, ignoreVary: true });
         return hit ? withEvalPolicy(hit) : Response.error();
       }
     })());
@@ -78,7 +78,9 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
-      const hit = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+      // ignoreVary: install fetches have no Origin header, while module-script
+      // requests send one; preview responses carry Vary: Origin.
+      const hit = await cache.match(req, { ignoreSearch: req.mode === 'navigate', ignoreVary: true });
       if (hit) return isolate(hit);
       try {
         const res = await fetch(req);

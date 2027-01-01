@@ -59,8 +59,9 @@ const GUIDE = String.raw`
   (format xzvac-hex-patch, version 1); applying verifies old bytes first and
   changes nothing on a mismatch. If the open file is deleted or resized in
   XZvac, a status line says so while the loaded copy stays readable.
-  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS: Tools opens a panel with
-  Edit & Save, Address, Bookmarks, Templates and Session pages. Address maps
+  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS, DISASM, DIFF: Tools opens a
+  panel with Edit & Save, Address, Bookmarks, Templates, Session, Disasm and
+  Diff pages (Disasm and Diff buttons also appear on the bar). Address maps
   come from ELF program headers (or allocated sections), PE image base plus
   sections, or a manual base; unmapped bytes show an em dash. Go to accepts
   @0x08000400, presets are labelled common bases (STM32 flash 0x08000000,
@@ -79,6 +80,31 @@ const GUIDE = String.raw`
   file bytes or strings; the Session page lists XZvac sessions, loads one and
   warns visibly when the open file's size or hash does not match while still
   restoring the annotations.
+  DISASSEMBLY: Tools -> Disasm (or the Disasm bar button). The architecture
+  and mode are shown at all times and pre-selected from ELF, PE or uImage
+  headers; override the selector freely. When no header is recognised you
+  must choose an architecture before Disassemble runs. Disassemble uses the
+  selection, or about 4 KB from the cursor; scrolling to the bottom loads the
+  next 4 KB. Columns: offset, address, bytes, mnemonic, operands. Capstone
+  (Capstone.js 5.0.9, BSD-3-Clause, vendored locally, no CDN) is loaded only
+  on first use inside its own worker and WASM. Undecodable bytes appear as
+  .byte rows aligned to the instruction width and decoding continues after
+  them; a visible warning appears when many bytes fail to decode, because
+  the architecture or mode is probably wrong. Click a direct branch/call
+  target to follow it; Alt+Left or the Back button returns. Direct call
+  targets inside the listing are labelled as guesses such as sub_00400090
+  (guess); they are not confirmed functions.
+  BINARY DIFF: Tools -> Diff (or the Diff bar button). Compares the open file
+  (A) with another XZvac file or a PC file (B). Same offsets is fast, byte for
+  byte, and right for equal-size patched images. Aligned handles inserted and
+  deleted bytes: content-defined chunk anchors found with a rolling hash are
+  aligned first, then Myers diffs the gaps; each gap has a size, edit-distance
+  and time limit, and a gap that hits a limit is reported as one replaced
+  change. The summary reports changes and bytes changed, added and removed.
+  The changed-range list shows which findings each change falls inside and
+  works with Prev/Next and the diff minimap (click to jump). Side-by-side hex
+  rows scroll together and changed rows are highlighted. Export the list as
+  JSON (xzvac-hex-diff version 1) or a text report.
   MINIMAP: narrow canvas beside the grid covering the whole file, with a box
   showing the visible region. 'Map' selects Entropy mean, Entropy max, Byte
   class or Findings (coloured blocks per detected structure, hover for type,

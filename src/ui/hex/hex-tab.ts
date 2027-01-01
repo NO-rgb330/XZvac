@@ -15,7 +15,7 @@ import type { HexSearchRequest, TextEncoding, NumberEndian } from '../../hex/sea
 import type { EntropyMapData } from '../../hex/entropy';
 import type { HexSignaturesResponse, HexStringsResponse, HexWorkerApi } from '../../hex/worker-api';
 import type { Finding } from '../../hex/signatures/types';
-import { carveName, carveRange } from '../../hex/signatures/carve';
+
 import { HexGrid, type HexSelection } from './grid';
 import type { HexMinimap, MapMode } from './minimap';
 import type { HexInspector } from './inspector';
@@ -816,6 +816,8 @@ export class HexTab implements ToolController {
       this.msg('Open a file first.', true);
       return;
     }
+    // Loaded on demand so the hot Hex tab chunk stays inside its 15 KB budget.
+    const { carveName, carveRange } = await import('../../hex/signatures/carve');
     const start = Math.max(0, Math.min(finding.offset, blob.size));
     let end: number;
     if (finding.length !== undefined) {

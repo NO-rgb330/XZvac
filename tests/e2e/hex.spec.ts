@@ -1413,6 +1413,247 @@ test('addresses, go-to by address, bookmarks, templates and sessions work and re
   await expect(page.locator('#hx-session-status')).toContainText('mismatch');
 });
 
+function fixtureElfX64Code(): Buffer {
+  const b = Buffer.alloc(0x100);
+  b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0);
+  b.writeUInt16LE(2, 16);
+  b.writeUInt16LE(62, 18); // x86-64
+  b.writeUInt32LE(1, 20);
+  b.writeBigUInt64LE(0x400080n, 24);
+  b.writeBigUInt64LE(64n, 32);
+  b.writeUInt16LE(64, 52);
+  b.writeUInt16LE(56, 54);
+  b.writeUInt16LE(1, 56);
+  b.writeUInt16LE(64, 58);
+  // One PT_LOAD program header mapping file offsets 0..0x100 at 0x400000.
+  b.writeUInt32LE(1, 64);
+  b.writeUInt32LE(5, 68);
+  b.writeBigUInt64LE(0n, 72);
+  b.writeBigUInt64LE(0x400000n, 80);
+  b.writeBigUInt64LE(0x400000n, 88);
+  b.writeBigUInt64LE(0x100n, 96);
+  b.writeBigUInt64LE(0x100n, 104);
+  b.writeBigUInt64LE(0x1000n, 112);
+  // Code at 0x80: push rbp; mov rbp,rsp; call 0x400090; mov eax,1; ret; nop; mov eax,0x2a; ret.
+  Buffer.from('554889e5e807000000b801000000c390b82a000000c3', 'hex').copy(b, 0x80);
+  return b;
+}
+
+function fixtureDiffElf(): Buffer {
+  const b = Buffer.alloc(0x300);
+  b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0);
+  b.writeUInt16LE(2, 16);
+  b.writeUInt16LE(40, 18); // ARM
+  b.writeUInt32LE(1, 20);
+  b.writeBigUInt64LE(0x400100n, 24);
+  b.writeBigUInt64LE(64n, 32);
+  b.writeUInt16LE(64, 52);
+  b.writeUInt16LE(56, 54);
+  b.writeUInt16LE(3, 56);
+  b.writeUInt16LE(64, 58);
+  const ph = [
+    { at: 64, type: 6, off: 0, vaddr: 0x400000, filesz: 0 },
+    { at: 120, type: 1, off: 0, vaddr: 0x400000, filesz: 0x200 },
+    { at: 176, type: 1, off: 0x280, vaddr: 0x402000, filesz: 0x80 },
+  ];
+  for (const p of ph) {
+    b.writeUInt32LE(p.type, p.at);
+    b.writeBigUInt64LE(BigInt(p.off), p.at + 8);
+    b.writeBigUInt64LE(BigInt(p.vaddr), p.at + 16);
+    b.writeBigUInt64LE(BigInt(p.vaddr), p.at + 24);
+    b.writeBigUInt64LE(BigInt(p.filesz), p.at + 32);
+    b.writeBigUInt64LE(BigInt(p.filesz), p.at + 40);
+    b.writeBigUInt64LE(0x1000n, p.at + 48);
+  }
+  let s = 0x1234567;
+  for (let i = 0xf0; i < b.length; i++) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    b[i] = s >>> 24;
+  }
+  return b;
+}
+
+test('disassembly preselects from ELF, follows branch targets, warns on bad decode and extends on scroll', async ({ page }) => {
+  test.setTimeout(120_000);
+  await boot(page);
+  const elf = fixtureElfX64Code();
+  await importFiles(page, [{ name: 'disasm.bin', mimeType: 'application/octet-stream', buffer: elf }]);
+  await run(page, 'hex disasm.bin');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+  await page.fill('#hx-goto', '0x80');
+  await page.press('#hx-goto', 'Enter');
+  await page.click('#hx-tools-btn');
+  await page.click('.hx-tools-tab[data-ttab="disasm"]');
+  const rows = page.locator('#hx-dis-rows tr.hx-dis-row');
+  await expect(rows.first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#hx-dis-arch')).toHaveValue('x86_64');
+  await expect(page.locator('#hx-dis-detect')).toContainText('Pre-selected from ELF header');
+  await expect(page.locator('#hx-dis-detect')).toContainText('x86-64');
+  await expect(page.locator('#hx-dis-arch-label')).toContainText('x86-64');
+  await expect(page.locator('#hx-dis-arch-label')).toContainText('64-bit');
+  await expect(page.locator('#hx-dis-arch-label')).toContainText('little-endian');
+  await expect(page.locator('#hx-dis-status')).toContainText('from offset 0x00000080');
+  await expect(page.locator('#hx-dis-status')).toContainText('base: ELF program headers');
+  await expect(rows.first()).toContainText('00000080');
+  await expect(rows.first()).toContainText('0x00400080');
+  await expect(rows.first()).toContainText('push');
+  await expect(rows.first()).toContainText('rbp');
+
+  // Branch target is a direct call target and labelled as a guess.
+  const callRow = rows.filter({ hasText: 'call' }).first();
+  await expect(callRow.locator('button.hx-dis-target')).toHaveText('0x400090');
+  const guess = page.locator('#hx-dis-rows .hx-dis-guess', { hasText: 'sub_00400090 (guess)' });
+  await expect(guess).toHaveCount(1);
+  await expect(guess).toHaveAttribute('title', /not confirmed/i);
+
+  // Follow the target; Alt+Left returns; the Back button works too.
+  await callRow.locator('button.hx-dis-target').click();
+  await expect(rows.first()).toContainText('00000090');
+  await expect(rows.first()).toContainText('0x00400090');
+  await expect(rows.first()).toContainText('mov');
+  await expect(page.locator('#hx-dis-status')).toContainText('followed 0x00400090');
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(rows.first()).toContainText('00000080');
+  await expect(rows.first()).toContainText('0x00400080');
+  await rows.filter({ hasText: 'call' }).first().locator('button.hx-dis-target').click();
+  await expect(rows.first()).toContainText('00000090');
+  await page.click('#hx-dis-back');
+  await expect(rows.first()).toContainText('00000080');
+  await expect(page.locator('#hx-dis-back')).toBeDisabled();
+
+  // A file with no header asks for an architecture; wrong mode warns with .byte rows.
+  await page.locator('#hx-file-input').setInputFiles({
+    name: 'bad.bin',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.alloc(64, 0xff),
+  });
+  await expect(page.locator('#hx-file')).toHaveText('bad.bin');
+  await page.click('#hx-tools-btn');
+  await expect(page.locator('.hx-tools-tab[data-ttab="disasm"]')).toHaveClass(/active/);
+  await expect(page.locator('#hx-dis-detect')).toContainText('No ELF, PE or uImage header');
+  await expect(page.locator('#hx-dis-arch')).toHaveValue('');
+  await expect(page.locator('#hx-dis-status')).toContainText('Choose an architecture first');
+  await page.selectOption('#hx-dis-arch', 'arm64');
+  await expect(page.locator('#hx-dis-arch-label')).toContainText('AArch64');
+  await page.click('#hx-dis-run');
+  await expect(page.locator('#hx-dis-rows tr.hx-dis-invalid').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#hx-dis-rows tr.hx-dis-invalid')).toHaveCount(64);
+  await expect(page.locator('#hx-dis-warn')).toBeVisible();
+  await expect(page.locator('#hx-dis-warn')).toContainText('did not decode');
+  await expect(page.locator('#hx-dis-warn')).toContainText('AArch64');
+
+  // Scroll to the bottom extends the listing by another 4 KB slice.
+  const nops = Buffer.alloc(5000);
+  for (let i = 0; i + 4 <= nops.length; i += 4) Buffer.from('1f2003d5', 'hex').copy(nops, i);
+  await page.locator('#hx-file-input').setInputFiles({ name: 'nops64.bin', mimeType: 'application/octet-stream', buffer: nops });
+  await expect(page.locator('#hx-file')).toHaveText('nops64.bin');
+  await page.click('#hx-tools-btn');
+  await page.selectOption('#hx-dis-arch', 'arm64');
+  await page.fill('#hx-goto', '0');
+  await page.click('#hx-dis-run');
+  await expect(rows.first()).toContainText('nop');
+  await expect(page.locator('#hx-dis-status')).toContainText('4,096 bytes decoded');
+  await page.locator('#hx-dis-wrap').evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  await expect(page.locator('#hx-dis-status')).toContainText('5,000 bytes decoded');
+  await expect(rows).toHaveCount(1250);
+});
+
+test('binary diff reports one inserted byte as one change with synced panes, exports and modes', async ({ page }) => {
+  test.setTimeout(120_000);
+  await boot(page);
+  const a = fixtureDiffElf();
+  const b0 = Buffer.concat([a.subarray(0, 0x20), Buffer.from([0xee]), a.subarray(0x20)]);
+  b0[0x201] = b0[0x201]! ^ 0xff;
+  await importFiles(page, [
+    { name: 'diff-a.bin', mimeType: 'application/octet-stream', buffer: a },
+    { name: 'diff-b.bin', mimeType: 'application/octet-stream', buffer: b0 },
+  ]);
+  await run(page, 'hex diff-a.bin');
+  await expect(page.locator('#tab-hex')).toBeVisible();
+
+  // Populate findings so changes can show which finding they fall inside.
+  await page.click('#hx-findings-toggle');
+  await page.click('#hx-sig-scan');
+  await expect(page.locator('#hx-sig-rows tr').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#hx-sig-rows tr').first()).toContainText('ELF');
+  await page.click('#hx-str-close');
+
+  await page.click('#hx-tools-btn');
+  await page.click('.hx-tools-tab[data-ttab="diff"]');
+  await expect(page.locator('#hx-diff-a-label')).toContainText('diff-a.bin');
+  await expect(page.locator('#hx-diff-file option', { hasText: 'diff-b.bin' })).not.toHaveCount(0, { timeout: 15_000 });
+  const bPath = await page.locator('#hx-diff-file option', { hasText: 'diff-b.bin' }).getAttribute('value');
+  await page.selectOption('#hx-diff-file', bPath!);
+  await expect(page.locator('#hx-diff-b-label')).toContainText('diff-b.bin');
+  await expect(page.locator('#hx-diff-mode')).toHaveValue('aligned');
+  await page.click('#hx-diff-run');
+  await expect(page.locator('#hx-diff-stats')).toContainText('Aligned diff: 2 changes', { timeout: 30_000 });
+  await expect(page.locator('#hx-diff-stats')).toContainText('1 byte changed');
+  await expect(page.locator('#hx-diff-stats')).toContainText('1 added');
+  await expect(page.locator('#hx-diff-stats')).toContainText('0 removed');
+  await expect(page.locator('#hx-diff-list button.hx-diff-change')).toHaveCount(2);
+  await expect(page.locator('#hx-diff-list button.hx-diff-change').nth(0)).toContainText('added');
+  await expect(page.locator('#hx-diff-list button.hx-diff-change').nth(0)).toContainText('inside: ELF');
+  await expect(page.locator('#hx-diff-list button.hx-diff-change').nth(1)).toContainText('changed');
+  await expect(page.locator('#hx-diff-list button.hx-diff-change').nth(1)).toContainText('no findings');
+  await expect(page.locator('#hx-diff-pos')).toHaveText('Change 1 / 2');
+  await expect(page.locator('#hx-diff-head-a')).toContainText('diff-a.bin');
+  await expect(page.locator('#hx-diff-head-b')).toContainText('diff-b.bin');
+
+  // Side-by-side rows with highlighting and synced scrolling.
+  await expect(page.locator('#hx-diff-pane-a .hx-diff-row').first()).toBeVisible();
+  await expect(page.locator('#hx-diff-pane-b .hx-diff-row').first()).toBeVisible();
+  await expect(page.locator('.hx-diff-changed').first()).toBeVisible();
+  await expect(page.locator('#hx-diff-map')).toBeVisible();
+  const mapBox = (await page.locator('#hx-diff-map').boundingBox())!;
+  expect(mapBox.width).toBeGreaterThan(100);
+  await page.locator('#hx-diff-pane-a').evaluate((el) => {
+    el.scrollTop = 600;
+  });
+  await expect.poll(() => page.locator('#hx-diff-pane-b').evaluate((el) => el.scrollTop)).toBe(600);
+  await page.click('#hx-diff-next');
+  await expect(page.locator('#hx-diff-pos')).toHaveText('Change 2 / 2');
+  await page.click('#hx-diff-prev');
+  await expect(page.locator('#hx-diff-pos')).toHaveText('Change 1 / 2');
+
+  // Exports: JSON and text reports.
+  const jsonWait = page.waitForEvent('download');
+  await page.click('#hx-diff-export-json');
+  const jsonDl = await jsonWait;
+  expect(jsonDl.suggestedFilename()).toBe('diff-a.bin.vs.diff-b.bin.diff.json');
+  const report = JSON.parse(readFileSync((await jsonDl.path())!, 'utf8'));
+  expect(report).toMatchObject({
+    format: 'xzvac-hex-diff',
+    version: 1,
+    mode: 'aligned',
+    files: { a: 'diff-a.bin', b: 'diff-b.bin' },
+    sizes: { a: a.length, b: b0.length },
+    stats: { changes: 2, bytesChanged: 1, bytesAdded: 1, bytesRemoved: 0, replaced: 0 },
+  });
+  expect(report.changes).toHaveLength(2);
+  expect(report.changes[0]).toMatchObject({ kind: 'added', startA: 0x20, lengthA: 0, startB: 0x20, lengthB: 1 });
+  expect(report.changes[0].findings.join(',')).toContain('ELF');
+  expect(report.changes[1]).toMatchObject({ kind: 'changed', startA: 0x200, lengthA: 1, startB: 0x201, lengthB: 1 });
+  const textWait = page.waitForEvent('download');
+  await page.click('#hx-diff-export-text');
+  const textDl = await textWait;
+  expect(textDl.suggestedFilename()).toBe('diff-a.bin.vs.diff-b.bin.diff.txt');
+  const textReport = readFileSync((await textDl.path())!, 'utf8');
+  expect(textReport).toContain('XZvac binary diff');
+  expect(textReport).toContain('Mode: Aligned');
+  expect(textReport).toContain('Stats: 2 changes');
+  expect(textReport).toContain('[inside: ELF');
+
+  // Same-offsets mode re-runs and reports the shift as changed bytes.
+  await page.selectOption('#hx-diff-mode', 'same');
+  await expect(page.locator('#hx-diff-stats')).toContainText('Same-offset diff:', { timeout: 30_000 });
+  await expect(page.locator('#hx-diff-stats')).toContainText('bytes changed');
+  await expect(page.locator('#hx-diff-list button.hx-diff-change').first()).toBeVisible();
+});
+
 test('launch and the + menu open the Hex Analyser tab', async ({ page }) => {
   test.setTimeout(120_000);
   await boot(page);

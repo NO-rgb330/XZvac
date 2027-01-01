@@ -101,6 +101,13 @@ const SPLIT_GROUPS = [
     priority: 20,
   },
   {
+    // Vendored Capstone WASM glue, lazily imported by the disassembly worker.
+    name: 'xz-capstone',
+    test: /[\\/]src[\\/]hex[\\/]disasm[\\/]vendor[\\/]capstone\.js$/,
+    includeDependenciesRecursively: false,
+    priority: 26,
+  },
+  {
     // Lazy Hex tools chunk (edit/address/bookmarks/templates/session); loaded on
     // demand from the Hex tab, so it is a lazy xz- runtime chunk, not a cmd- chunk.
     name: 'xz-hex-tools',

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BlobSource, PAGE_SIZE, PagedSource, type ByteSource } from '../../src/hex/source';
+import { BlobSource, type ByteSource } from '../../src/hex/source';
+import { PAGE_SIZE, PagedSource } from '../../src/hex/paged-source';
 import { clampOffset, parseMagnitude, parseOffset } from '../../src/hex/offset';
 import {
   byteClass,

@@ -61,6 +61,8 @@ import { formatOffset, offsetDigits } from '../../hex/view';
 import { formatBytes } from '../../shell/format';
 import type { Finding } from '../../hex/signatures/types';
 import type { TabFileEntry } from '../../shell/protocol';
+import type { HexDisasm } from './disasm';
+import type { HexDiff } from './diff';
 import type { HexToolsController, HexToolsHost, OpenFileHandle, SaveFileResult, ToolsTab } from './tools-types';
 
 const HTML = `
@@ -78,6 +80,8 @@ const HTML = `
       <button class="hx-tools-tab" type="button" data-ttab="bookmarks" role="tab">Bookmarks</button>
       <button class="hx-tools-tab" type="button" data-ttab="templates" role="tab">Templates</button>
       <button class="hx-tools-tab" type="button" data-ttab="session" role="tab">Session</button>
+      <button class="hx-tools-tab" type="button" data-ttab="disasm" role="tab">Disasm</button>
+      <button class="hx-tools-tab" type="button" data-ttab="diff" role="tab">Diff</button>
     </nav>
     <div class="hx-tools-body">
       <div class="hx-tools-pane" data-tpanel="edit">
@@ -180,6 +184,8 @@ const HTML = `
         <div id="hx-session-list" class="hx-session-list"></div>
         <div id="hx-session-status" class="hx-meta hx-tools-status" role="status"></div>
       </div>
+      <div class="hx-tools-pane hx-dis-pane" data-tpanel="disasm" hidden><div id="hx-dis-root"></div></div>
+      <div class="hx-tools-pane hx-diff-pane" data-tpanel="diff" hidden><div id="hx-diff-root"></div></div>
     </div>
   </section>
 </div>`;
@@ -280,6 +286,10 @@ class Tools implements HexToolsController {
   private cortex: CortexMSuggestion | undefined;
   private showAddress = false;
   private lastApplied: TemplateApplication | undefined;
+  private disasm: HexDisasm | undefined;
+  private disasmLoading = false;
+  private diff: HexDiff | undefined;
+  private diffLoading = false;
 
   constructor(private readonly host: HexToolsHost) {
     const wrap = elex('div');
@@ -303,9 +313,21 @@ class Tools implements HexToolsController {
     bmBtn.type = 'button';
     bmBtn.title = 'Bookmark the selection (Ctrl+B)';
     bmBtn.addEventListener('click', () => this.bookmarkSelection());
+    const disasmBtn = elex('button', 'hx-btn', 'Disasm');
+    disasmBtn.id = 'hx-disasm-btn';
+    disasmBtn.type = 'button';
+    disasmBtn.title = 'Open the Disassembly tab';
+    disasmBtn.addEventListener('click', () => this.open('disasm'));
+    const diffBtn = elex('button', 'hx-btn', 'Diff');
+    diffBtn.id = 'hx-diff-btn';
+    diffBtn.type = 'button';
+    diffBtn.title = 'Compare with another file';
+    diffBtn.addEventListener('click', () => this.open('diff'));
     const findToggle = host.wrapEl.querySelector('#hx-find-toggle') as HTMLElement;
     bar.insertBefore(saveBtn, findToggle);
     bar.insertBefore(bmBtn, findToggle);
+    bar.insertBefore(disasmBtn, findToggle);
+    bar.insertBefore(diffBtn, findToggle);
     this.tabs = Array.from(layer.querySelectorAll('.hx-tools-tab')) as HTMLButtonElement[];
     this.panes = Array.from(layer.querySelectorAll('.hx-tools-pane')) as HTMLElement[];
     const q = <T extends HTMLElement>(id: string): T => layer.querySelector('#' + id) as T;
@@ -317,6 +339,9 @@ class Tools implements HexToolsController {
       if (e.key === 'Escape') {
         e.stopPropagation();
         this.close();
+      } else if (e.altKey && e.key === 'ArrowLeft' && this.tab === 'disasm' && this.disasm?.back()) {
+        e.preventDefault();
+        e.stopPropagation();
       }
     });
     for (const btn of this.tabs) {
@@ -513,7 +538,91 @@ class Tools implements HexToolsController {
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     }
     for (const pane of this.panes) pane.hidden = pane.dataset.tpanel !== tab;
+    const panel = this.layer.querySelector('.hx-tools-panel') as HTMLElement | null;
+    if (panel) panel.classList.toggle('wide', tab === 'diff');
     this.refreshPanel();
+  }
+
+  private ensureDisasm(): void {
+    if (this.disasm) {
+      this.disasm.onShow();
+      return;
+    }
+    if (this.disasmLoading) return;
+    this.disasmLoading = true;
+    const seq = this.fileSeq;
+    void import('./disasm')
+      .then(({ createDisasm }) => {
+        this.disasmLoading = false;
+        if (this.disasm) {
+          if (this.tab === 'disasm' && !this.layer.hidden) this.disasm.onShow();
+          return;
+        }
+        this.disasm = createDisasm({
+          root: this.q('hx-dis-root'),
+          getFile: () => {
+            const f = this.openFile();
+            return f ? { name: f.name, length: f.length, source: f.source } : undefined;
+          },
+          getCursor: () => {
+            const sel = this.host.grid.selection;
+            const selection = sel
+              ? { start: Math.min(sel.start, sel.end), end: Math.max(sel.start, sel.end) }
+              : undefined;
+            return selection
+              ? { offset: this.host.grid.cursorOffset, selection }
+              : { offset: this.host.grid.cursorOffset };
+          },
+          getAddressMap: () => this.effectiveMap(),
+        });
+        if (seq !== this.fileSeq) this.disasm.onFileChanged();
+        if (this.tab === 'disasm' && !this.layer.hidden) this.disasm.onShow();
+      })
+      .catch((e: unknown) => {
+        this.disasmLoading = false;
+        this.host.msg(`The Disassembly tab could not load: ${(e as Error)?.message ?? String(e)}`, true);
+      });
+  }
+
+  private ensureDiff(): void {
+    if (this.diff) {
+      this.diff.onShow();
+      return;
+    }
+    if (this.diffLoading) return;
+    this.diffLoading = true;
+    const seq = this.fileSeq;
+    void import('./diff')
+      .then(({ createDiff }) => {
+        this.diffLoading = false;
+        if (this.diff) {
+          if (this.tab === 'diff' && !this.layer.hidden) this.diff.onShow();
+          return;
+        }
+        this.diff = createDiff({
+          root: this.q('hx-diff-root'),
+          getFile: () => {
+            const f = this.openFile();
+            if (!f) return undefined;
+            return f.path !== undefined
+              ? { name: f.name, length: f.length, source: f.source, blob: f.blob, path: f.path }
+              : { name: f.name, length: f.length, source: f.source, blob: f.blob };
+          },
+          listFiles: () => this.host.core.tabListFiles(),
+          openBinary: async (path: string) => {
+            const res = await this.host.core.tabOpenBinary(path);
+            return res.ok ? { ok: true as const, name: res.name, path: res.path, blob: res.blob } : { ok: false as const, error: res.error };
+          },
+          getFindings: () => this.host.findingsState,
+          msg: (text, err) => this.host.msg(text, err),
+        });
+        if (seq !== this.fileSeq) this.diff.onFileChanged();
+        if (this.tab === 'diff' && !this.layer.hidden) this.diff.onShow();
+      })
+      .catch((e: unknown) => {
+        this.diffLoading = false;
+        this.host.msg(`The Diff tab could not load: ${(e as Error)?.message ?? String(e)}`, true);
+      });
   }
 
   private q<T extends HTMLElement>(id: string): T {
@@ -527,6 +636,8 @@ class Tools implements HexToolsController {
     else if (this.tab === 'address') this.renderAddress();
     else if (this.tab === 'bookmarks') this.renderBookmarks();
     else if (this.tab === 'templates') this.renderTemplates();
+    else if (this.tab === 'disasm') this.ensureDisasm();
+    else if (this.tab === 'diff') this.ensureDiff();
     else this.refreshSessionPanel();
   }
 
@@ -599,6 +710,8 @@ class Tools implements HexToolsController {
 
   private applyContent(source: ByteSource, blob: Blob, length: number, ranges: Array<{ start: number; end: number }>, edited: boolean): void {
     const h = this.host;
+    this.disasm?.onFileChanged();
+    this.diff?.onFileChanged();
     h.source = source;
     h.blob = blob;
     h.fileLength = length;
@@ -628,6 +741,8 @@ class Tools implements HexToolsController {
     this.clearRecompute();
     this.statusSeq++;
     this.statusKey = '';
+    this.disasm?.onFileChanged();
+    this.diff?.onFileChanged();
     this.replaceWrap.hidden = !this.host.editMode;
     this.setReplacePreview('', false);
     this.table = undefined;
@@ -683,6 +798,8 @@ class Tools implements HexToolsController {
     this.clearRecompute();
     this.statusSeq++;
     this.statusKey = '';
+    this.disasm?.onFileChanged();
+    this.diff?.onFileChanged();
     if (this.host.editMode) this.applyEditModeUi(false);
     this.host.addressFormat = undefined;
     this.host.grid.setAddressColumn(false, undefined);
@@ -789,6 +906,8 @@ class Tools implements HexToolsController {
     document.removeEventListener('visibilitychange', this.onVis);
     this.layer.hidden = true;
     this.replaceWrap.remove();
+    this.disasm?.shutdown();
+    this.diff?.shutdown();
   }
 
   keyDown(e: KeyboardEvent, typing: boolean, onGrid: boolean): boolean {
@@ -846,6 +965,7 @@ class Tools implements HexToolsController {
     this.host.addressFormat = this.formatAddress;
     this.host.grid.setAddressColumn(show, this.formatAddress);
     this.host.drawer?.refreshAddresses();
+    this.disasm?.onFileChanged();
   }
 
   private ensureTable(): boolean {

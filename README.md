@@ -117,7 +117,7 @@ is uploaded, and the app keeps working offline after the first visit.
     128k / unlimited) shape the prompt; secret-like values are redacted by default and need an
     explicit click to show or copy. **Apply patch** pastes a chat reply's unified diff, previews
     it in the same diff viewer, saves a checkpoint first and applies everything or nothing.
-  - **Hex Analyser** (milestones 1-6) - opens any file in a virtualised hex grid
+  - **Hex Analyser** (milestones 1-8) - opens any file in a virtualised hex grid
     without loading the whole file. Open with `hex <file> [offset]` (decimal, `0x` hex, or a
     suffix such as `64K`/`2M`), `launch newtab hex analyser`, the `+` menu, or **Open in Hex
     Analyser** in the IDE file tree. The toolbar shows file name, size, SHA-256 computed in a
@@ -204,8 +204,28 @@ is uploaded, and the app keeps working offline after the first visit.
     field/value table. **Sessions** are ordinary XZvac JSON files (`*.hexsession.json`)
     holding bookmarks, notes, base address, architecture, templates and findings plus the
     file's SHA-256 and size, never file bytes or strings; loading checks the open file and
-    shows a mismatch warning while still restoring the annotations. Disassembly, diff and
-    the `hexdump`/`strings`/`scan`/`entropy`/`carve` commands come in later milestones.
+    shows a mismatch warning while still restoring the annotations. **Disassembly** (Tools
+    -> Disasm, or the Disasm bar button) loads a local vendored copy of Capstone
+    (Capstone.js 5.0.9, BSD-3-Clause, no CDN) in its own lazy worker only on first use.
+    The architecture and mode are shown at all times and pre-selected from ELF, PE or
+    uImage headers, with manual override: ARM, Thumb, AArch64, MIPS32/64 little and big
+    endian, RISC-V 32/64, x86, x86-64 and PowerPC 32/64 big-endian. Disassemble uses the
+    selection or about 4 KB from the cursor and extends as you scroll; columns are offset,
+    address, bytes, mnemonic and operands. Undecodable bytes become `.byte` rows aligned to
+    the instruction width and decoding resumes after them; a warning appears when many
+    bytes fail to decode. Direct branch/call targets are clickable to follow, Alt+Left or
+    Back returns, and direct call targets inside the listing get guessed labels such as
+    `sub_00400090 (guess)`. **Binary Diff** (Tools -> Diff, or the Diff bar button)
+    compares the open file A with another XZvac file or a PC file B in two modes. **Same
+    offsets** compares bytes at equal offsets for equal-size patched images; **Aligned**
+    finds content-defined chunk anchors with a rolling hash and runs Myers diff on each
+    gap, with a size, edit-distance and time limit per gap (a gap over a limit is reported
+    as one `replaced` change). The summary reports changes and bytes changed, added and
+    removed; a change list with Prev/Next shows which Findings each change falls inside;
+    a minimap of differences can be clicked to jump; side-by-side hex rows scroll
+    together; and the diff exports as JSON (`xzvac-hex-diff` v1) or a text report. The
+    `hexdump`/`strings`/`scan`/`entropy`/`carve` terminal commands and Tier 2 formats come
+    in milestone 9.
   - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
     (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8** and **v1.0.15**, and this release
     is saved as build **v1.0.16**; `builds` lists the saved builds and the active one. `change
@@ -282,8 +302,8 @@ The first visit installs the merged service worker; after that the app boots wit
 ### Checks
 
 ```powershell
-npm test           # 278 Vitest unit tests in 28 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as/entropy/strings/Tier 1 signatures/scanner/carving/piece table/patch/addresses/templates/bookmarks/session, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
-npm run e2e        # 69 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 10 minutes)
+npm test           # 315 Vitest unit tests in 30 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as/entropy/strings/Tier 1 signatures/scanner/carving/piece table/patch/addresses/templates/bookmarks/session, disassembly detection/engine/native-Capstone fixtures, binary diff same-offset/aligned/view/exports, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
+npm run e2e        # 71 Playwright tests in 19 specs in real Chrome against a fresh build + preview (about 10 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -321,15 +341,20 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | `assets/cmd-prompt-core-*.js` (lazy; shares the engine chunk below) | 7.5 KB | 15 KB |
 | `assets/cmd-tabs-core-*.js` (tab helpers in core) | 2.4 KB | 15 KB |
 | `assets/cmd-hex-*.js` (Hex Analyser command) | 0.9 KB | 15 KB |
-| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI, findings wiring, tools host) | 14.4 KB (+ 2.6 KB CSS) | 15 KB (guard added) |
-| `assets/xz-hex-tools-*.js` (lazy Tools panel: editing/save/patch/replace, addresses, bookmarks, templates, sessions) | 13.9 KB | not a `cmd-*` chunk (lazy on first Tools/edit use) |
+| `assets/cmd-hex-tab-*.js` (Hex Analyser tab: grid, selection, search UI, findings wiring, tools host) | 14.2 KB (+ 2.6 KB CSS) | 15 KB (guard added) |
+| `assets/xz-hex-tools-*.js` (lazy Tools panel: editing/save/patch/replace, addresses, bookmarks, templates, sessions, Disasm and Diff tabs) | 14.8 KB | not a `cmd-*` chunk (lazy on first use) |
+| `assets/cmd-disasm-*.js` (lazy Disassembly tab UI) | 5.2 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-diff-*.js` (lazy Binary Diff tab UI, hex-diff chunk) | 6.6 KB | 15 KB (generic cmd-*) |
+| `assets/cmd-carve-*.js` (lazy carve helpers used by the Hex tab) | 0.4 KB | 15 KB (generic cmd-*) |
 | `assets/cmd-minimap-*.js` (lazy entropy/byte-class/findings minimap) | 2.6 KB | 15 KB (guard added) |
 | `assets/cmd-inspector-*.js` (lazy Inspector + edit mode + transform preview + XOR finder) | 6.8 KB | 15 KB (guard added) |
 | `assets/cmd-drawer-*.js` (lazy Findings + Strings drawer, filters, export, addresses, bookmark action) | 7.1 KB | 15 KB (guard added) |
 | `assets/cmd-copyas-*.js` (lazy copy-as encoders/export Blob) | 1.0 KB | 15 KB (generic cmd-*) |
-| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 4.5 KB | 15 KB (guard added) |
+| `assets/cmd-hex-guide-*.js` (lazy detailed Hex Analyser guide section) | 5.3 KB | 15 KB (guard added) |
 | `assets/hex.worker-*.js` (Hex SHA-256, search, entropy map, strings and Tier 1 signature scanner worker) | 14.2 KB | 15 KB (guard added) |
-| `assets/disasm.worker-*.js` (reserved for the disassembly milestone) | not built yet | 15 KB (guard added) |
+| `assets/disasm.worker-*.js` (Disassembly worker; lazy-loads the vendored Capstone chunk and WASM) | 3.5 KB | 15 KB (guard added) |
+| `assets/diff.worker-*.js` (same-offset and aligned binary diff worker) | 3.5 KB | 15 KB (guard added) |
+| `assets/xz-capstone-*.js` + `assets/capstone-*.wasm` (vendored Capstone.js 5.0.9, lazy on first disassembly; precached for offline) | 83.3 KB gz JS + 3.2 MB WASM (976.3 KB gz) | vendored third-party, not a `cmd-*` budget |
 | `assets/cmd-guide-*.js` (main in-app user guide) | 14.6 KB | 15 KB |
 | `assets/cmd-ide-core-*.js` (GitHub-style IDE backend: repos, review scanner, batches, undo, commits, issues, PRs, checks) | 15.0 KB | 15 KB |
 | `assets/xz-engine-*.js` (deterministic Summariser v3 engine + review scanner, lazy on first `summary`/`prompt`/`commit`/`review`) | 68.5 KB | not a `cmd-*` chunk (shared by prompt/summary/commit/review) |
@@ -454,10 +479,16 @@ measurement shown by `perf`/`version`; `perf` measures readiness (which now incl
   undo/redo, overwrite/insert/delete with firmware-length warning, highlight and length
   change), patch verification/export, Inspector bit/value writes and range checks, search
   replace preview/apply, Save as/Save over hash checks, unsaved-close guard and
-  deleted-in-XZvac status, and addresses (ELF map, address column, `@address` go-to, gap em
+  deleted-in-XZvac status, addresses (ELF map, address column, `@address` go-to, gap em
   dash, presets, manual override), Cortex-M suggestion, Strings/Findings addresses,
-  bookmarks, strict templates and session save/load/mismatch warning. (The GitHub Pages
-  deployment itself runs through the workflow and is smoke-checked at the live URL.)
+  bookmarks, strict templates and session save/load/mismatch warning, disassembly (ELF
+  architecture pre-selection, columns, call-target guess labels, branch follow + Alt+Left
+  and Back, missing-header manual choice, wrong-architecture `.byte` rows and warning,
+  scroll extension), and binary diff (aligned one inserted byte as one change plus one
+  changed byte, Findings overlap, synced panes, minimap, Prev/Next, JSON/text exports and
+  same-offset mode). The offline test also runs disassembly with the network off. (The
+  GitHub Pages deployment itself runs through the workflow and is smoke-checked at the
+  live URL.)
 
 ## Layout
 
@@ -467,11 +498,14 @@ public/               service worker, eval worker, skull art, icons, manifest, f
 src/main.ts           xterm, line editor, splash timing, MainApi implementation, lazy workspace loader
 src/ui/workspace.ts   tab strip + IDE, Summariser and Hex tool loading; lazy-loads the media tab
 src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
-src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid + field annotations (grid.ts), lazy minimap (minimap.ts), lazy Inspector/transforms (inspector.ts), lazy Findings/Strings drawer (drawer.ts), lazy Tools panel (tools.ts + tools-types.ts) and hex.css
+src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid + field annotations (grid.ts), lazy minimap (minimap.ts), lazy Inspector/transforms (inspector.ts), lazy Findings/Strings drawer (drawer.ts), lazy Tools panel (tools.ts + tools-types.ts), lazy Disasm (disasm.ts) and Diff (diff.ts) tabs and hex.css
 src/ui/tool.ts        ToolController interface shared by the tab controllers
-src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search, entropy map, strings scan/categories/export, piece-table editing, patch export/apply, address maps + Cortex-M suggestion, strict structure templates, bookmarks, session files
+src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search, entropy map, strings scan/categories/export, piece-table editing, patch export/apply, address maps + Cortex-M suggestion, strict structure templates, bookmarks, session files, disasm detection/engine, binary diff logic + diff view/export
+src/hex/disasm/vendor/  vendored Capstone.js 5.0.9 (ES module glue, WASM, BSD-3-Clause licence and NOTICE)
 src/hex/signatures/   Tier 1 signature validators (uImage, SquashFS, ELF, PE, gzip, XZ, ZIP, PEM, DTB), streaming scanner, findings export and safe carve names
 src/workers/hex.worker.ts  background SHA-256, search, entropy-map, strings and Tier 1 signature scanner worker for the Hex Analyser
+src/workers/disasm.worker.ts  disassembly worker; lazy-loads the vendored Capstone chunk and WASM on first decode
+src/workers/diff.worker.ts  same-offset and aligned binary diff worker
 src/workers/regex.worker.ts  disposable regex worker (also filters string texts with a UI timeout)
 src/commands/hex.ts, hex-guide.ts  lazy hex command + lazy detailed Hex Analyser guide section
 src/ui/recovery.ts    recovery box (only `launch help`), lazy-loaded with its own styles
@@ -487,7 +521,7 @@ src/engine/           deterministic engine: normalize, myers, patience, diff, hu
 src/shell/            parser, registry, executor (aliases + disabled commands), core worker, protocol, perf, importer, io pool, tabs-core
 src/vfs/              journal, recovery, OPFS/IndexedDB storage, quota, tree, text cache, names
 src/commands/         beginner, media, summariser v2 (summary, commit, prompt, apply, bench diff) and the rest; advanced/ has advanced commands
-src/workers/          io, image, regex, verify and hex workers
+src/workers/          io, image, regex, verify, hex, disasm and diff workers
 src/media/            sniffing, probing, image pool
 src/lib/              zip/ZIP64, SHA-256, CRC32, change detection helpers, calc, pool, histogram, levenshtein
 src/boot/, src/bios/  splash, capability checks, service worker, lock, idle governor, checks/setup/canvas
