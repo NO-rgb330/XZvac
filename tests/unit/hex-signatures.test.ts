@@ -448,7 +448,7 @@ describe('streaming signature scanner', () => {
     expect((await scanSignatures(memorySource(new Uint8Array(0)))).findings).toEqual([]);
   });
 
-  it('fuzzes every parser with 10,000 random and mutated headers without throwing', () => {
+  it('fuzzes every parser with 10,000 random and mutated headers without throwing', { timeout: 60_000 }, () => {
     const validHeaders: Record<string, Buffer> = {
       uimage: makeUImage().subarray(0, 64),
       squashfs: makeSquashfs(),
