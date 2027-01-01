@@ -5,7 +5,7 @@
  * sorted and capped at 10,000 findings.
  */
 import type { ByteSource } from '../source';
-import { TIER1_SIGNATURES } from './index';
+import { ALL_SIGNATURES } from './index';
 import type { Finding, Signature } from './types';
 
 export interface ScanOptions {
@@ -31,7 +31,7 @@ export const MAX_FINDINGS = 10_000;
 const DEFAULT_CHUNK = 2 * 1024 * 1024;
 
 export async function scanSignatures(source: ByteSource, opts: ScanOptions = {}): Promise<SignaturesOutcome> {
-  const signatures = (opts.signatures ?? TIER1_SIGNATURES).filter((s) => s.magic.length > 0);
+  const signatures = (opts.signatures ?? ALL_SIGNATURES).filter((s) => s.magic.length > 0);
   const byFirst = new Map<number, Signature[]>();
   let maxSpan = 1;
   for (const sig of signatures) {
@@ -89,8 +89,20 @@ export async function scanSignatures(source: ByteSource, opts: ScanOptions = {})
         const start = p - sig.magicOffset;
         if (start < 0 || start >= total) continue;
         if (align > 1 && start % align !== 0) continue;
-        const header = await source.read(start, Math.min(total, start + sig.headerBytes));
-        if (!header.length) continue;
+        // Prefer a view into the current buffer (avoids an async page read per
+        // candidate, important for 1-byte weak magics); fall back to the source
+        // when the header would cross the chunk end in the middle of the file.
+        const relStart = i - sig.magicOffset;
+        const bufAtEnd = bufStart + buf.length >= total;
+        let header: Uint8Array;
+        if (relStart >= 0 && (relStart + sig.headerBytes <= buf.length || bufAtEnd)) {
+          const take = Math.min(sig.headerBytes, buf.length - relStart, total - start);
+          if (take <= 0) continue;
+          header = buf.subarray(relStart, relStart + take);
+        } else {
+          header = await source.read(start, Math.min(total, start + sig.headerBytes));
+          if (!header.length) continue;
+        }
         let finding = sig.validate(header, start, total);
         if (!finding) continue;
         if (!finding.fields && sig.fields) {

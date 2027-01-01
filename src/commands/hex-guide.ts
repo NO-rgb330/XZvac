@@ -136,8 +136,15 @@ const GUIDE = String.raw`
   gzip (reserved flag bits), XZ (header CRC32), ZIP (name length, entries
   grouped by the end record into one archive finding), PEM (matching END line,
   certificate/public/private classification) and Device Tree Blob (total size
-  and offsets). Alignment can be any, 4, 16, 256 or 4096 (flash); results cap
-  at 10,000 and say so; Cancel keeps what was found. Low confidence matches
+  and offsets). Tier 2 formats are detected too: JFFS2 nodes (header CRC),
+  CramFS in both byte orders, UBI erase-counter and volume-ID headers, UBIFS
+  nodes, Zstandard frames, LZ4 frames, bzip2 streams, LZMA-alone streams
+  (weak magic: properties byte, dictionary size and size field are checked;
+  low confidence), TRX firmware (CRC32), Android boot images, ESP32 and
+  ESP8266 images (segments walked and XOR checksum checked), PNG, JPEG, PDF,
+  SQLite databases, DER certificates and tar entries. Alignment can be any, 4,
+  16, 256 or 4096 (flash); results cap at 10,000 and say so; Cancel keeps what
+  was found. Low confidence matches
   (magic only, weak or truncated headers) are hidden until Low confidence is
   ticked. Columns: offset, end, size, type, confidence, details (and address
   when a base map is active); sort, filter
@@ -151,6 +158,16 @@ const GUIDE = String.raw`
   sanitised (no path separators, control characters or folders). The drawer
   and Inspector can be resized by dragging their dividers; the
   width/height and contrast/endian/map-mode choices are remembered locally.
+  TERMINAL COMMANDS: the Hex logic is shared with five commands. hexdump
+  <file> [offset] [length] prints 16-byte rows with an ASCII gutter (default
+  256 bytes, stopped at 64 KB with a note). strings <file> [-n 4] lists
+  strings (minimum length 1-4096, default 4). scan [--all] <file> lists Tier 1
+  and Tier 2 findings; low-confidence matches are hidden unless --all is
+  given. entropy <file> draws a small 32-bin text graph with bits/byte and the
+  honest label. carve <file> <offset> <length> <out> copies an exact byte range
+  into a new XZvac file without loading it whole; it refuses regions past the
+  end of the file, refuses to overwrite the source, asks for -y before
+  replacing another existing file, and checks quota through the VFS.
 
 ==============================================================================
                             END OF XZVAC GUIDE

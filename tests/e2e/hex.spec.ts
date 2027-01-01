@@ -1654,6 +1654,92 @@ test('binary diff reports one inserted byte as one change with synced panes, exp
   await expect(page.locator('#hx-diff-list button.hx-diff-change').first()).toBeVisible();
 });
 
+test('terminal hexdump, strings, scan, entropy and carve commands share the hex logic', async ({ page }) => {
+  test.setTimeout(120_000);
+  await boot(page);
+  const dump = Buffer.alloc(40);
+  for (let i = 0; i < dump.length; i++) dump[i] = (i * 3) & 0xff;
+  const text = Buffer.from('Hello XZvac\0Another line\0', 'ascii');
+  const rand = Buffer.alloc(4096);
+  let s = 0x1234567;
+  for (let i = 0; i < rand.length; i++) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    rand[i] = s >>> 24;
+  }
+  const png = readFileSync('tests/fixtures/hex/png.bin');
+  const trx = readFileSync('tests/fixtures/hex/trx.bin');
+  const lzma = readFileSync('tests/fixtures/hex/lzma.bin');
+  await importFiles(page, [
+    { name: 'dump.bin', mimeType: 'application/octet-stream', buffer: dump },
+    { name: 'text.bin', mimeType: 'application/octet-stream', buffer: text },
+    { name: 'rand.bin', mimeType: 'application/octet-stream', buffer: rand },
+    { name: 'page.png', mimeType: 'application/octet-stream', buffer: png },
+    { name: 'fw.trx', mimeType: 'application/octet-stream', buffer: trx },
+    { name: 'alone.lzma', mimeType: 'application/octet-stream', buffer: lzma },
+  ]);
+
+  // Registry/help entries exist for all five commands.
+  expect(await runOut(page, 'help hexdump')).toContain('hexdump <file> [offset] [length]');
+  expect(await runOut(page, 'help carve')).toContain('carve <file> <offset> <length> <out>');
+
+  // hexdump: default 256 bytes, explicit offset/length, invalid offset error.
+  let out = await runOut(page, 'hexdump dump.bin');
+  expect(out).toContain('00000000  00 03 06 09 0C 0F 12 15  18 1B 1E 21 24 27 2A 2D');
+  expect(out).toContain('00000020  60 63 66 69 6C 6F 72 75');
+  out = await runOut(page, 'hexdump dump.bin 4 8');
+  expect(out).toContain('00000004  0C 0F 12 15 18 1B 1E 21');
+  expect(out).not.toContain('00000014');
+  expect(await runOut(page, 'hexdump dump.bin 0x100')).toMatch(/Offset must be/);
+
+  // strings: default minimum 4 and -n override.
+  out = await runOut(page, 'strings text.bin');
+  expect(out).toContain('0x00000000  Hello XZvac');
+  expect(out).toContain('Another line');
+  expect(await runOut(page, 'strings text.bin -n 20')).toContain('No strings found');
+
+  // scan: Tier 2 fixtures from the command line.
+  out = await runOut(page, 'scan page.png');
+  expect(out).toContain('Found 1 finding in page.png');
+  expect(out).toContain('high');
+  expect(out).toContain('PNG image');
+  expect(out).toContain('width=1, height=1');
+  out = await runOut(page, 'scan fw.trx');
+  expect(out).toContain('TRX firmware');
+  expect(out).toContain('size=64');
+  expect(await runOut(page, 'scan dump.bin')).toContain('No findings');
+  out = await runOut(page, 'scan alone.lzma');
+  expect(out).toContain('No findings');
+  expect(out).toContain('low-confidence');
+  out = await runOut(page, 'scan --all alone.lzma');
+  expect(out).toContain('LZMA alone stream');
+  expect(out).toContain('low');
+
+  // entropy: small text graph and honest labels.
+  out = await runOut(page, 'entropy text.bin');
+  expect(out).toContain('Entropy map: 1 window');
+  expect(out).toContain('bits/byte');
+  out = await runOut(page, 'entropy rand.bin');
+  expect(out).toContain('Entropy map: 1 window of 4096 bytes, 1 bin');
+  expect(out).toContain('compressed or encrypted');
+
+  // carve: copies bytes exactly into an XZvac file, refuses unsafe targets, overwrites with -y.
+  out = await runOut(page, 'carve dump.bin 4 8 cut.bin');
+  expect(out).toContain('Carved 8 bytes');
+  expect(out).toContain('cut.bin');
+  expect(await runOut(page, 'dir')).toContain('cut.bin');
+  const cut8 = createHash('sha256').update(dump.subarray(4, 12)).digest('hex');
+  expect(await runOut(page, 'hash cut.bin')).toContain(cut8);
+  expect(await runOut(page, 'hexdump cut.bin')).toContain('00000000  0C 0F 12 15 18 1B 1E 21');
+  expect(await runOut(page, 'carve dump.bin 36 8 bad.bin')).toMatch(/extends past the end/);
+  expect(await runOut(page, 'dir')).not.toContain('bad.bin');
+  expect(await runOut(page, 'carve dump.bin 0 4 cut.bin')).toMatch(/already exists/);
+  out = await runOut(page, 'carve -y dump.bin 0 4 cut.bin');
+  expect(out).toContain('Carved 4 bytes');
+  const cut4 = createHash('sha256').update(dump.subarray(0, 4)).digest('hex');
+  expect(await runOut(page, 'hash cut.bin')).toContain(cut4);
+  expect(await runOut(page, 'carve -y dump.bin 0 4 dump.bin')).toMatch(/overwrite the source/);
+});
+
 test('launch and the + menu open the Hex Analyser tab', async ({ page }) => {
   test.setTimeout(120_000);
   await boot(page);

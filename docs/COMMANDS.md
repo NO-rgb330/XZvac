@@ -71,11 +71,16 @@ Type `help <command>` in XZvac for details.
 | `diff` |  | Files | Compares two text files | `diff <a> <b>` | lazy chunk |
 | `dupes` |  | Files | Finds duplicate files by size, head and full hash | `dupes [folder]` | lazy chunk |
 | `fsck` | chkdsk | Files | Checks blob and index integrity | `fsck [--repair]` | lazy chunk |
+| `carve` |  | Files | Copies a byte range into a new XZvac file | `carve <file> <offset> <length> <out>` | lazy chunk |
+| `entropy` |  | Files | Draws a small text entropy graph | `entropy <file>` | lazy chunk |
 | `hash` |  | Files | Computes SHA-256 of a file on demand | `hash <file>` | lazy chunk |
 | `head` |  | Files | Shows the first lines of a file | `head [-n 20] <file>` | lazy chunk |
+| `hexdump` |  | Files | Prints bytes as hex rows in the terminal | `hexdump <file> [offset] [length]` | lazy chunk |
 | `link` |  | Files | Gives a file a second name sharing the same bytes | `link <file> <new name>` | lazy chunk |
+| `scan` |  | Files | Lists binary structure findings (Tier 1 and Tier 2) | `scan [--all] <file>` | lazy chunk |
 | `sort` |  | Files | Sorts the lines of a text file | `sort [-r] [-n] <file>` | lazy chunk |
 | `stat` |  | Files | Shows every inode field, including blob ID | `stat <path>` | lazy chunk |
+| `strings` |  | Files | Lists strings in a file | `strings <file> [-n 4]` | lazy chunk |
 | `tail` |  | Files | Shows the last lines of a file | `tail [-n 20] <file>` | lazy chunk |
 | `uniq` |  | Files | Removes adjacent duplicate lines | `uniq [-c] <file>` | lazy chunk |
 | `wc` |  | Files | Counts lines, words and bytes | `wc <file>` | lazy chunk |

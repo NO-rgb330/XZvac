@@ -419,6 +419,11 @@ export const manifest: Meta[] = [
   { name: 'fsck', alias: ['chkdsk'], tier: 'advanced', group: 'Files', summary: 'Checks blob and index integrity', usage: 'fsck [--repair]', flags: { repair: 'bool', json: 'bool' }, load: () => import('../commands/advanced/fsck') },
   { name: 'apply', tier: 'advanced', group: 'Files', summary: 'Applies a unified-diff reply (from a file) after a checkpoint', usage: 'apply <reply.txt>', note: 'Extracts ```diff blocks, checks every hunk first, saves a checkpoint, then applies. If any hunk fails nothing is changed.', raw: true, load: () => import('../commands/apply') },
   { name: 'hash', tier: 'advanced', group: 'Files', summary: 'Computes SHA-256 of a file on demand', usage: 'hash <file>', load: () => import('../commands/advanced/hash') },
+  { name: 'hexdump', tier: 'advanced', group: 'Files', summary: 'Prints bytes as hex rows in the terminal', usage: 'hexdump <file> [offset] [length]', load: () => import('../commands/advanced/hexdump') },
+  { name: 'strings', tier: 'advanced', group: 'Files', summary: 'Lists strings in a file', usage: 'strings <file> [-n 4]', flags: { n: 'number' }, load: () => import('../commands/advanced/strings') },
+  { name: 'scan', tier: 'advanced', group: 'Files', summary: 'Lists binary structure findings (Tier 1 and Tier 2)', usage: 'scan [--all] <file>', flags: { all: 'bool' }, load: () => import('../commands/advanced/scan') },
+  { name: 'entropy', tier: 'advanced', group: 'Files', summary: 'Draws a small text entropy graph', usage: 'entropy <file>', load: () => import('../commands/advanced/entropy') },
+  { name: 'carve', tier: 'advanced', group: 'Files', summary: 'Copies a byte range into a new XZvac file', usage: 'carve <file> <offset> <length> <out>', flags: { y: 'bool' }, load: () => import('../commands/advanced/carve') },
   { name: 'dupes', tier: 'advanced', group: 'Files', summary: 'Finds duplicate files by size, head and full hash', usage: 'dupes [folder]', load: () => import('../commands/advanced/dupes') },
 
   // ----------------------------------------------------------- Advanced: system

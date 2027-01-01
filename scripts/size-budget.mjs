@@ -14,7 +14,8 @@ const budgets = [
   [/^hex\.worker-.*\.js$/, 15, 'assets'],
   [/^disasm\.worker-.*\.js$/, 15, 'assets'],
   [/^diff\.worker-.*\.js$/, 15, 'assets'],
-  [/^disasm\.worker-.*\.js$/, 15, 'assets'],
+  // Shared signature parser chunk (Tier 1 + Tier 2) used by the hex worker and `scan`.
+  [/^xz-signatures-.*\.js$/, 15, 'assets'],
   // Internal guard for the independent verify worker (checks + BIOS + integrity scan).
   [/^verify\.worker-.*\.js$/, 20, 'assets'],
 ];

@@ -101,6 +101,14 @@ const SPLIT_GROUPS = [
     priority: 20,
   },
   {
+    // Signature parsers and streaming scanner, shared lazily by the hex worker
+    // and the `scan` command; carve helpers and UI exports stay out of it.
+    name: 'xz-signatures',
+    test: /[\\/]src[\\/]hex[\\/]signatures[\\/](?!carve\.ts$|export\.ts$).+\.ts$/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
     // Vendored Capstone WASM glue, lazily imported by the disassembly worker.
     name: 'xz-capstone',
     test: /[\\/]src[\\/]hex[\\/]disasm[\\/]vendor[\\/]capstone\.js$/,
