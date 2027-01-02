@@ -18,7 +18,8 @@ test('launch help is refused in the normal command prompt', async ({ page }) => 
   await runOut(page, 'launch newtab notepad');
   expect(await page.evaluate(() => window.__xzvac!.tabs())).toEqual(['cmd', 'notepad']);
   await page.click('#tab-btn-cmd');
-  await runOut(page, 'launch newtab calculator');
+  const bad = await runOut(page, 'launch newtab calculator');
+  expect(bad).toContain("I can open IDE, media player, summariser, hex analyser or toolkit");
   expect(await page.evaluate(() => window.__xzvac!.tabs())).toEqual(['cmd', 'notepad']);
 });
 

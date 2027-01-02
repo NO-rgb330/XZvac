@@ -58,7 +58,7 @@ Type `help <command>` in XZvac for details.
 | `font` |  | Terminal | Changes the text size (the font is always IBM VGA) | `font +2` | core worker |
 | `help` |  | Terminal | Shows help for commands | `help [command]` | core worker |
 | `history` |  | Terminal | Shows what you typed before | `history` | core worker |
-| `launch` |  | Terminal | Opens IDE, Media player, Summariser or Hex Analyser in a new tab | `launch newtab <ide \| media player \| summariser \| hex analyser>` | lazy chunk |
+| `launch` |  | Terminal | Opens IDE, Media player, Summariser, Hex Analyser or Toolkit in a new tab | `launch newtab <ide \| media player \| summariser \| hex analyser \| toolkit>` | lazy chunk |
 | `settings` |  | Terminal | Lists or changes settings | `settings [key value]` | core worker |
 | `theme` |  | Terminal | Changes the colour theme | `theme [cmd\|light\|amber\|green]` | core worker |
 

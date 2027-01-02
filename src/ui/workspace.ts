@@ -1,5 +1,5 @@
 import type { CoreApi, TabOpenRequest, TabOpenResult, TabSummaryResult, ToolTabKind } from '../shell/protocol';
-import type { HexController, NotepadController, PromptBufferState, ToolController } from './tool';
+import type { HexController, NotepadController, PromptBufferState, ToolController, ToolkitController } from './tool';
 
 function byId<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -17,6 +17,7 @@ const TOOL_META: Record<ToolTabKind, { title: string }> = {
   media: { title: 'Media player' },
   summariser: { title: 'Summariser' },
   hex: { title: 'Hex Analyser' },
+  toolkit: { title: 'Toolkit' },
 };
 const TOOL_KINDS = Object.keys(TOOL_META) as ToolTabKind[];
 
@@ -306,6 +307,7 @@ class WorkspaceImpl implements Workspace {
     media: byId('tab-media'),
     summariser: byId('tab-summariser'),
     hex: byId('tab-hex'),
+    toolkit: byId('tab-toolkit'),
   };
   private readonly tools: Partial<Record<ToolTabKind, ToolController>>;
   private notepad: NotepadController | undefined;
@@ -375,6 +377,18 @@ class WorkspaceImpl implements Workspace {
       if (already) return already;
       const tool = new HexTab(this.opts.core);
       this.tools.hex = tool;
+      return tool;
+    }
+    if (kind === 'toolkit') {
+      const { ToolkitTab } = await import('./toolkit/toolkit-tab');
+      const already = this.tools.toolkit;
+      if (already) return already;
+      const tool = new ToolkitTab(this.opts.core, {
+        openHex: (path, offset) => {
+          void this.open('hex', { path, ...(offset !== undefined ? { offset } : {}) });
+        },
+      });
+      this.tools.toolkit = tool;
       return tool;
     }
     return undefined;
@@ -461,6 +475,10 @@ class WorkspaceImpl implements Workspace {
     if (kind === 'hex' && request?.path) {
       const hex = tool as HexController;
       void hex.openPath(request.path, request.offset);
+    }
+    if (kind === 'toolkit' && request?.path) {
+      const toolkit = tool as ToolkitController;
+      void toolkit.openPath(request.path, request.offset);
     }
     return { ok: true, opened, title: meta.title };
   }

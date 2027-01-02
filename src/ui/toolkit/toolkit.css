@@ -1,0 +1,15 @@
+/* Dedicated Toolkit tab: reverse-engineering tools outside the Hex Analyser. */
+#tab-toolkit { background: var(--hx-bg, #0c0c0c); color: var(--hx-fg, #cccccc); font: 16px/1.25 var(--vga); }
+#tab-toolkit [hidden] { display: none !important; }
+.tk { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--hx-bg, #0c0c0c); color: var(--hx-fg, #cccccc); }
+.tk-bar .hx-file { max-width: 32ch; }
+.tk-offsetbar .tk-offset { width: 14ch; flex: none; }
+.tk-tabs { flex: none; margin: 0; padding: 4px 8px 0; background: #0c0c0c; border-bottom: 1px solid #2a2a2a; }
+.tk-body { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
+.tk-pane { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.tk-pane > div { min-height: 0; }
+.tk-pane[data-kpanel="disasm"], .tk-pane[data-kpanel="diff"] { min-height: 60vh; }
+.tk-body .hx-info-body { max-height: none; }
+.tk-body .hx-tpl-out { max-height: 46vh; }
+.tk-picker { z-index: 40; }
+.tk-empty { color: #8f8f8f; padding: 14px 6px; }

@@ -35,7 +35,7 @@ export interface MainApi {
   enterScreen(kind: ScreenKind): Promise<KeyStream>;
   setTitle(title: string): void;
   setUploads(on: boolean): void;
-  /** Add (or switch to) a tool tab: notepad, media player, summariser or hex analyser. */
+  /** Add (or switch to) a tool tab: notepad, media player, summariser, hex analyser or toolkit. */
   openTab(kind: ToolTabKind, request?: TabOpenRequest): Promise<TabOpenResult>;
   applySetting(key: string, value: unknown): void;
   /** Open the Context Prompt Builder drawer for a Notepad buffer / file / workspace. */
@@ -70,7 +70,7 @@ export interface MainApi {
 export type ScreenKind = 'bios' | 'pager' | 'nano';
 
 /** The tabs that can be added next to the command line tab. */
-export type ToolTabKind = 'notepad' | 'media' | 'summariser' | 'hex';
+export type ToolTabKind = 'notepad' | 'media' | 'summariser' | 'hex' | 'toolkit';
 
 /** Extra request when a command or the IDE opens a tool tab on a specific file. */
 export interface TabOpenRequest {

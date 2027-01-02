@@ -23,6 +23,7 @@ const budgets = [
   [/^xz-hex-info-.*\.js$/, 15, 'assets'],
   [/^xz-hex-containers-.*\.js$/, 15, 'assets'],
   [/^xz-hex-case-.*\.js$/, 20, 'assets'],
+  [/^xz-toolkit-.*\.js$/, 15, 'assets'],
   // Internal guard for the independent verify worker (checks + BIOS + integrity scan).
   [/^verify\.worker-.*\.js$/, 20, 'assets'],
 ];

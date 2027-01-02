@@ -350,8 +350,8 @@ export const manifest: Meta[] = [
   },
   {
     name: 'launch', tier: 'beginner', group: 'Terminal', listed: true, label: 'Open a tool in a new tab',
-    summary: 'Opens IDE, Media player, Summariser or Hex Analyser in a new tab',
-    usage: 'launch newtab <ide | media player | summariser | hex analyser>',
+    summary: 'Opens IDE, Media player, Summariser, Hex Analyser or Toolkit in a new tab',
+    usage: 'launch newtab <ide | media player | summariser | hex analyser | toolkit>',
     note: 'The command line tab stays open. You can also use the + button in the tab bar.',
     load: () => import('../commands/launch'),
   },

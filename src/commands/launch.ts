@@ -17,9 +17,15 @@ const NAMES: Record<string, ToolTabKind> = {
   hex: 'hex',
   hexanalyser: 'hex',
   hexanalyzer: 'hex',
+  toolkit: 'toolkit',
+  tools: 'toolkit',
+  retoolkit: 'toolkit',
+  'reverse engineering': 'toolkit',
+  'reverse engineering toolkit': 'toolkit',
+  're toolkit': 'toolkit',
 };
 
-/** `launch newtab <tool>`: the only accepted shape is a new tab for IDE, media player, summariser or hex analyser. */
+/** `launch newtab <tool>`: the only accepted shape is a new tab for IDE, media player, summariser, hex analyser or toolkit. */
 export function parseLaunch(rest: string[]): ToolTabKind {
   const first = (rest[0] ?? '').toLowerCase();
   const whole = rest
@@ -34,7 +40,7 @@ export function parseLaunch(rest: string[]): ToolTabKind {
     throw new CliError("'launch help' is not a command prompt command. It is only accepted in the recovery box when XZvac reports an error.");
   }
   if (first !== 'newtab' && first !== 'new-tab' && first !== 'tab') {
-    throw new CliError('Use: launch newtab <ide | media player | summariser | hex analyser>');
+    throw new CliError('Use: launch newtab <ide | media player | summariser | hex analyser | toolkit>');
   }
   const words = rest.slice(1);
   const wanted = words
@@ -44,11 +50,11 @@ export function parseLaunch(rest: string[]): ToolTabKind {
     .replace(/\s+/g, ' ')
     .trim();
   if (!wanted) {
-    throw new CliError('Say what to open: launch newtab ide, launch newtab media player, launch newtab summariser or launch newtab hex analyser');
+    throw new CliError('Say what to open: launch newtab ide, launch newtab media player, launch newtab summariser, launch newtab hex analyser or launch newtab toolkit');
   }
   const kind = NAMES[wanted] ?? NAMES[wanted.replace(/ /g, '')];
   if (!kind) {
-    throw new CliError(`I can open IDE, media player, summariser or hex analyser in a new tab, not '${words.join(' ')}'.`);
+    throw new CliError(`I can open IDE, media player, summariser, hex analyser or toolkit in a new tab, not '${words.join(' ')}'.`);
   }
   return kind;
 }

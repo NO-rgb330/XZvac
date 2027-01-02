@@ -45,10 +45,16 @@ export const SAVED_BUILDS: SavedBuild[] = [
     date: '2026-12-31',
     notes: 'Audit release: bug fixes, deterministic engine/review hardening, memory and performance optimisations, nano per-path drafts and verify worker improvements.',
   },
+  {
+    version: '1.1.0',
+    label: 'v1.1.0',
+    date: '2027-01-02',
+    notes: 'Reverse-engineering Toolkit tab: Info, Containers, Templates, Analyze, Disasm, Diff and Case workspace, plus structured parsers, templates/signatures v2 and instruction-range diff.',
+  },
 ];
 
 export function bundledVersion(): string {
-  return typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.0.16';
+  return typeof __VERSION__ !== 'undefined' ? __VERSION__ : '1.1.0';
 }
 
 /** Accept v1.2.3 or 1.2.3 and return the canonical three-part version, or null. */

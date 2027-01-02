@@ -2082,6 +2082,57 @@ size budget and without bumping the version from **1.0.16**.
   `xz-hex-containers` 2.5/15, `xz-hex-case` 4.5/20, `xz-hex-custom-sig`
   4.4/10, `xz-hex-containers-core` 7.4/20, `index.html` 5.8/8.
 
+## v1.1.0: dedicated Toolkit tab
+
+- **Version:** bumped from **1.0.16** to **1.1.0** in `package.json`, Vite's version
+  fallback, BIOS/core worker fallbacks and `bundledVersion()`. `SAVED_BUILDS` now
+  contains v1.0.2, v1.0.6, v1.0.8, v1.0.15, v1.0.16 and **v1.1.0**; switching to an
+  older saved build still reports only that identity while the bundled code is 1.1.0.
+- **Top-level Toolkit tab:** new lazy workspace tab `Toolkit` (`src/ui/toolkit/`)
+  added to `ToolTabKind`, `TOOL_META`, `#tab-menu` and `#tab-toolkit`. Open with
+  `launch newtab toolkit` (aliases `tools`, `re toolkit`, `reverse engineering`,
+  `reverse engineering toolkit`) or the `+` menu. The tab has its own file bar:
+  **Open** (XZvac picker), **From PC** (in-place, gated by `fileupload true`), file
+  name/size, **Open in Hex** at the current offset, and an offset bar (decimal,
+  `0x` hex, `K`/`M`, `end-16`) showing the mapped ELF/PE address when available.
+  Workspace passes an `openHex(path, offset)` callback so Toolkit pages can jump
+  to or open extracted files in the Hex Analyser tab.
+- **Toolkit pages:** the tab hosts seven internal pages and lazily imports each
+  one on first visit: **Info**, **Containers**, **Templates**, **Analyze**,
+  **Disasm**, **Diff** and **Case**. The existing shared page modules are reused
+  with a Toolkit-specific read-only host:
+  - Info/Containers get a file view, `jumpTo` (sets offset and opens Hex for VFS
+    files), bounded `saveBinaryAs`, and `openPath`.
+  - Analyze gets the Toolkit offset as cursor (no grid selection; 4 KB from the
+    cursor), a detected address map, custom signature file read/write in
+    `/home/user/hex-signatures.json`, and saves extracted gzip output as new VFS
+    files.
+  - Disasm gets the Toolkit offset as cursor and the detected address map; its
+    analysis panel, annotations, label/localStorage persistence and IDA/Ghidra
+    exports work unchanged.
+  - Diff gets the current file as side A, XZvac/PC file selection as B, the
+    address map and emits status messages through the Toolkit status bar.
+  - Case gets the current file, templates from the Toolkit Templates page,
+    `/home/user` case/signature file helpers, and can save/load cases.
+  - Templates has a standalone page (`src/ui/toolkit/templates.ts`, `tk-tpl-*`
+    ids) sharing the same strict v1/v2 template parser/applier and output table.
+- **Build/chunking:** Vite splits `src/ui/toolkit/` into `xz-toolkit` (6.4 KB gzip
+  in this build) with a new 15 KB guard in `scripts/size-budget.mjs`; `xz-hex-*`
+  page chunks are reused and remain within their existing/added guards. The
+  `index.html` boot shell grew to 5.9 KB / 8 KB.
+- **Tests/docs:** `tests/e2e/toolkit.spec.ts` covers launch, picker, Info,
+  Templates, Containers extraction, offset display, Analyze, Disasm, Diff, Case
+  and Open in Hex; `tabs.spec.ts` now expects five + menu entries; version
+  assertions in unit and E2E were updated to v1.1.0 with six saved builds.
+  README, COMMANDS and the in-app guides describe the Toolkit tab.
+- **Verification:** unit suite **425 tests / 38 files** and TypeScript pass.
+  Post-change E2E run covered the affected specs: **26 passed** across
+  `toolkit`, `tabs`, `recovery`, `boot`, `bios`, `github-ide`, `offline` and
+  `system` (including the new Toolkit flow and v1.1.0 saved-build switching).
+  Build and size guard pass: `index` 128.7/130 KB, `core.worker` 39.3/40,
+  `verify.worker` 19.8/20, `xz-toolkit` 6.4/15, `xz-hex-*` chunks unchanged
+  under their guards, `index.html` 5.9/8.
+
 ### Previous add-all verification snapshot
 - Snapshot before the second add-all toolkit (current counts are in the section above): unit suite
   **408 tests / 36 files** passing (includes 10,000-input Tier 2

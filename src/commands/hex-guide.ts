@@ -8,6 +8,13 @@ const GUIDE = String.raw`
 ==============================================================================
   OPENING: 'hex <file> [offset]' (decimal, 0x hex, 64K, 2M), 'launch newtab
   hex analyser', the + menu, or Open in Hex Analyser in the IDE file tree.
+  The reverse-engineering pages also have their own top-level Toolkit tab:
+  'launch newtab toolkit', the + menu, or the Toolkit button in the tab bar.
+  It has its own file picker (Open / From PC), offset bar and Open in Hex
+  button, with Info, Containers, Templates, Analyze, Disasm, Diff and Case
+  pages; no Hex grid is needed to use them. The Tools panel inside the Hex
+  Analyser exposes the same pages alongside editing, address, bookmarks and
+  sessions.
   Files open read-only; click the Read-only badge (or Edit mode in Tools) to
   edit deliberately. Open lists files in XZvac; From PC or dropping a file
   opens a PC file in place while uploads are on ('fileupload true'), without

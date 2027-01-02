@@ -312,18 +312,36 @@ is uploaded, and the app keeps working offline after the first visit.
     (copies an exact range into a new XZvac file, refuses past-the-end or source
     overwrite, uses `-y` to replace another existing file, shares the VFS quota checks).
     Heavy terminal commands show throttled progress and honour Cancel on files ≥1 MB.
+  - **Reverse-engineering Toolkit tab** - a dedicated top-level **Toolkit** tab (opened with
+    `launch newtab toolkit`, the `+` menu, or `launch newtab tools` / `re toolkit`) gives the
+    reverse-engineering pages their own workspace without opening the Hex Analyser first. It has
+    its own **Open** picker (XZvac files), **From PC** in-place open while uploads are on, file
+    size, offset bar (decimal, `0x` hex, `K`/`M` suffixes, `end-16`) with ELF/PE address display,
+    **Open in Hex** at the current offset, and seven lazy pages: **Info** (ELF, PE/.NET including
+    CLR metadata, Mach-O, WASM, Java class, DEX, FDT, MBR/GPT, Intel HEX/S-record with hints and
+    JSON export), **Containers** (ZIP, TAR/TAR.GZ, compressed streams, SquashFS list/extract,
+    CramFS, UBI/UBIFS/JFFS2 scans, uImage, Android boot, FDT, partitions, HEX/S-record with bounded
+    extraction), **Templates** (strict JSON v1/v2 layouts with nested structs, bitfields, pointers,
+    enums, encodings and conditionals), **Analyze** (histogram/digraph, 4/8-byte pointers, string
+    references, checksum finder, gzip, SquashFS, split view and custom signatures v1/v2), **Disasm**
+    (function discovery, CFG, call graph, xrefs, labels/comments/annotations, IDA/Ghidra export),
+    **Diff** (aligned/same-offset byte diff, reports and selectable-range instruction diff) and
+    **Case** (case files, allowlisted recipes, evidence, Markdown/HTML reports). The same pages
+    remain available inside the Hex Analyser Tools panel when working directly with a hex grid.
   - **Saved builds and `change version`** - the previous releases are saved as builds **v1.0.2**
-    (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8** and **v1.0.15**, and this release
-    is saved as build **v1.0.16**; `builds` lists the saved builds and the active one. `change
-    version vx.x.x` switches the active build to one of the saved builds (for example `change
-    version v1.0.2`, `change version v1.0.6`, `change version v1.0.8`, `change version v1.0.15` or
-    `change version v1.0.16`); an unknown/unsaved version is refused with the saved list. The active
-    build identity is used by `version`, `env`, `sysinfo`, `check`, `bios` and the boot banner, and
-    persists across reloads; the bundled code is always the v1.0.16 app, so switching to an older
-    saved build reports that saved build identity only.
+    (git tag `v1.0.2`, commit `75518bd`), **v1.0.6**, **v1.0.8**, **v1.0.15** and **v1.0.16**, and
+    this release is saved as build **v1.1.0**; `builds` lists the saved builds and the active one.
+    `change version vx.x.x` switches the active build to one of the saved builds (for example
+    `change version v1.0.2`, `change version v1.0.6`, `change version v1.0.8`,
+    `change version v1.0.15`, `change version v1.0.16` or `change version v1.1.0`); an
+    unknown/unsaved version is refused with the saved list. The active build identity is used by
+    `version`, `env`, `sysinfo`, `check`, `bios` and the boot banner, and persists across reloads;
+    the bundled code is always the v1.1.0 app, so switching to an older saved build reports that
+    saved build identity only.
   - The same tools can be opened from the command line with
-    `launch newtab notepad`, `launch newtab media player`, `launch newtab summariser` or
-    `launch newtab hex analyser`; `hex <file> [offset]` opens the Hex Analyser on a file.
+    `launch newtab notepad`, `launch newtab media player`, `launch newtab summariser`,
+    `launch newtab hex analyser` or `launch newtab toolkit`; `hex <file> [offset]` opens the Hex
+    Analyser on a file.
 - **Independent verify worker, BIOS and recovery box:** `verify` runs in a small separate worker
   (`verify.worker`) that checks that the browser features work, that every file in the service
   worker's precache list is fetched (cache or network, including a check of the resources the page
@@ -395,7 +413,7 @@ The first visit installs the merged service worker; after that the app boots wit
 
 ```powershell
 npm test           # 425 Vitest unit tests in 38 files (parser, calc, diff engine + v3 analysis + review scanner, IDE + builds + virtual tree, hex sources/offset/view/tab helpers/search/inspect/transforms/copy-as/entropy/strings/Tier 1 + Tier 2 signatures/scanner/carving/piece table/patch/addresses/templates (v1/v2)/bookmarks/session, binary format parsers + .NET metadata + containers/case workspace, disassembly detection/engine/native-Capstone/analysis fixtures, binary diff same-offset/aligned/instruction-range/view/exports, terminal formatters, languages, zip/ZIP64, SHA-256, CRC32, journal/recovery, names, nano buffer, launch parsing, verify formatting, user guide, helpers)
-npm run e2e        # 84 Playwright tests in 22 specs in real Chrome against a fresh build + preview (about 13 minutes)
+npm run e2e        # 85 Playwright tests in 23 specs in real Chrome against a fresh build + preview (about 14 minutes)
 npm run size       # gzip budgets from section 4.5; fails the build when any chunk is over
 npm run build      # type-checks src and tests, builds, injects the precache list
 ```
@@ -437,6 +455,7 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | `assets/xz-hex-tools-*.js` (lazy Tools panel: editing/save/patch/replace, addresses, bookmarks, templates, sessions, Disasm and Diff tabs) | 16.6 KB | not a `cmd-*` chunk (lazy on first use) |
 | `assets/xz-hex-analyze-*.js` (lazy Analyze page: histogram, digraph, pointer/checksum, string refs, gzip, SquashFS, split view, custom signatures) | 7.0 KB | not a `cmd-*` chunk (lazy on first use) |
 | `assets/xz-hex-info-*.js` / `xz-hex-containers-*.js` / `xz-hex-case-*.js` (lazy Info, Containers and Case pages) | 2.1 / 2.5 / 4.5 KB | 15 / 15 / 20 KB (guards added) |
+| `assets/xz-toolkit-*.js` (dedicated Toolkit tab shell + standalone Templates page) | 6.4 KB | 15 KB (guard added) |
 | `assets/xz-hex-formats-*.js` (shared ELF/PE/Mach-O/.NET/WASM/Java/DEX/FDT/MBR/GPT/HEX/SREC parsers) | 20.7 KB | 25 KB (guard added) |
 | `assets/xz-hex-containers-core-*.js` (shared container listing/extraction core) | 7.4 KB | 20 KB (guard added) |
 | `assets/xz-hex-custom-sig-*.js` (shared v1/v2 custom signature compiler, one per build graph) | 4.4 KB each | 10 KB (guard added) |
@@ -465,7 +484,7 @@ Measured by `npm run size` after the current build (section 4.5 limits):
 | `assets/xz-shiki-*.js` / `xz-notepad-*.js` (+ 4.3 KB CSS) | 41.5 / 37.9 KB | lazy IDE only |
 | `assets/xz-lang-*.js` (one lazy chunk per grammar, fetched on demand) | e.g. python 4.2 KB, typescript 16.3 KB | not precached |
 | `assets/verify.worker-*.js` (independent verify worker + full-screen BIOS) | 19.9 KB | 20 KB (guard added here) |
-| `index.html` (inline CSS, splash markup; IDE markup lives in the lazy chunk) | 5.8 KB | 8 KB |
+| `index.html` (inline CSS, splash markup; IDE markup lives in the lazy chunk) | 5.9 KB | 8 KB |
 | `fonts/IBM_VGA_8x16.woff` | 22.1 KB | 30 KB |
 
 The build and the CI workflow run `npm run size`; it exits non-zero when a limit is exceeded.
@@ -621,6 +640,7 @@ src/main.ts           xterm, line editor, splash timing, MainApi implementation,
 src/ui/workspace.ts   tab strip + IDE, Summariser and Hex tool loading; lazy-loads the media tab
 src/ui/media-tab.ts   custom Media player, queue and set maker (own lazy chunk + media-player.css)
 src/ui/hex/           Hex Analyser tab (hex-tab.ts), virtualised grid + field annotations (grid.ts), lazy minimap (minimap.ts), lazy Inspector/transforms (inspector.ts), lazy Findings/Strings drawer (drawer.ts), lazy Tools panel (tools.ts + tools-types.ts), lazy Analyze (analyze.ts), Disasm (disasm.ts) and Diff (diff.ts) tabs and hex.css
+src/ui/toolkit/       Dedicated Toolkit tab (toolkit-tab.ts), standalone Templates page (templates.ts) and toolkit.css; hosts Info, Containers, Analyze, Disasm, Diff and Case pages with its own file picker and offset bar
 src/ui/tool.ts        ToolController interface shared by the tab controllers
 src/ui/editor-overlay.ts  classic Notepad overlay with multi-document tabs
 src/hex/              hex pure logic: byte sources/page cache, offsets, view maths, copy-as, decode, transforms, search, entropy map, strings scan/categories/export, piece-table editing, patch export/apply, address maps + Cortex-M suggestion, strict structure templates, bookmarks, session files, analysis (histogram/digraph/pointers/checksums), bounded gzip decompression, read-only SquashFS listing, disasm detection/engine/symbols/instdiff/export, binary diff logic + diff view/export (JSON/text/HTML), terminal formatters

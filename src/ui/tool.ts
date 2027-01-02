@@ -1,6 +1,6 @@
 import type { ToolTabKind } from '../shell/protocol';
 
-/** A tool view hosted in one of the workspace tabs (IDE, Media player, Summariser, Hex Analyser). */
+/** A tool view hosted in one of the workspace tabs (IDE, Media player, Summariser, Hex Analyser, Toolkit). */
 export interface ToolController {
   readonly kind: ToolTabKind;
   readonly title: string;
@@ -29,5 +29,11 @@ export interface NotepadController extends ToolController {
 /** Hex Analyser tab loaded lazily by the workspace. */
 export interface HexController extends ToolController {
   /** Open a virtual file path, optionally at an offset, and show it in the grid. */
+  openPath(path: string, offset?: number): Promise<void>;
+}
+
+/** Reverse-engineering Toolkit tab loaded lazily by the workspace. */
+export interface ToolkitController extends ToolController {
+  /** Open a virtual file path in the Toolkit, optionally at an offset. */
   openPath(path: string, offset?: number): Promise<void>;
 }

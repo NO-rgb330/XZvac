@@ -205,15 +205,17 @@ HOW TO READ THIS GUIDE
                       cursor position. Files over 5 MB open read-only and
                       over 16 MB are refused. Saving keeps line endings and
                       encoding choices; binary files are refused.
-  The '+' button in the tab bar opens IDE, Media player, Summariser or Hex
-  Analyser in a new tab. The equivalent terminal commands are:
+  The '+' button in the tab bar opens IDE, Media player, Summariser, Hex
+  Analyser or Toolkit in a new tab. The equivalent terminal commands are:
     launch newtab ide
     launch newtab media player
     launch newtab summariser
     launch newtab hex analyser
-  Accepted aliases include notepad/editor, media/player, summary/summarizer
-  and hex/hexanalyser. 'launch help' is refused at the normal prompt; it
-  exists only in the recovery box. Switching tabs keeps the prompt running.
+    launch newtab toolkit
+  Accepted aliases include notepad/editor, media/player, summary/summarizer,
+  hex/hexanalyser and toolkit/tools/re toolkit. 'launch help' is refused at
+  the normal prompt; it exists only in the recovery box. Switching tabs keeps
+  the prompt running.
 
 ==============================================================================
 6. THE IDE TAB: A LOCAL GITHUB-STYLE WORKSPACE
@@ -509,8 +511,8 @@ HOW TO READ THIS GUIDE
                       renderer and isolation state.
   builds              List saved builds and the active one.
   change version vX.Y.Z  Switch active build identity among saved builds
-                      (v1.0.2, v1.0.6, v1.0.8, v1.0.15, v1.0.16); unknown
-                      versions list valid ones. Bundled code is always newest;
+                      (v1.0.2, v1.0.6, v1.0.8, v1.0.15, v1.0.16, v1.1.0);
+                      unknown versions list valid ones. Bundled code is always newest;
                       switching changes reported identity in version, env,
                       sysinfo, check, bios and the boot banner, and persists
                       across reloads. The IDE sidebar also lists saved builds.

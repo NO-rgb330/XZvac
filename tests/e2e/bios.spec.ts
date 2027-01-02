@@ -193,11 +193,11 @@ test('bios --quick prints the POST checks from the verify worker and writes the 
   test.setTimeout(120_000);
   await boot(page);
   const out = await runOut(page, 'bios --quick', 60_000);
-  expect(out).toContain('XZvac BIOS v1.0.16');
+  expect(out).toContain('XZvac BIOS v1.1.0');
   expect(out).toContain('(simulated firmware for your browser)');
   expect(out).toContain('OPFS');
   expect(out).toContain('Journal');
   expect(out).toMatch(/\d+ passed, \d+ warnings?, \d+ failed/);
   const log = await runOut(page, 'type C:\\system\\logs\\bios.log');
-  expect(log).toContain('XZvac BIOS v1.0.16');
+  expect(log).toContain('XZvac BIOS v1.1.0');
 });

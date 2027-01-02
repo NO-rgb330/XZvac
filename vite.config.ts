@@ -171,6 +171,14 @@ const SPLIT_GROUPS = [
     priority: 25,
   },
   {
+    // Dedicated reverse-engineering Toolkit workspace tab (Info, Containers,
+    // Templates, Analyze, Disasm, Diff and Case pages).
+    name: 'xz-toolkit',
+    test: /[\\/]src[\\/]ui[\\/]toolkit[\\/]/,
+    includeDependenciesRecursively: false,
+    priority: 25,
+  },
+  {
     name: 'xz-notepad',
     test: /[\\/]src[\\/]ui[\\/]notepad[\\/]/,
     includeDependenciesRecursively: false,
@@ -233,7 +241,7 @@ export default defineConfig({
     },
   },
   define: {
-    __VERSION__: JSON.stringify(process.env.npm_package_version ?? '1.0.16'),
+    __VERSION__: JSON.stringify(process.env.npm_package_version ?? '1.1.0'),
     __BUILD_HASH__: JSON.stringify(process.env.GITHUB_SHA?.slice(0, 7) ?? 'dev'),
     __BUILD_DATE__: JSON.stringify(process.env.BUILD_DATE ?? new Date().toISOString().slice(0, 10)),
   },

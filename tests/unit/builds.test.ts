@@ -11,24 +11,28 @@ import {
 } from '../../src/shell/builds';
 
 describe('saved builds', () => {
-  it('includes the saved v1.0.2, v1.0.6, v1.0.8, v1.0.15 and v1.0.16 builds', () => {
+  it('includes the saved v1.0.2, v1.0.6, v1.0.8, v1.0.15, v1.0.16 and v1.1.0 builds', () => {
     const versions = SAVED_BUILDS.map((b) => b.version);
     expect(versions).toContain('1.0.2');
     expect(versions).toContain('1.0.6');
     expect(versions).toContain('1.0.8');
     expect(versions).toContain('1.0.15');
     expect(versions).toContain('1.0.16');
+    expect(versions).toContain('1.1.0');
     expect(versions).toContain(bundledVersion());
+    expect(bundledVersion()).toBe('1.1.0');
     expect(findBuild('v1.0.2')?.commit).toBe('75518bd');
     expect(findBuild('1.0.6')?.label).toBe('v1.0.6');
     expect(findBuild('1.0.8')?.label).toBe('v1.0.8');
     expect(findBuild('1.0.15')?.label).toBe('v1.0.15');
     expect(findBuild('1.0.16')?.label).toBe('v1.0.16');
+    expect(findBuild('1.1.0')?.label).toBe('v1.1.0');
     expect(savedBuildList()).toContain('v1.0.2');
     expect(savedBuildList()).toContain('v1.0.6');
     expect(savedBuildList()).toContain('v1.0.8');
     expect(savedBuildList()).toContain('v1.0.15');
     expect(savedBuildList()).toContain('v1.0.16');
+    expect(savedBuildList()).toContain('v1.1.0');
   });
 
   it('normalises versions and rejects malformed input', () => {
