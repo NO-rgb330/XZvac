@@ -16,7 +16,7 @@ import type { Finding } from '../../hex/signatures/types';
 import '../hex/hex.css';
 import './toolkit.css';
 
-type PageKey = 'info' | 'containers' | 'templates' | 'analyze' | 'disasm' | 'diff' | 'case';
+type PageKey = 'info' | 'containers' | 'templates' | 'map' | 'analyze' | 'disasm' | 'diff' | 'case';
 
 interface PageController {
   onShow(): void;
@@ -45,6 +45,7 @@ const PAGES: Array<{ key: PageKey; label: string }> = [
   { key: 'info', label: 'Info' },
   { key: 'containers', label: 'Containers' },
   { key: 'templates', label: 'Templates' },
+  { key: 'map', label: 'Map' },
   { key: 'analyze', label: 'Analyze' },
   { key: 'disasm', label: 'Disasm' },
   { key: 'diff', label: 'Diff' },
@@ -77,6 +78,7 @@ const HTML = `
     <section class="tk-pane" data-kpanel="info"><div id="tk-info-root"></div></section>
     <section class="tk-pane" data-kpanel="containers" hidden><div id="tk-containers-root"></div></section>
     <section class="tk-pane" data-kpanel="templates" hidden><div id="tk-templates-root"></div></section>
+    <section class="tk-pane" data-kpanel="map" hidden><div id="tk-map-root"></div></section>
     <section class="tk-pane" data-kpanel="analyze" hidden><div id="tk-analyze-root"></div></section>
     <section class="tk-pane" data-kpanel="disasm" hidden><div id="tk-disasm-root"></div></section>
     <section class="tk-pane" data-kpanel="diff" hidden><div id="tk-diff-root"></div></section>
@@ -182,6 +184,14 @@ export class ToolkitTab implements ToolController {
       if (e.target === this.pickerEl) this.closePicker();
     });
     this.updateFileBar();
+    window.addEventListener('xzvac:toolkit-page', (ev) => {
+      const detail = String((ev as CustomEvent).detail ?? '');
+      if (detail === 'pick') {
+        void this.openPicker();
+        return;
+      }
+      if (PAGES.some((p) => p.key === detail)) void this.selectPage(detail as PageKey);
+    });
   }
 
   private setMsg(text: string, err = false): void {
@@ -315,16 +325,37 @@ export class ToolkitTab implements ToolController {
         return { ok: false, error: (e as Error)?.message ?? String(e) };
       }
     };
+    const saveBinaryBatch = async (folderName: string, files: Array<{ name: string; blob: Blob }>): Promise<{ ok: boolean; path?: string; saved?: number; skipped?: number; error?: string }> => {
+      try {
+        const res = await this.core.tabSaveBinaryBatch(folderName, files);
+        return res.ok ? { ok: true, path: res.path, saved: res.saved, skipped: res.skipped } : { ok: false, error: res.error };
+      } catch (e) {
+        return { ok: false, error: (e as Error)?.message ?? String(e) };
+      }
+    };
     const openPath = async (path: string): Promise<void> => {
       this.opts.openHex(path);
     };
     if (kind === 'info') {
       const { createInfo } = await import('../hex/info');
-      return createInfo({ root, getFile, jumpTo: (offset, length) => this.jumpTo(offset, length) });
+      return createInfo({
+        root,
+        getFile,
+        jumpTo: (offset, length) => this.jumpTo(offset, length),
+        showDisasm: (offset) => {
+          const old = this.pages.disasm;
+          if (old) {
+            old.shutdown();
+            delete this.pages.disasm;
+          }
+          this.setOffset(offset);
+          void this.selectPage('disasm');
+        },
+      });
     }
     if (kind === 'containers') {
       const { createContainers } = await import('../hex/containers');
-      return createContainers({ root, getFile, jumpTo: (offset, length) => this.jumpTo(offset, length), saveBinaryAs, openPath });
+      return createContainers({ root, getFile, jumpTo: (offset, length) => this.jumpTo(offset, length), saveBinaryAs, saveBinaryBatch, openPath });
     }
     if (kind === 'templates') {
       const { createToolkitTemplates } = await import('./templates');
@@ -334,6 +365,14 @@ export class ToolkitTab implements ToolController {
         getCursorOffset: () => this.offset,
       });
       return page;
+    }
+    if (kind === 'map') {
+      const { createToolkitMap } = await import('./map');
+      return createToolkitMap({
+        root,
+        getFile,
+        jumpTo: (offset, length) => this.jumpTo(offset, length),
+      });
     }
     if (kind === 'analyze') {
       const { createAnalyze } = await import('../hex/analyze');
@@ -394,6 +433,7 @@ export class ToolkitTab implements ToolController {
         getAddressMap: () => this.map,
         getFindings: (): Finding[] => [],
         msg: (text, err) => this.setMsg(text, err),
+        saveBinaryAs,
       });
     }
     if (kind === 'case') {
@@ -430,6 +470,14 @@ export class ToolkitTab implements ToolController {
             return res.ok ? { ok: true } : { ok: false, error: res.error };
           } catch (e) {
             return { ok: false, error: (e as Error)?.message ?? String(e) };
+          }
+        },
+        openBinary: async (path) => {
+          try {
+            const res = await this.core.tabOpenBinary(path);
+            return res.ok ? { ok: true as const, name: res.name, source: new BlobSource(res.blob) } : { ok: false as const, error: res.error };
+          } catch (e) {
+            return { ok: false as const, error: (e as Error)?.message ?? String(e) };
           }
         },
       });

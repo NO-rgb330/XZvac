@@ -16,7 +16,7 @@ test('Toolkit tab opens from launch, inspects a file, uses every toolkit page an
   const launched = await runOut(page, 'launch newtab toolkit');
   expect(launched).toContain('Opened Toolkit in a new tab.');
   await expect(page.locator('#tab-toolkit')).toBeVisible();
-  await expect(page.locator('.tk-tabs [data-ktab]')).toHaveCount(7);
+  await expect(page.locator('.tk-tabs [data-ktab]')).toHaveCount(8);
   await expect(page.locator('#tk-file')).toHaveText('No file open');
   await expect(page.locator('#tk-info-root')).toContainText('Open a file first');
 
@@ -40,6 +40,20 @@ test('Toolkit tab opens from launch, inspects a file, uses every toolkit page an
   await expect(page.locator('#tk-tpl-status')).toContainText('Applied "First byte"');
   await expect(page.locator('#tk-tpl-out tr', { hasText: 'first' })).toContainText('0x00 (0)');
 
+  // Firmware map view shows entropy and regions for the open file.
+  await page.click('.tk-tabs [data-ktab="map"]');
+  await expect(page.locator('#tk-map-root #tk-map-canvas')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('#tk-map-root #tk-map-status')).toContainText('Map ready', { timeout: 20_000 });
+  await expect(page.locator('#tk-map-root #tk-map-summary')).toContainText('wasm.bin');
+
+  // Command palette reaches Toolkit pages by keyboard.
+  await page.keyboard.press('Control+Shift+P');
+  await expect(page.locator('#xz-palette')).toBeVisible();
+  await page.locator('.xz-pal-input').fill('Map firmware');
+  await expect(page.locator('.xz-pal-item', { hasText: 'Map (firmware entropy' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#xz-palette')).toBeHidden();
+
   // Containers page lists and extracts a TAR entry after opening another file.
   await page.click('.tk-tabs [data-ktab="containers"]');
   await expect(page.locator('#tk-containers-root .hx-cont')).toBeVisible();
@@ -54,6 +68,9 @@ test('Toolkit tab opens from launch, inspects a file, uses every toolkit page an
   await page.click('#tk-containers-root #hx-cont-extract');
   await expect(page.locator('#tk-containers-root #hx-cont-status')).toContainText('Extracted 3 bytes');
   await expect(page.locator('#tk-containers-root #hx-cont-status')).toContainText('/home/user/hello.txt');
+  await page.click('#tk-containers-root #hx-cont-extract-all');
+  await expect(page.locator('#tk-containers-root #hx-cont-status')).toContainText('Recovered 1 extractable entry', { timeout: 20_000 });
+  await expect(page.locator('#tk-containers-root #hx-cont-status')).toContainText('/home/user/recovered-archive');
 
   // Offset bar drives Analyze/Disasm ranges and Open in Hex.
   await page.fill('#tk-offset', '0x40');
@@ -89,4 +106,5 @@ test('Toolkit tab opens from launch, inspects a file, uses every toolkit page an
 
   await page.click('#tab-btn-cmd');
   expect(await runOut(page, 'type hello.txt')).toContain('hi');
+  expect(await runOut(page, 'type recovered-archive\\hello.txt')).toContain('hi');
 });

@@ -177,3 +177,117 @@ export function renderDiffView(
     },
   };
 }
+
+function bindRevert(host: HTMLElement, onRevert?: (hunkIndex: number) => void): void {
+  host.onclick = (e) => {
+    const rev = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('.xz-revert');
+    if (!rev || !onRevert) return;
+    const idx = Number(rev.dataset.revert);
+    if (Number.isInteger(idx)) onRevert(idx);
+  };
+}
+
+function hunkBarHTML(index: number, h: Hunk, excluded: boolean, canRevert: boolean): string {
+  const btn = canRevert ? `<button type="button" class="xz-revert" data-revert="${index}" title="Revert this hunk in the saved file">Revert hunk</button>` : '';
+  return `<div class="xz-hunk${excluded ? ' xz-hunk-out' : ''}" data-hunk="${index}" role="row" aria-label="hunk header">${hunkHeaderText(index, h, excluded)}${btn}</div>`;
+}
+
+/** Side-by-side old/new view for one file report. */
+export function renderSideBySide(
+  host: HTMLElement,
+  report: FileReport,
+  opts: { excluded?: ReadonlySet<number>; onRevert?: (hunkIndex: number) => void } = {},
+): DiffViewHandle {
+  const excluded = opts.excluded ?? new Set<number>();
+  const canRevert = !!opts.onRevert;
+  bindRevert(host, opts.onRevert);
+  host.onscroll = null;
+  host.classList.remove('xz-virtual');
+  let html = '<table class="xz-sbs-table" role="grid" aria-label="Side-by-side diff"><colgroup><col class="xz-sbs-num"><col><col class="xz-sbs-num"><col></colgroup><thead><tr><th>Old</th><th>Old file</th><th>New</th><th>New file</th></tr></thead><tbody>';
+  report.hunks.forEach((h, index) => {
+    html += `<tr class="xz-sbs-hunkrow"><td colspan="4">${hunkBarHTML(index, h, excluded.has(index), canRevert)}</td></tr>`;
+    let dels: Op[] = [];
+    let ins: Op[] = [];
+    const flush = (): void => {
+      const n = Math.max(dels.length, ins.length);
+      for (let i = 0; i < n; i++) {
+        const d = dels[i];
+        const a = ins[i];
+        const left = d
+          ? `<td class="xz-sbs-num xz-sbs-del">${d.oldLine ?? ''}</td><td class="xz-sbs-del-line"><span class="xz-sbs-sign">-</span><code>${highlight(d.text, d.spans, 'xz-tok-del')}</code></td>`
+          : '<td class="xz-sbs-num xz-sbs-empty"></td><td class="xz-sbs-empty"></td>';
+        const right = a
+          ? `<td class="xz-sbs-num xz-sbs-ins">${a.newLine ?? ''}</td><td class="xz-sbs-ins-line"><span class="xz-sbs-sign">+</span><code>${highlight(a.text, a.spans, 'xz-tok-add')}</code></td>`
+          : '<td class="xz-sbs-num xz-sbs-empty"></td><td class="xz-sbs-empty"></td>';
+        html += `<tr class="xz-sbs-row">${left}${right}</tr>`;
+      }
+      dels = [];
+      ins = [];
+    };
+    for (const op of h.ops) {
+      if (op.type === 'delete') dels.push(op);
+      else if (op.type === 'insert') ins.push(op);
+      else {
+        flush();
+        html += `<tr class="xz-sbs-row xz-sbs-eq"><td class="xz-sbs-num">${op.oldLine ?? ''}</td><td class="xz-sbs-eq-line"><span class="xz-sbs-sign"> </span><code>${highlight(op.text, op.spans, 'xz-tok-add')}</code></td><td class="xz-sbs-num">${op.newLine ?? ''}</td><td class="xz-sbs-eq-line"><span class="xz-sbs-sign"> </span><code>${highlight(op.text, op.spans, 'xz-tok-add')}</code></td></tr>`;
+      }
+    }
+    flush();
+  });
+  if (!report.hunks.length) html += '<tr><td colspan="4" class="xz-empty">No line changes.</td></tr>';
+  html += '</tbody></table>';
+  host.innerHTML = html;
+  return {
+    hunkCount: report.hunks.length,
+    gotoHunk(index: number): void {
+      const clamped = Math.max(0, Math.min(report.hunks.length - 1, index));
+      host.querySelectorAll('.xz-hunk-cur').forEach((el) => el.classList.remove('xz-hunk-cur'));
+      const row = host.querySelector<HTMLElement>(`.xz-sbs-hunkrow [data-hunk="${clamped}"]`);
+      if (row) {
+        row.classList.add('xz-hunk-cur');
+        row.scrollIntoView({ block: 'nearest' });
+      }
+    },
+  };
+}
+
+/** Word-level focused view: only changed lines, with changed tokens marked. */
+export function renderWordDiff(
+  host: HTMLElement,
+  report: FileReport,
+  opts: { excluded?: ReadonlySet<number>; onRevert?: (hunkIndex: number) => void } = {},
+): DiffViewHandle {
+  const excluded = opts.excluded ?? new Set<number>();
+  const canRevert = !!opts.onRevert;
+  bindRevert(host, opts.onRevert);
+  host.onscroll = null;
+  host.classList.remove('xz-virtual');
+  let html = '';
+  report.hunks.forEach((h, index) => {
+    html += hunkBarHTML(index, h, excluded.has(index), canRevert);
+    let shown = 0;
+    for (const op of h.ops) {
+      if (op.type === 'equal') continue;
+      const cls = op.type === 'insert' ? 'ins' : 'del';
+      const sign = op.type === 'insert' ? '+' : '-';
+      const lineNo = op.type === 'insert' ? op.newLine : op.oldLine;
+      html += `<div class="xz-wd-row xz-wd-${cls}" role="row" aria-label="${cls === 'ins' ? 'added words' : 'removed words'}"><span class="xz-wd-gutter">${lineNo ?? ''}</span><span class="xz-wd-sign">${sign}</span><code>${highlight(op.text, op.spans, cls === 'ins' ? 'xz-tok-add' : 'xz-tok-del')}</code></div>`;
+      shown++;
+    }
+    if (!shown) html += '<div class="xz-empty">No changed lines in this hunk.</div>';
+  });
+  if (!report.hunks.length) html = '<div class="xz-empty">No line changes.</div>';
+  host.innerHTML = html;
+  return {
+    hunkCount: report.hunks.length,
+    gotoHunk(index: number): void {
+      const clamped = Math.max(0, Math.min(report.hunks.length - 1, index));
+      host.querySelectorAll('.xz-hunk-cur').forEach((el) => el.classList.remove('xz-hunk-cur'));
+      const el = host.querySelector<HTMLElement>(`.xz-hunk[data-hunk="${clamped}"]`);
+      if (el) {
+        el.classList.add('xz-hunk-cur');
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    },
+  };
+}

@@ -11,10 +11,10 @@ const GUIDE = String.raw`
   The reverse-engineering pages also have their own top-level Toolkit tab:
   'launch newtab toolkit', the + menu, or the Toolkit button in the tab bar.
   It has its own file picker (Open / From PC), offset bar and Open in Hex
-  button, with Info, Containers, Templates, Analyze, Disasm, Diff and Case
-  pages; no Hex grid is needed to use them. The Tools panel inside the Hex
-  Analyser exposes the same pages alongside editing, address, bookmarks and
-  sessions.
+  button, with Info, Containers, Templates, Map, Analyze, Disasm, Diff and
+  Case pages (eight in all); no Hex grid is needed to use them. The Tools
+  panel inside the Hex Analyser exposes the same pages alongside editing,
+  address, bookmarks and sessions.
   Files open read-only; click the Read-only badge (or Edit mode in Tools) to
   edit deliberately. Open lists files in XZvac; From PC or dropping a file
   opens a PC file in place while uploads are on ('fileupload true'), without
@@ -66,11 +66,11 @@ const GUIDE = String.raw`
   (format xzvac-hex-patch, version 1); applying verifies old bytes first and
   changes nothing on a mismatch. If the open file is deleted or resized in
   XZvac, a status line says so while the loaded copy stays readable.
-  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS, INFO, CONTAINERS, ANALYZE,
-  DISASM, DIFF, CASE:
+  TOOLS - ADDRESS, BOOKMARKS, TEMPLATES, SESSIONS, INFO, CONTAINERS, MAP,
+  ANALYZE, DISASM, DIFF, CASE:
   Tools opens a panel with Edit & Save, Address, Bookmarks, Templates,
-  Session, Info, Containers, Analyze, Disasm, Diff and Case pages (Disasm and
-  Diff buttons also appear on the bar). Address maps
+  Session, Info, Containers, Map, Analyze, Disasm, Diff and Case pages
+  (Disasm and Diff buttons also appear on the bar). Address maps
   come from ELF program headers (or allocated sections), PE image base plus
   sections, or a manual base; unmapped bytes show an em dash. Go to accepts
   @0x08000400, presets are labelled common bases (STM32 flash 0x08000000,
@@ -126,10 +126,12 @@ const GUIDE = String.raw`
   not confirmed functions. Export text downloads the loaded listing with
   labels and Export JSON downloads xzvac-hex-disasm version 1. Analyze
   functions decodes up to 16 KB from the selection/cursor and shows a
-  function list, basic-block CFG, call graph and call/jump/data/string xrefs.
-  Labels, comments, manual function starts and imported symbol JSON persist
-  locally per file name+size; annotations export as JSON or IDA/Ghidra
-  Python scripts.
+  function list, basic-block CFG and an SVG control-flow graph (nodes are
+  clickable), a pseudocode/IR panel, call graph and grouped incoming/outgoing
+  call/jump/data/string xrefs with a filter box. Recursive follows call and
+  branch targets into a bounded instruction listing. Labels, comments,
+  manual function starts and imported symbol JSON persist locally per file
+  name+size; annotations export as JSON or IDA/Ghidra Python scripts.
   BINARY DIFF: Tools -> Diff (or the Diff bar button). Compares the open file
   (A) with another XZvac file or a PC file (B). Same offsets is fast, byte for
   byte, and right for equal-size patched images. Aligned handles inserted and
@@ -145,24 +147,38 @@ const GUIDE = String.raw`
   selectable range (A offset, B offset, 1-256 KB; decimal, 0x hex or K/M)
   or auto-starts at 0 / PE .text, detecting the architecture from the file
   headers, and shows an instruction-level diff (unchanged, changed, added
-  and removed rows).
+  and removed rows). Export patch saves the diff as an xzvac-hex-patch v1
+  JSON file; Apply patch checks the old bytes first, then saves the patched
+  copy as a new XZvac file.
   INFO: Tools -> Info parses structured formats into a report (also exportable
   as JSON, with clickable offsets): ELF 32/64, PE/PE+ including optional CLR
-  header and .NET metadata (streams, assembly identity, types, methods,
-  resources, managed entry point), Mach-O/fat, WebAssembly, Java class, DEX,
-  FDT, MBR/GPT and Intel HEX / Motorola S-record. Hints list toolchain/packer
-  markers and high-entropy sections.
+  header, .NET metadata tree and IL disassembly (streams, assembly identity,
+  types, methods, resources, managed entry point), PE resources/certificates,
+  Mach-O/fat, WebAssembly and Dalvik code disassembly, Java class, DEX, FDT,
+  MBR/GPT and Intel HEX / Motorola S-record. Symbol/export/import rows with an
+  offset can jump to Disasm. Hints list toolchain/packer markers and
+  high-entropy sections.
   CONTAINERS: Tools -> Containers lists ZIP, TAR/TAR.GZ, gzip/xz/bzip2/zstd/LZ4
-  streams, SquashFS 4, CramFS, UBI/UBIFS/JFFS2 scans, U-Boot uImage, Android
-  boot images, FDT, MBR/GPT and HEX/S-record segments. Read-only; selected
-  entries can be extracted with a fixed max size (1-128 MB) into a new XZvac
-  file with a sanitized name. Nothing is mounted or executed.
+  streams, SquashFS 4, CramFS with file extraction, UBI/UBIFS/JFFS2 recovery
+  entries, U-Boot uImage, Android boot images, FDT, MBR/GPT and HEX/S-record
+  segments. Read-only and never mounted or executed. Extract writes one entry
+  as a new XZvac file (sanitized name, max size 1-128 MB); Extract all recovers
+  every extractable entry into a fresh recovered-<name> folder (1000 files /
+  128 MB limit); String refs scans an extracted raw entry for printable
+  strings and pointer references.
   CASE: Tools -> Case stores a workspace as an ordinary *.hexcase.json file:
   notes, history and up to 200 files with SHA-256/size, notes, findings,
   bookmarks, templates, annotations and evidence. Recipes are strict JSON
   arrays of allowlisted ops (hash, info, scan, strings with minLength/max,
-  containers, report) and never execute code. Cases save/load/import and
-  export Markdown or standalone script-free HTML reports.
+  containers, report) and never execute code. Saved recipes live in
+  /home/user/hex-recipes.json (import/export supported); runs target the open
+  file, all case files or a folder, show progress and can be cancelled.
+  Analyze all files scans every case file, dedupes findings and extracts
+  URLs, IPs, hashes and e-mail IOCs. Cases save/load/import, export Markdown,
+  recipe JSON/HTML reports and standalone script-free HTML reports, and can
+  be encrypted with a password (PBKDF2 + AES-GCM; xzvac-hex-case-encrypted).
+  MAP: Tools -> Map draws an entropy heat strip with stored region overlays
+  (partitions, sections, embedded headers) and a clickable region list.
   MINIMAP: narrow canvas beside the grid covering the whole file, with a box
   showing the visible region. 'Map' selects Entropy mean, Entropy max, Byte
   class or Findings (coloured blocks per detected structure, hover for type,

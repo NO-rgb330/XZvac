@@ -262,8 +262,8 @@ export const manifest: Meta[] = [
   },
   {
     name: 'summary', tier: 'beginner', group: 'System', listed: true, label: 'What changed',
-    summary: 'Shows what changed since the last checkpoint', usage: 'summary [file | <a> <b>]',
-    note: 'Deterministic rules only: no model, no network. Counts and line numbers come from the diff engine; words are suggestions.',
+    summary: 'Shows what changed since the last checkpoint', usage: 'summary [file | <a> <b>] [--json | --markdown] [--out <file>]',
+    note: 'Deterministic rules only: no model, no network. Counts and line numbers come from the diff engine; words are suggestions. --json and --markdown emit machine-readable reports; add --out <file> to save one under /home/user.',
     raw: true,
     load: () => import('../commands/summary'),
   },

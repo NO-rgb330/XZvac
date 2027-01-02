@@ -41,6 +41,13 @@ export interface CaseHistoryEntry {
   detail: string;
 }
 
+export interface CaseIocs {
+  urls: string[];
+  ips: string[];
+  hashes: string[];
+  emails: string[];
+}
+
 export interface HexCase {
   format: typeof CASE_FORMAT;
   version: typeof CASE_VERSION;
@@ -51,6 +58,62 @@ export interface HexCase {
   files: CaseFileEntry[];
   customSignatures?: string;
   history: CaseHistoryEntry[];
+  iocs?: CaseIocs;
+}
+
+export function emptyIocs(): CaseIocs {
+  return { urls: [], ips: [], hashes: [], emails: [] };
+}
+
+/** Extract deduplicated URLs, IPv4 addresses, emails and common hashes from text strings. */
+export function extractIocs(texts: Iterable<string>, into: CaseIocs = emptyIocs()): CaseIocs {
+  const add = (list: string[], value: string, cap: number): void => {
+    if (!value || value.length > 2048 || list.length >= cap || list.includes(value)) return;
+    list.push(value);
+  };
+  const urlRe = /\b(?:https?|ftp|wss?):\/\/[^\s"'<>()[\]{}]+/gi;
+  const ipRe = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
+  const emailRe = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\b/g;
+  const hashRe = /\b(?:[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})\b/gi;
+  for (const raw of texts) {
+    const text = raw.slice(0, 4096);
+    for (const m of text.match(urlRe) ?? []) add(into.urls, m.replace(/[.,;:]+$/, ''), 500);
+    for (const m of text.match(ipRe) ?? []) add(into.ips, m, 500);
+    for (const m of text.match(emailRe) ?? []) add(into.emails, m.toLowerCase(), 500);
+    for (const m of text.match(hashRe) ?? []) add(into.hashes, m.toLowerCase(), 1000);
+  }
+  return into;
+}
+
+export function mergeIocs(a: CaseIocs | undefined, b: CaseIocs | undefined): CaseIocs {
+  const out = emptyIocs();
+  for (const src of [a, b]) {
+    if (!src) continue;
+    for (const u of src.urls.slice(0, 500)) if (!out.urls.includes(u)) out.urls.push(u);
+    for (const ip of src.ips.slice(0, 500)) if (!out.ips.includes(ip)) out.ips.push(ip);
+    for (const h of src.hashes.slice(0, 1000)) if (!out.hashes.includes(h)) out.hashes.push(h);
+    for (const e of src.emails.slice(0, 500)) if (!out.emails.includes(e)) out.emails.push(e);
+  }
+  return out;
+}
+
+/** Deduplicate findings by type/offset/length, keeping the highest confidence. */
+export function dedupeFindings(findings: readonly Finding[]): Finding[] {
+  const rank: Record<string, number> = { high: 3, medium: 2, low: 1 };
+  const key = (f: Finding): string => `${f.type}:${f.offset}:${f.length ?? ''}`;
+  const map = new Map<string, Finding>();
+  for (const f of findings.slice(0, 20000)) {
+    const k = key(f);
+    const prev = map.get(k);
+    if (!prev || (rank[f.confidence] ?? 0) > (rank[prev.confidence] ?? 0)) map.set(k, f);
+  }
+  return [...map.values()].sort((a, b) => a.offset - b.offset || a.type.localeCompare(b.type));
+}
+
+function readIocs(v: unknown): CaseIocs | undefined {
+  if (!isObject(v)) return undefined;
+  const list = (x: unknown): string[] => Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string' && s.length <= 2048).slice(0, 1000) : [];
+  return { urls: list(v.urls), ips: list(v.ips), hashes: list(v.hashes), emails: list(v.emails) };
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -145,6 +208,8 @@ export function parseHexCase(text: string): { ok: true; value: HexCase } | { ok:
     history,
   };
   if (typeof raw.customSignatures === 'string') value.customSignatures = raw.customSignatures.slice(0, 256 * 1024);
+  const iocs = readIocs(raw.iocs);
+  if (iocs) value.iocs = iocs;
   return { ok: true, value };
 }
 
@@ -172,6 +237,16 @@ export function caseToMarkdown(value: HexCase): string {
   lines.push(`- Files: ${value.files.length}`, '');
   if (value.notes.trim()) {
     lines.push('## Notes', '', value.notes.trim(), '');
+  }
+  if (value.iocs) {
+    const total = value.iocs.urls.length + value.iocs.ips.length + value.iocs.hashes.length + value.iocs.emails.length;
+    if (total) {
+      lines.push('## Indicators of compromise', '');
+      for (const [label, list] of [['URLs', value.iocs.urls], ['IPs', value.iocs.ips], ['Hashes', value.iocs.hashes], ['Emails', value.iocs.emails]] as const) {
+        if (list.length) lines.push(`- ${label} (${list.length}): ${list.slice(0, 50).join(', ')}${list.length > 50 ? ', ...' : ''}`);
+      }
+      lines.push('');
+    }
   }
   for (const f of value.files) {
     lines.push(`## File: ${f.name}`, '', `- Size: ${f.size} bytes`, `- SHA-256: \`${f.sha256}\``);
@@ -242,6 +317,13 @@ export function caseToHtml(value: HexCase): string {
       return `<section class="file"><h2>${esc(f.name)}</h2><p class="meta">${f.size} bytes &middot; SHA-256 <code>${esc(f.sha256)}</code></p>${f.notes ? `<p>${esc(f.notes)}</p>` : ''}${ann}${findings}${bms}${ev}</section>`;
     })
     .join('\n');
+  const iocs = value.iocs
+    ? (() => {
+        const groups = [['URLs', value.iocs!.urls], ['IP addresses', value.iocs!.ips], ['Hashes', value.iocs!.hashes], ['Emails', value.iocs!.emails]] as const;
+        const html = groups.filter(([, list]) => list.length).map(([label, list]) => `<h3>${esc(label)} (${list.length})</h3><ul>${list.slice(0, 200).map((v) => `<li><code>${esc(v)}</code></li>`).join('')}</ul>`).join('');
+        return html ? `<h2>Indicators of compromise</h2>${html}` : '';
+      })()
+    : '';
   const history = value.history.length
     ? `<h2>History</h2><ul>${value.history.slice(-200).map((h) => `<li>${esc(formatTime(h.at))} <strong>${esc(h.action)}</strong>: ${esc(h.detail)}</li>`).join('')}</ul>`
     : '';
@@ -254,6 +336,7 @@ export function caseToHtml(value: HexCase): string {
 <h1>XZvac case: ${esc(value.name)}</h1>
 <div class="meta">Created ${esc(formatTime(value.createdAt))} &middot; Updated ${esc(formatTime(value.updatedAt))} &middot; ${value.files.length} file(s)</div>
 ${value.notes.trim() ? `<h2>Notes</h2><pre style="white-space:pre-wrap">${esc(value.notes.trim())}</pre>` : ''}
+${iocs}
 ${files || '<p class="meta">No files in this case yet.</p>'}
 ${history}
 <p class="meta">Standalone script-free report generated by XZvac.</p>

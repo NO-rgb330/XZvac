@@ -8,6 +8,7 @@ import { extractSquashFile, listSquashFs } from './squashfs';
 import { parseFdtInfo } from './formats/fdt';
 import { parsePartitionsInfo } from './formats/partitions';
 import { assembleTextImage, parseTextImage } from './formats/intelhex';
+import { parsePeInfo } from './formats/pe';
 
 export interface ContainerEntry {
   index: number;
@@ -526,9 +527,10 @@ async function cramfsListing(source: ByteSource): Promise<ContainerListing | und
       const path = next.path === '/' ? `/${rawName}` : `${next.path}/${rawName}`;
       const kindBits = child.mode & 0xf000;
       const isDir = kindBits === 0x4000;
+      const isRegular = kindBits === 0x8000;
       listing.entries.push({
         index: listing.entries.length, path, kind: isDir ? 'dir' : 'file', size: isDir ? 0 : child.size,
-        offset: child.offset * 4, details: isDir ? 'directory' : (kindBits === 0xa000 ? 'symlink' : `mode ${child.mode.toString(8)}`), extractable: false,
+        offset: child.offset * 4, details: isDir ? 'directory' : (kindBits === 0xa000 ? 'symlink' : `mode ${child.mode.toString(8)}`), extractable: isRegular,
         depth: next.depth,
       });
       if (isDir) queue.push({ inode: child, path, depth: next.depth + 1 });
@@ -538,8 +540,82 @@ async function cramfsListing(source: ByteSource): Promise<ContainerListing | und
       }
     }
   }
-  listing.notes.push('CramFS directory entries are listed read-only; block extraction is not implemented.');
+  listing.notes.push('CramFS regular files can be extracted (stored or zlib-compressed blocks, bounded); directories and symlinks are listed only.');
   return listing;
+}
+
+async function inflateZlibLimited(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') throw new Error('This browser has no DecompressionStream.');
+  const stream = new Blob([data as unknown as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.length;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`CramFS block expands past the ${maxBytes.toLocaleString('en-US')} byte limit.`);
+      }
+      chunks.push(value);
+    }
+  } catch (e) {
+    const msg = String((e as Error)?.message ?? '');
+    if (msg.includes('limit')) throw e;
+    throw new Error(`CramFS zlib block could not be decompressed: ${msg || 'corrupt stream'}`);
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+async function extractCramFile(source: ByteSource, entry: ContainerEntry, maxBytes: number): Promise<Uint8Array> {
+  if (entry.kind !== 'file') throw new Error(`'${entry.path}' is not a regular file.`);
+  if (entry.size > maxBytes) throw new Error(`Entry is ${entry.size} bytes (limit ${maxBytes}).`);
+  const head = await readAt(source, 0, 76);
+  if (head.length < 76) throw new Error('CramFS superblock is truncated.');
+  const be = u32(head, 0, false) === 0x28cd3d45;
+  if (!be && u32(head, 0, true) !== 0x28cd3d45) throw new Error('Not a CramFS image.');
+  if (entry.size === 0) return new Uint8Array(0);
+  const blockSize = 4096;
+  const blocks = Math.ceil(entry.size / blockSize);
+  if (blocks > 4096) throw new Error('CramFS file has too many blocks (limit 4096).');
+  if (entry.offset < 0 || entry.offset + (blocks + 1) * 4 > source.length) throw new Error('CramFS block pointer table is outside the file.');
+  const table = await readAt(source, entry.offset, (blocks + 1) * 4);
+  if (table.length < (blocks + 1) * 4) throw new Error('CramFS block pointer table is truncated.');
+  const out = new Uint8Array(entry.size);
+  let outAt = 0;
+  for (let i = 0; i < blocks; i++) {
+    const raw = u32(table, i * 4, !be);
+    const nextRaw = u32(table, (i + 1) * 4, !be);
+    const flags = raw & 0xc0000000;
+    const start = (raw & 0x3fffffff) << 2;
+    const nextStart = (nextRaw & 0x3fffffff) << 2;
+    const end = nextStart > start ? Math.min(source.length, nextStart) : source.length;
+    if (start >= source.length || end <= start) throw new Error(`CramFS data block ${i} is outside the file.`);
+    const stored = await readAt(source, start, end - start);
+    const want = Math.min(blockSize, entry.size - outAt);
+    let block: Uint8Array;
+    if (flags & 0x80000000) {
+      block = stored.subarray(0, Math.min(stored.length, want));
+    } else {
+      if (stored.length > 1024 * 1024) throw new Error(`CramFS compressed block ${i} is too large.`);
+      block = await inflateZlibLimited(stored, blockSize);
+    }
+    if (block.length < want) throw new Error(`CramFS block ${i} expanded to ${block.length} bytes, expected ${want}.`);
+    out.set(block.subarray(0, want), outAt);
+    outAt += want;
+  }
+  return out;
 }
 
 function findMagicOffsets(data: Uint8Array, magic: number[], limit = 5000): number[] {
@@ -564,7 +640,11 @@ async function embeddedStructuresListing(source: ByteSource, kind: string): Prom
       listing.truncated = true;
       return;
     }
-    if (!listing.entries.some((e) => e.offset === offset && e.path === path)) listing.entries.push({ index: listing.entries.length, path, kind: dataKind, size, offset, details, extractable: false });
+    if (!listing.entries.some((e) => e.offset === offset && e.path === path)) {
+      const boundedSize = Math.max(0, Math.min(size, source.length - offset));
+      const extractable = boundedSize > 0 && offset + boundedSize <= source.length;
+      listing.entries.push({ index: listing.entries.length, path, kind: dataKind, size: extractable ? boundedSize : size, offset, details, extractable });
+    }
   };
   if (kind === 'ubi') {
     for (const off of findMagicOffsets(data, [0x55, 0x42, 0x49, 0x23])) {
@@ -575,13 +655,16 @@ async function embeddedStructuresListing(source: ByteSource, kind: string): Prom
     for (const off of findMagicOffsets(data, [0x55, 0x42, 0x49, 0x21])) {
       const h = data.subarray(off, off + 64);
       if (h.length < 64) continue;
-      add(`volume ${u32be(h, 8)} LEB ${u32be(h, 12)}`, 'volume', off, u32be(h, 20), `volume type ${h[5]}, data size ${u32be(h, 20)}`);
+      const declared = u32be(h, 20);
+      const raw = declared > 0 && off + declared <= data.length ? declared : Math.min(64, data.length - off);
+      add(`volume ${u32be(h, 8)} LEB ${u32be(h, 12)}`, 'volume', off, raw, `volume type ${h[5]}, data size ${declared}`);
     }
   } else if (kind === 'ubifs') {
     for (const off of findMagicOffsets(data, [0x31, 0x18, 0x10, 0x06])) {
       const h = data.subarray(off, off + 32);
       if (h.length < 24) continue;
-      add(`UBIFS node type ${h[20]} @${hex(off)}`, 'node', off, u32(h, 16, true), `length ${u32(h, 16, true)}`);
+      const raw = u32(h, 16, true);
+      add(`UBIFS node type ${h[20]} @${hex(off)}`, 'node', off, raw > 0 ? raw : 24, `length ${raw}`);
     }
   } else if (kind === 'jffs2') {
     for (const off of findMagicOffsets(data, [0x19, 0x85])) {
@@ -596,11 +679,38 @@ async function embeddedStructuresListing(source: ByteSource, kind: string): Prom
     }
   }
   listing.summary.push({ name: 'Structures found', value: String(listing.entries.length) });
-  listing.notes.push('Entries are recovery-style scan results; data extraction for this flash filesystem is not available in the browser build.');
+  listing.notes.push('Entries are recovery-style scan results; Extract / Extract all saves bounded raw headers or node/volume data slices.');
   return listing;
 }
 
 // ------------------------------------------------------------------ uImage, Android boot, FDT, partitions, text image
+
+async function peListing(source: ByteSource): Promise<ContainerListing | undefined> {
+  const report = await parsePeInfo(source);
+  if (!report) return undefined;
+  const entries: ContainerEntry[] = [];
+  for (const s of report.sections.slice(0, MAX_ENTRIES)) {
+    if (s.kind !== 'section' && s.kind !== 'resource' && s.kind !== 'certificate') continue;
+    const extractable = s.offset >= 0 && s.size > 0 && s.offset + s.size <= source.length;
+    entries.push({
+      index: entries.length,
+      path: s.name,
+      kind: s.kind === 'section' ? 'section' : 'file',
+      size: s.size,
+      offset: s.offset,
+      details: s.details ?? (s.kind === 'section' ? `${s.kind}${s.address !== undefined ? ` @ ${hex(s.address, 8)}` : ''}` : s.kind),
+      extractable,
+    });
+  }
+  return {
+    kind: 'pe',
+    label: report.format === 'PE / .NET' ? 'PE / .NET sections, resources and certificates' : 'PE sections, resources and certificates',
+    summary: report.summary.slice(0, 24),
+    entries,
+    notes: report.notes.slice(0, 20),
+    truncated: report.sections.length > MAX_ENTRIES,
+  };
+}
 
 async function uImageListing(source: ByteSource): Promise<ContainerListing | undefined> {
   const h = await readAt(source, 0, 64);
@@ -727,6 +837,10 @@ export async function listContainer(source: ByteSource): Promise<ContainerListin
     }
   };
   if (head.length >= 4 && head[0] === 0x50 && head[1] === 0x4b && (head[2] === 0x03 || head[2] === 0x05 || head[2] === 0x07)) return await trySafe(() => zipListing(source));
+  if (head.length >= 2 && head[0] === 0x4d && head[1] === 0x5a) {
+    const pe = await trySafe(() => peListing(source));
+    if (pe && pe.kind !== 'error') return pe;
+  }
   if (head.length >= 4 && head[0] === 0x68 && head[1] === 0x73 && head[2] === 0x71 && head[3] === 0x73) {
     return await trySafe(async () => {
       const l = await listSquashFs(source, { maxEntries: MAX_ENTRIES });
@@ -838,6 +952,17 @@ export async function extractContainerEntry(source: ByteSource, listing: Contain
       return decompressWhole(source, 'lz4', maxBytes, opts.cancelled);
     case 'squashfs':
       return extractSquashFile(source, entry.path, { maxBytes, ...(opts.cancelled ? { cancelled: opts.cancelled } : {}) });
+    case 'cramfs':
+      return extractCramFile(source, entry, maxBytes);
+    case 'ubi':
+    case 'ubifs':
+    case 'jffs2': {
+      if (!entry.extractable) throw new Error(`Entry '${entry.path}' is not extractable.`);
+      if (entry.offset + entry.size > source.length) throw new Error('Region extends past the end of the file.');
+      if (entry.size > maxBytes) throw new Error(`Entry is ${entry.size} bytes (limit ${maxBytes}).`);
+      return source.read(entry.offset, entry.offset + entry.size);
+    }
+    case 'pe':
     case 'uimage':
     case 'androidboot':
     case 'mbr':

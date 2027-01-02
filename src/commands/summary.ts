@@ -175,10 +175,109 @@ function fileAnalysisLines(analysis: WorkspaceAnalysis, path: string): string[] 
   return out;
 }
 
+function reportSummary(r: FileReport): Record<string, unknown> {
+  return {
+    path: r.path,
+    kind: r.kind,
+    binary: r.binary,
+    tooLarge: r.tooLarge,
+    added: r.added,
+    removed: r.removed,
+    hunks: r.hunks.length,
+    language: r.language,
+    risk: r.risk,
+    commit: { type: r.commit.type, confidence: r.commit.confidence, reasons: r.commit.reasons }, 
+    symbols: r.symbolChanges.map((s) => ({ name: s.name, kind: s.kind, detail: s.detail })),
+    issues: r.issues.map((i) => ({ path: i.path, line: i.line, rule: i.rule, severity: i.severity, message: i.message })),
+    invisible: r.invisible.slice(0, 20),
+  };
+}
+
+function summaryMarkdown(scope: string, data: { hasCheckpoint: boolean; baseId?: string | null; baseMessage?: string | null; files: FileReport[] }, analysis?: WorkspaceAnalysis): string {
+  const lines: string[] = [];
+  lines.push(`# Summary: ${scope}`, '');
+  if (data.baseId) lines.push(`- Base checkpoint: \`${data.baseId.slice(0, 7)}\` ${data.baseMessage ?? ''}`.trim());
+  else lines.push('- Base checkpoint: none yet');
+  const reports = data.files;
+  const added = reports.reduce((n, r) => n + r.added, 0);
+  const removed = reports.reduce((n, r) => n + r.removed, 0);
+  lines.push(`- Files changed: ${reports.length}`, `- Lines: +${added} -${removed}`, '');
+  if (!reports.length) {
+    lines.push('Nothing changed since the last checkpoint.');
+    return lines.join('\n') + '\n';
+  }
+  lines.push('| File | Change | Lines | Risk | Commit |', '|---|---|---|---|---|');
+  for (const r of reports.slice(0, 200)) {
+    lines.push(`| \`${sanitize(r.path)}\` | ${r.kind}${r.binary ? ' (binary)' : ''} | +${r.added} -${r.removed} | ${r.risk} | ${sanitize(r.commit.type)} (${sanitize(r.commit.confidence)}) |`);
+  }
+  lines.push('');
+  const issues = reports.flatMap((r) => r.issues);
+  lines.push('## Issues', '');
+  if (!issues.length) lines.push('No rule issues found.');
+  else for (const i of issues.slice(0, 100)) lines.push(`- \`${sanitize(i.path)}:${i.line}\` **${i.rule}**: ${sanitize(i.message)}`);
+  lines.push('');
+  if (analysis) {
+    lines.push('## Analysis', '');
+    lines.push(`- Risk: ${analysis.signals.riskScore}/100 (${analysis.signals.riskGrade})`);
+    lines.push(`- Intent: ${analysis.signals.headline}`);
+    for (const c of analysis.commit.body.slice(0, 8)) lines.push(`- ${sanitize(c)}`);
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
 export default {
   async run(ctx: Ctx): Promise<number> {
     const core = await import('../shell/prompt-core');
-    const words = ctx.rawTokens.filter((t) => t.length > 0);
+    const allWords = ctx.rawTokens.filter((t) => t.length > 0);
+    const jsonFlag = allWords.includes('--json');
+    const markdownFlag = allWords.includes('--markdown') || allWords.includes('--md');
+    let outArg: string | undefined;
+    const words: string[] = [];
+    for (let i = 0; i < allWords.length; i++) {
+      const t = allWords[i]!;
+      if (t === '--out') {
+        outArg = allWords[++i];
+        if (!outArg) throw new CliError('Say where to save: summary --json --out <file>.');
+        continue;
+      }
+      if (t.startsWith('--out=')) {
+        outArg = t.slice(6);
+        if (!outArg) throw new CliError('Say where to save: summary --json --out=<file>.');
+        continue;
+      }
+      if (t.startsWith('--')) {
+        if (t !== '--json' && t !== '--markdown' && t !== '--md') {
+          throw new CliError(`Unknown summary option '${t}'. Use --json, --markdown or --out <file>.`);
+        }
+        continue;
+      }
+      words.push(t);
+    }
+    let outAbs: string | undefined;
+    if (outArg !== undefined) {
+      if (!jsonFlag && !markdownFlag) throw new CliError('Use --out together with --json or --markdown.');
+      outAbs = resolve(ctx.cwd, outArg);
+      if (!outAbs.startsWith('/home/user/')) throw new CliError('Summary files must be saved under /home/user.');
+      const slash = outAbs.lastIndexOf('/');
+      const parent = ctx.vfs.tree.lookup(slash <= 0 ? '/' : outAbs.slice(0, slash));
+      if (!parent || parent.type !== 'dir') throw new CliError(`No folder called '${sanitize(outAbs.slice(0, slash) || '/')}'.`);
+    }
+    const emit = async (text: string): Promise<number> => {
+      if (!outAbs) {
+        ctx.out(text);
+        return 0;
+      }
+      const name = outAbs.slice(outAbs.lastIndexOf('/') + 1);
+      const parent = ctx.vfs.tree.lookup(outAbs.slice(0, outAbs.lastIndexOf('/')) || '/');
+      const blob = new Blob([text], { type: jsonFlag ? 'application/json' : 'text/markdown' });
+      const existing = ctx.vfs.tree.lookup(outAbs);
+      if (existing?.type === 'file') await ctx.vfs.replaceContent(existing, blob, { mime: blob.type });
+      else if (parent && parent.type === 'dir') await ctx.vfs.writeNewFile({ dirId: parent.id, name, source: blob, mime: blob.type });
+      await ctx.vfs.flush().catch(() => undefined);
+      ctx.out(`Saved summary to ${outAbs.replace('/home/user', 'C:\\home\\user')}.\n`);
+      return 0;
+    };
     const target = words.join(' ').trim();
 
     // summary <a> <b>: compare two checkpoints.
@@ -217,7 +316,26 @@ export default {
       if (!abs.startsWith('/home/user/')) throw new CliError('Only files under C:\\home\\user can be summarised.');
       const { data, analysis } = await core.promptBundle(ctx.vfs, { path: abs, target: 'saved', contextLines: 3 });
       const r = data.files[0];
-      if (!r) throw new CliError(`No changes to '${target}' since the last checkpoint.`);
+      if (!r) {
+        if (jsonFlag) {
+          return emit(JSON.stringify({ format: 'xzvac-summary', version: 1, scope: target, ok: true, hasCheckpoint: data.hasCheckpoint, files: [], issues: [], analysis: analysis ? { risk: analysis.signals.riskScore, grade: analysis.signals.riskGrade, headline: analysis.signals.headline } : null }, null, 2) + '\n');
+        }
+        if (markdownFlag) {
+          return emit(summaryMarkdown(target, { ...data, files: [] }, analysis));
+        }
+        throw new CliError(`No changes to '${target}' since the last checkpoint.`);
+      }
+      if (jsonFlag) {
+        return emit(JSON.stringify({
+          format: 'xzvac-summary', version: 1, scope: target, ok: true, hasCheckpoint: data.hasCheckpoint,
+          files: data.files.map(reportSummary),
+          issues: r.issues.map((i) => ({ path: i.path, line: i.line, rule: i.rule, severity: i.severity, message: i.message })),
+          analysis: analysis ? { risk: analysis.signals.riskScore, grade: analysis.signals.riskGrade, headline: analysis.signals.headline, summary: analysis.signals.summary, commit: { type: analysis.commit.type, confidence: analysis.commit.confidence, reasons: analysis.commit.reasons } } : null,
+        }, null, 2) + '\n');
+      }
+      if (markdownFlag) {
+        return emit(summaryMarkdown(target, data, analysis));
+      }
       ctx.out(`\n${r.path} (${r.language}), ${formatCounts(r)} in ${r.hunks.length} hunk${r.hunks.length === 1 ? '' : 's'}, ${r.newLines} line${r.newLines === 1 ? '' : 's'}\n`);
       if (!data.hasCheckpoint) ctx.out('No checkpoint yet, so the whole file counts as new.\n');
       if (r.binary) ctx.out('  (binary file; no line diff)\n');
@@ -257,9 +375,28 @@ export default {
     }
     const reports = data.files;
     if (!reports.length) {
+      if (jsonFlag) {
+        return emit(JSON.stringify({ format: 'xzvac-summary', version: 1, scope: 'workspace', ok: true, hasCheckpoint: data.hasCheckpoint, files: [], issues: summary.issues, analysis: analysis ? { risk: analysis.signals.riskScore, grade: analysis.signals.riskGrade, headline: analysis.signals.headline } : null }, null, 2) + '\n');
+      }
+      if (markdownFlag) {
+        return emit(summaryMarkdown('workspace', { ...data, files: [] }, analysis));
+      }
       if (!data.hasCheckpoint) ctx.out('No checkpoint yet, so every file counts as new. Run commit to save the first one.\n');
       ctx.out('Nothing changed since the last checkpoint. Working tree matches it.\n');
       return 0;
+    }
+    if (jsonFlag) {
+      return emit(JSON.stringify({
+        format: 'xzvac-summary', version: 1, scope: 'workspace', ok: true, hasCheckpoint: data.hasCheckpoint,
+        base: data.baseId ? { id: data.baseId, message: data.baseMessage, at: data.baseAt } : null,
+        files: reports.map(reportSummary),
+        issues: reports.flatMap((r) => r.issues.map((i) => ({ path: i.path, line: i.line, rule: i.rule, severity: i.severity, message: i.message }))),
+        analysis: analysis ? { risk: analysis.signals.riskScore, grade: analysis.signals.riskGrade, headline: analysis.signals.headline, summary: analysis.signals.summary, commit: analysis.commit } : null,
+        text: summary.text,
+      }, null, 2) + '\n');
+    }
+    if (markdownFlag) {
+      return emit(summaryMarkdown('workspace', data, analysis));
     }
     const added = reports.reduce((n, r) => n + r.added, 0);
     const removed = reports.reduce((n, r) => n + r.removed, 0);

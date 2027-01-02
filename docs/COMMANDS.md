@@ -46,7 +46,7 @@ Type `help <command>` in XZvac for details.
 | `search` | find | System | Finds files by name | `search <text>` | core worker |
 | `size` | du | System | Shows how big a folder is | `size [folder]` | core worker |
 | `space` | df | System | Shows how much room is left | `space` | core worker |
-| `summary` |  | System | Shows what changed since the last checkpoint | `summary [file \| <a> <b>]` | lazy chunk |
+| `summary` |  | System | Shows what changed since the last checkpoint | `summary [file \| <a> <b>] [--json \| --markdown] [--out <file>]` | lazy chunk |
 | `tree` |  | System | Draws your folders as a tree | `tree [folder]` | core worker |
 | `update` |  | System | Restarts with a waiting app version | `update` | core worker |
 | `verify` |  | System | Verifies the app, every fetched file and all filesystem data | `verify [--deep] [--json] [--out file]` | lazy chunk |
@@ -59,7 +59,7 @@ Type `help <command>` in XZvac for details.
 | `help` |  | Terminal | Shows help for commands | `help [command]` | core worker |
 | `history` |  | Terminal | Shows what you typed before | `history` | core worker |
 | `launch` |  | Terminal | Opens IDE, Media player, Summariser, Hex Analyser or Toolkit in a new tab | `launch newtab <ide \| media player \| summariser \| hex analyser \| toolkit>` | lazy chunk |
-| `settings` |  | Terminal | Lists or changes settings | `settings [key value]` | core worker |
+| `settings` |  | Terminal | Lists or changes settings; `settings export [file]` / `settings import [file]` move a workspace bundle (settings, aliases, disabled commands, keybindings, recipe library) | `settings [key value] \| export [file] \| import [file]` | core worker (bundle helpers lazy) |
 | `theme` |  | Terminal | Changes the colour theme | `theme [cmd\|light\|amber\|green]` | core worker |
 
 ## Advanced commands

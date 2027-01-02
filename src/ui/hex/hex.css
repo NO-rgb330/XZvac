@@ -301,3 +301,14 @@
 .hx-cont-path { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 .hx-mini { border: 1px solid #444444; background: #1a1a1a; color: #cfcfcf; font: 13px/1.1 var(--vga); padding: 1px 5px; cursor: pointer; }
 .hx-mini:hover { background: #2d2d2d; color: #ffffff; }
+
+/* CFG graph, pseudocode and xref navigation */
+.hx-dis-graph { overflow: auto; max-height: 240px; border: 1px solid #2a2a2a; background: #080808; margin: 4px 0; }
+.hx-dis-graph-inner { position: relative; }
+.hx-dis-gsvg { position: absolute; left: 0; top: 0; pointer-events: none; }
+.hx-dis-gedge { fill: none; stroke: #4f6f9e; stroke-width: 1.4; }
+.hx-dis-gnode { position: absolute; z-index: 1; border: 1px solid #3a6db8; background: #101a2b; color: #cfe4ff; font: 13px/1.2 var(--vga); padding: 2px 4px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hx-dis-gnode:hover { background: #243a5e; color: #ffffff; }
+.hx-dis-pseudo-pre { margin: 4px 0; padding: 5px 6px; border: 1px solid #2a2a2a; background: #080808; color: #d8d8d8; font: 13px/1.35 var(--vga); white-space: pre; overflow: auto; max-height: 220px; }
+.hx-dis-xref-filter { width: 100%; flex: none; box-sizing: border-box; margin: 4px 0 2px; }
+.hx-dis-xrefs { display: flex; flex-direction: column; gap: 2px; overflow: auto; max-height: 220px; }

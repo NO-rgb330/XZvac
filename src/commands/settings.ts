@@ -3,7 +3,7 @@ import { CliError } from '../shell/errors';
 import { sanitize } from '../shell/format';
 import { THEME_NAMES } from '../terminal/theme';
 
-interface Spec {
+export interface Spec {
   key: string;
   values: string[];
   fallback: string;
@@ -33,6 +33,14 @@ export function currentSettings(ctx: Ctx): Array<{ key: string; value: string }>
 export default {
   async run(ctx: Ctx): Promise<number> {
     const [rawKey, ...rest] = ctx.rawTokens;
+    if (rawKey?.toLowerCase() === 'export') {
+      const m = await import('./settings-bundle');
+      return m.exportSettingsBundle(ctx, SPECS, rest);
+    }
+    if (rawKey?.toLowerCase() === 'import') {
+      const m = await import('./settings-bundle');
+      return m.importSettingsBundle(ctx, BY_KEY, rest);
+    }
     if (rawKey === undefined) {
       let out = '';
       for (const s of SPECS) {

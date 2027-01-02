@@ -85,6 +85,22 @@ function isBranch(ins: DisasmInstruction): boolean {
   return /^(?:b[a-z0-9.]*|cb[a-z0-9.]*|tb[a-z0-9.]*|loop[a-z0-9]*)$/.test(mn);
 }
 
+export function isCallInstruction(ins: DisasmInstruction): boolean {
+  return isCall(ins);
+}
+
+export function isReturnInstruction(ins: DisasmInstruction): boolean {
+  return isRet(ins);
+}
+
+export function isBranchInstruction(ins: DisasmInstruction): boolean {
+  return isBranch(ins);
+}
+
+export function isUnconditionalBranch(ins: DisasmInstruction): boolean {
+  return UNCOND_RE.test(ins.mnemonic.trim().toLowerCase());
+}
+
 function functionName(addr: number, symbols?: ReadonlyMap<number, string>): string {
   return symbols?.get(addr) ?? `sub_${addr.toString(16).toUpperCase().padStart(8, '0')}`;
 }
@@ -301,6 +317,112 @@ export function xrefsTo(analysis: CodeAnalysis, address: number): CodeXref[] {
 
 export function xrefsFrom(analysis: CodeAnalysis, address: number): CodeXref[] {
   return analysis.xrefs.filter((x) => x.from === address);
+}
+
+const COND_JUMPS: Record<string, string> = {
+  je: '==', jz: '==', jne: '!=', jnz: '!=', jg: '>', jnle: '>', jge: '>=', jnl: '>=',
+  jl: '<', jnge: '<', jle: '<=', jng: '<=', ja: '>', jnbe: '>', jae: '>=', jnb: '>=',
+  jb: '<', jnae: '<', jbe: '<=', jna: '<=', js: '< 0', jns: '>= 0', jo: 'overflow', jno: 'no overflow',
+  jp: 'parity', jnp: 'no parity', beq: '==', bne: '!=', bgt: '>', bge: '>=', blt: '<', ble: '<=',
+  bhi: '>', bhs: '>=', blo: '<', bls: '<=', cbz: '== 0', cbnz: '!= 0', tbz: '== 0', tbnz: '!= 0',
+};
+
+function targetLabel(addr: number, labels?: ReadonlyMap<number, string>): string {
+  const name = labels?.get(addr);
+  return name ? `${name} /* 0x${addr.toString(16).toUpperCase()} */` : `L_0x${addr.toString(16).toUpperCase()}`;
+}
+
+/** Lightweight deterministic C-like pseudo-IR for a function (x86/ARM/AArch64/MIPS patterns). */
+export function pseudoCode(func: FunctionInfo, analysis: CodeAnalysis, labels?: ReadonlyMap<number, string>): string {
+  const lines: string[] = [];
+  lines.push(`// ${func.name} @ 0x${func.address.toString(16).toUpperCase()} (${func.size} B, ${func.instructionCount} ins)`);
+  const blocks = func.blockIds.map((id) => analysis.blocks[id]).filter((b): b is BasicBlock => !!b).sort((a, b) => a.startAddress - b.startAddress);
+  const blockByStart = new Map(blocks.map((b) => [b.startAddress, b]));
+  if (blocks.length > 0 && blocks[0]!.startAddress !== func.address) lines.push(`${targetLabel(func.address, labels)}:`);
+  for (const b of blocks) {
+    lines.push(`${targetLabel(b.startAddress, labels)}:`);
+    for (const ins of b.instructions) {
+      const mn = ins.mnemonic.trim().toLowerCase();
+      const ops = ins.operands.trim();
+      const arg = (i: number): string => {
+        const parts = ops.split(',').map((x) => x.trim());
+        return parts[i] ?? '';
+      };
+      if (ins.invalid) {
+        lines.push(`  // .byte ${ins.bytes}`);
+        continue;
+      }
+      if (mn === 'nop' || mn === 'hint' || mn.startsWith('endbr')) continue;
+      if (isCall(ins)) {
+        const name = ins.target !== undefined ? targetLabel(ins.target, labels) : ops;
+        lines.push(`  call ${name};`);
+        continue;
+      }
+      if (isRet(ins)) {
+        lines.push('  return;');
+        continue;
+      }
+      if (isBranch(ins) && ins.target !== undefined) {
+        const dest = targetLabel(ins.target, labels);
+        if (UNCOND_RE.test(mn)) {
+          lines.push(`  goto ${dest};`);
+        } else {
+          const cond = COND_JUMPS[mn] ?? `cond_${mn}`;
+          lines.push(`  if (flags ${cond}) goto ${dest};`);
+        }
+        continue;
+      }
+      if (mn === 'cmp' || mn === 'test' || mn === 'cmn' || mn === 'tst') {
+        lines.push(`  flags = ${mn}(${arg(0)}, ${arg(1)});`);
+        continue;
+      }
+      if (/^(?:mov|movq|movl|movw|movzx|movsx|movsxd|movz|movn|ldr|ldrb|ldrh|li|la|mv)$/.test(mn)) {
+        const dst = arg(0);
+        const src = arg(1);
+        if (!dst) {
+          lines.push(`  ${mn} ${ops};`);
+          continue;
+        }
+        if (src.includes('[') || dst.includes('[')) {
+          lines.push(`  ${dst.includes('[') ? `mem[${dst}]` : dst} = ${src.includes('[') ? `mem[${src}]` : src};`);
+        } else {
+          lines.push(`  ${dst} = ${src || '?'};`);
+        }
+        continue;
+      }
+      if (mn === 'lea' || mn === 'adr' || mn === 'adrp') {
+        lines.push(`  ${arg(0) || 'tmp'} = &${arg(1) || ops};`);
+        continue;
+      }
+      if (/^(?:add|adds|addq|addl|sub|subs|subq|subl|adc|sbb|mul|imul|and|ands|or|orr|eor|xor|xorq|shl|sal|shr|sar|rol|ror|inc|dec|neg|not|bic|orn)$/.test(mn)) {
+        const dst = arg(0) || 'tmp';
+        const src = arg(1);
+        if ((mn === 'xor' || mn === 'sub' || mn === 'eor') && dst === src && dst) lines.push(`  ${dst} = 0;`);
+        else if (mn === 'inc' || mn === 'dec' || mn === 'neg' || mn === 'not') lines.push(`  ${dst} = ${mn}(${dst});`);
+        else lines.push(`  ${dst} = ${dst} ${mn.toUpperCase()} ${src || '?'};`);
+        continue;
+      }
+      if (mn === 'push' || mn === 'pop') {
+        lines.push(`  stack.${mn}(${ops});`);
+        continue;
+      }
+      if (mn === 'stp' || mn === 'ldp' || mn === 'stm' || mn === 'ldm' || mn === 'str') {
+        lines.push(`  mem = ${mn} ${ops};`);
+        continue;
+      }
+      lines.push(`  ${mn}${ops ? ` ${ops}` : ''};`);
+    }
+    if (b.successors.length && !b.fallsThrough) {
+      // Explicit fallthrough is represented by block order; keep unreachable targets visible.
+      const next = blocks.find((x) => x.startAddress > b.startAddress);
+      for (const id of b.successors) {
+        const succ = analysis.blocks[id];
+        if (succ && succ.startAddress !== next?.startAddress) lines.push(`  goto ${targetLabel(succ.startAddress, labels)};`);
+      }
+    }
+    void blockByStart;
+  }
+  return lines.join('\n');
 }
 
 export interface StringPointerXref {

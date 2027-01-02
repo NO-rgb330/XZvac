@@ -71,6 +71,8 @@ export async function parseWasmInfo(source: ByteSource): Promise<BinaryReport | 
   let elementCount = 0;
   let startFunc: number | undefined;
   let codeCount = 0;
+  const wasmIlRows: InfoTable['rows'] = [];
+  let wasmIlTruncated = false;
   let truncated = false;
   function readVecLen(at: number): { len: number; next: number } | undefined {
     const r = leb(code, at);
@@ -247,9 +249,36 @@ export async function parseWasmInfo(source: ByteSource): Promise<BinaryReport | 
       elementCount += readVecLenFrom(body, 0)?.len ?? 0;
       extra = `${elementCount} element segment(s)`;
     } else if (id === 10) {
+      const { decodeWasmBody } = await import('./wasm-disasm');
       const countR = readVecLenFrom(body, 0);
       codeCount = countR?.len ?? 0;
       extra = `${codeCount} body/bodies`;
+      if (countR) {
+        let p = countR.next;
+        for (let fi = 0; fi < Math.min(countR.len, 2000) && p < body.length; fi++) {
+          const bodySize = readVecLenFrom(body, p);
+          if (!bodySize) break;
+          p = bodySize.next;
+          const endBody = Math.min(body.length, p + bodySize.len);
+          if (endBody <= p) { p = endBody; continue; }
+          let q = p;
+          const localGroups = readVecLenFrom(body, q);
+          if (localGroups) {
+            q = localGroups.next;
+            for (let g = 0; g < Math.min(localGroups.len, 1000) && q < endBody; g++) {
+              const n = leb(body, q);
+              if (!n) { q = endBody; break; }
+              q = Math.min(endBody, n.next + 1);
+            }
+          }
+          if (!wasmIlTruncated) {
+            const res = decodeWasmBody(body, q, endBody, bodyAt + q, fi, wasmIlRows, 3500);
+            if (res.truncated) wasmIlTruncated = true;
+          }
+          p = endBody;
+        }
+        extra = `${codeCount} body/bodies, ${wasmIlRows.length} IL rows`;
+      }
     } else if (id === 11) {
       dataCount += readVecLenFrom(body, 0)?.len ?? 0;
       extra = `${readVecLenFrom(body, 0)?.len ?? 0} data segment(s)`;
@@ -281,7 +310,12 @@ export async function parseWasmInfo(source: ByteSource): Promise<BinaryReport | 
   if (exports.length) report.tables.push({ title: `Exports (${exports.length})`, columns: ['Name', 'Kind', 'Index'], rows: exports.slice(0, 5000) });
   const fnRows = funcTypes.slice(0, 2000).map((t, i) => ({ cells: [String(i), types[t] ?? `?`, funcNames.get(i) ?? ''] }));
   if (fnRows.length) report.tables.push({ title: `Functions (${funcTypes.length})`, columns: ['Index', 'Signature', 'Name'], rows: fnRows });
-  report.notes.push('WASM function bodies are listed structurally; bytecode is not disassembled in this build.');
+  if (wasmIlRows.length) {
+    report.tables.push({ title: `WASM disassembly (${wasmIlRows.length} instruction${wasmIlRows.length === 1 ? '' : 's'}${wasmIlTruncated ? ', capped' : ''})`, columns: ['Function', 'Offset', 'Instruction'], rows: wasmIlRows });
+    report.notes.push('WASM code section decoded for the first function bodies (bounded to 3,500 instructions).');
+  } else {
+    report.notes.push('WASM function bodies are listed structurally; no code bodies were decoded.');
+  }
   return report;
 }
 
@@ -578,6 +612,23 @@ export async function parseDexInfo(source: ByteSource): Promise<BinaryReport | u
   if (fieldRows.length) report.tables.push({ title: `Fields (first ${fieldRows.length})`, columns: ['#', 'Class', 'Field', 'Type'], rows: fieldRows });
   if (types.length) report.tables.push({ title: `Types (first ${types.length})`, columns: ['#', 'Descriptor'], rows: types.map((t, i) => ({ cells: [String(i), t] })) });
   if (strings.length) report.tables.push({ title: `Strings (first ${strings.length})`, columns: ['#', 'String'], rows: strings.map((s, i) => ({ cells: [String(i), s.slice(0, 200)] })) });
-  report.notes.push('DEX strings, types, fields, methods and classes are shown from the header tables; class bytecode is not disassembled in this build.');
+
+  // Dalvik bytecode via class_data_item code_off entries (bounded, lazily loaded decoder).
+  const codeRows: InfoTable['rows'] = [];
+  const methodName = (idx: number): string => {
+    const at = methodOff + idx * 8;
+    if (idx < 0 || at + 8 > b.length) return `method#${idx}`;
+    const classIdx = u16(b, at, true);
+    const nameIdx = u32(b, at + 4, true);
+    return `${types[classIdx] ?? `#${classIdx}`}->${strings[nameIdx] ?? `#${nameIdx}`}`;
+  };
+  const { decodeDexCode } = await import('./dex-disasm');
+  const decodedMethods = decodeDexCode(b, { classCount, classOff, methodOff, methodName }, codeRows);
+  if (codeRows.length) {
+    report.tables.push({ title: `Dalvik disassembly (${codeRows.length} instruction${codeRows.length === 1 ? '' : 's'} from ${decodedMethods} method(s))`, columns: ['Method', 'Offset', 'Instruction'], rows: codeRows });
+    report.notes.push(`Decoded Dalvik bytecode for ${decodedMethods} method(s) (bounded to 3,000 instruction rows).`);
+  } else {
+    report.notes.push('DEX strings, types, fields, methods and classes are shown from the header tables; no encoded method bytecode was found or decoded.');
+  }
   return report;
 }

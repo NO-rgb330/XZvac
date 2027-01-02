@@ -28,6 +28,8 @@ import {
 import { addressOf, detectAddressMap, formatAddress, type AddressMap } from '../../hex/address';
 import { detectDisasmArch, diffInstructions, instructionToken, type DisasmArch, type DisasmWorkerApi } from '../../hex/disasm';
 import type { Finding } from '../../hex/signatures/types';
+import { applyPatchToBytes, buildPatchFromDiff } from '../../hex/diff-patch';
+import { formatPatch, parsePatch } from '../../hex/patch';
 
 export interface DiffHost {
   root: HTMLElement;
@@ -37,6 +39,8 @@ export interface DiffHost {
   getAddressMap(): AddressMap | undefined;
   getFindings(): Finding[];
   msg(text: string, err?: boolean): void;
+  /** Save the patched result as a new XZvac file (falls back to a download when absent). */
+  saveBinaryAs?(name: string, blob: Blob): Promise<{ ok: boolean; path?: string; error?: string }>;
 }
 
 export interface HexDiff {
@@ -65,6 +69,9 @@ const HTML = `
     <button id="hx-diff-export-json" class="hx-btn" type="button" disabled>Export JSON</button>
     <button id="hx-diff-export-text" class="hx-btn" type="button" disabled>Export text</button>
     <button id="hx-diff-export-html" class="hx-btn" type="button" disabled title="Download a standalone HTML report">Export HTML report</button>
+    <button id="hx-diff-export-patch" class="hx-btn" type="button" disabled title="Download a binary patch that turns A into B">Export patch</button>
+    <input id="hx-diff-patch-file" type="file" accept=".json,application/json" hidden>
+    <button id="hx-diff-apply-patch" class="hx-btn" type="button" disabled title="Apply a saved binary patch to file A after verifying old bytes">Apply patch</button>
     <button id="hx-diff-instr-run" class="hx-btn" type="button" disabled title="Disassemble both files and compare instructions">Compare instructions</button>
     <label class="hx-field" for="hx-diff-instr-aoff">A off</label>
     <input id="hx-diff-instr-aoff" class="hx-goto hx-edit-small" type="text" placeholder="auto" spellcheck="false" autocomplete="off">
@@ -171,6 +178,9 @@ class Diff implements HexDiff {
   private readonly exportJsonBtn: HTMLButtonElement;
   private readonly exportTextBtn: HTMLButtonElement;
   private readonly exportHtmlBtn: HTMLButtonElement;
+  private readonly exportPatchBtn: HTMLButtonElement;
+  private readonly patchFileInput: HTMLInputElement;
+  private readonly applyPatchBtn: HTMLButtonElement;
   private readonly instrRunBtn: HTMLButtonElement;
   private readonly instrWrap: HTMLElement;
   private readonly instrStatus: HTMLElement;
@@ -218,6 +228,9 @@ class Diff implements HexDiff {
     this.exportJsonBtn = q<HTMLButtonElement>('hx-diff-export-json');
     this.exportTextBtn = q<HTMLButtonElement>('hx-diff-export-text');
     this.exportHtmlBtn = q<HTMLButtonElement>('hx-diff-export-html');
+    this.exportPatchBtn = q<HTMLButtonElement>('hx-diff-export-patch');
+    this.patchFileInput = q<HTMLInputElement>('hx-diff-patch-file');
+    this.applyPatchBtn = q<HTMLButtonElement>('hx-diff-apply-patch');
     this.instrRunBtn = q<HTMLButtonElement>('hx-diff-instr-run');
     this.instrWrap = q('hx-diff-instr-wrap');
     this.instrStatus = q('hx-diff-instr-status');
@@ -266,6 +279,13 @@ class Diff implements HexDiff {
     });
     this.exportHtmlBtn.addEventListener('click', () => {
       void this.exportResult('html');
+    });
+    this.exportPatchBtn.addEventListener('click', () => void this.exportBinaryPatch());
+    this.applyPatchBtn.addEventListener('click', () => this.patchFileInput.click());
+    this.patchFileInput.addEventListener('change', () => {
+      const file = this.patchFileInput.files?.[0];
+      this.patchFileInput.value = '';
+      if (file) void this.applyBinaryPatch(file);
     });
     this.instrRunBtn.addEventListener('click', () => void this.compareInstructions());
     this.listEl.addEventListener('click', (e) => {
@@ -340,6 +360,8 @@ class Diff implements HexDiff {
     this.exportJsonBtn.disabled = true;
     this.exportTextBtn.disabled = true;
     this.exportHtmlBtn.disabled = true;
+    this.exportPatchBtn.disabled = true;
+    this.applyPatchBtn.disabled = true;
     this.instrRunBtn.disabled = true;
     this.instrWrap.hidden = true;
     this.instrStatus.textContent = '';
@@ -490,6 +512,8 @@ class Diff implements HexDiff {
     this.exportJsonBtn.disabled = false;
     this.exportTextBtn.disabled = false;
     this.exportHtmlBtn.disabled = false;
+    this.exportPatchBtn.disabled = false;
+    this.applyPatchBtn.disabled = false;
     this.instrRunBtn.disabled = false;
     this.prevBtn.disabled = res.changes.length === 0;
     this.nextBtn.disabled = res.changes.length === 0;
@@ -674,6 +698,72 @@ class Diff implements HexDiff {
       ctx.globalAlpha = 0.55;
       ctx.strokeRect(Math.max(0.5, x1), 1.5, Math.max(2, x2 - x1), h - 3);
       ctx.globalAlpha = 1;
+    }
+  }
+
+  private async exportBinaryPatch(): Promise<void> {
+    const res = this.result;
+    const a = this.aFile;
+    const b = this.bFile;
+    if (!res || !a || !b) {
+      this.setStatus('Run a comparison first.', true);
+      return;
+    }
+    try {
+      const patch = await buildPatchFromDiff(a.source, b.source, res);
+      const name = `${safeName(a.name)}.to.${safeName(b.name)}.hexpatch.json`;
+      this.download(name, new Blob([formatPatch(patch)], { type: 'application/json' }));
+      this.setStatus(`Exported ${name} (${patch.hunks.length} hunk${patch.hunks.length === 1 ? '' : 's'}, ${res.aSize} -> ${res.bSize} bytes).`);
+    } catch (e) {
+      this.setStatus(`Could not build the patch: ${(e as Error)?.message ?? String(e)}`, true);
+    }
+  }
+
+  private async applyBinaryPatch(file: File): Promise<void> {
+    const res = this.result;
+    const a = this.aFile;
+    if (!res || !a) {
+      this.setStatus('Run a comparison first so file A is loaded.', true);
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      this.setStatus('That patch file is too large (limit 50 MB).', true);
+      return;
+    }
+    try {
+      const parsed = parsePatch(await file.text());
+      if (!parsed.ok) {
+        this.setStatus(`Patch not applied: ${parsed.error}`, true);
+        return;
+      }
+      const applied = await applyPatchToBytes(a.source, parsed.patch);
+      if (!applied.ok) {
+        this.setStatus(`Patch not applied: ${applied.error}`, true);
+        return;
+      }
+      const base = safeName(a.name).replace(/\.[^.]+$/, '') || 'file';
+      const blob = new Blob([applied.bytes as unknown as BlobPart], { type: 'application/octet-stream' });
+      if (this.host.saveBinaryAs) {
+        let saved: { ok: boolean; path?: string; error?: string } = { ok: false };
+        let usedName = `${base}.patched`;
+        for (let n = 0; n < 10; n++) {
+          usedName = n === 0 ? `${base}.patched` : `${base}.patched.${n + 1}`;
+          saved = await this.host.saveBinaryAs(usedName, blob);
+          if (saved.ok) break;
+          if (!/already exists|exists/i.test(saved.error ?? '')) break;
+        }
+        if (!saved.ok) {
+          this.setStatus(`Patch verified, but the patched file could not be saved: ${saved.error ?? 'write failed'}.`, true);
+          return;
+        }
+        this.setStatus(`Applied ${parsed.patch.hunks.length} hunk${parsed.patch.hunks.length === 1 ? '' : 's'} from ${file.name} and saved ${saved.path ?? usedName}.`);
+      } else {
+        const name = `${base}.patched`;
+        this.download(name, blob);
+        this.setStatus(`Applied ${parsed.patch.hunks.length} hunk${parsed.patch.hunks.length === 1 ? '' : 's'} and downloaded ${name}.`);
+      }
+    } catch (e) {
+      this.setStatus(`Patch not applied: ${(e as Error)?.message ?? String(e)}`, true);
     }
   }
 

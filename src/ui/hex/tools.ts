@@ -615,6 +615,14 @@ class Tools implements HexToolsController {
               return { ok: false, error: (e as Error)?.message ?? String(e) };
             }
           },
+          openBinary: async (path) => {
+            try {
+              const res = await this.host.core.tabOpenBinary(path);
+              return res.ok ? { ok: true as const, name: res.name, source: new BlobSource(res.blob) } : { ok: false as const, error: res.error };
+            } catch (e) {
+              return { ok: false as const, error: (e as Error)?.message ?? String(e) };
+            }
+          },
         });
         if (seq !== this.fileSeq) { /* still shown on demand */ }
         if (this.tab === 'case' && !this.layer.hidden) this.casePage.onShow();
@@ -695,6 +703,14 @@ class Tools implements HexToolsController {
             try {
               const res = await this.host.core.tabSaveBinaryAs(undefined, name, blob);
               return res.ok ? { ok: true, path: res.path } : { ok: false, error: res.error };
+            } catch (e) {
+              return { ok: false, error: (e as Error)?.message ?? String(e) };
+            }
+          },
+          saveBinaryBatch: async (folderName, files) => {
+            try {
+              const res = await this.host.core.tabSaveBinaryBatch(folderName, files);
+              return res.ok ? { ok: true, path: res.path, saved: res.saved, skipped: res.skipped } : { ok: false, error: res.error };
             } catch (e) {
               return { ok: false, error: (e as Error)?.message ?? String(e) };
             }
@@ -860,6 +876,14 @@ class Tools implements HexToolsController {
           getAddressMap: () => this.effectiveMap(),
           getFindings: () => this.host.findingsState,
           msg: (text, err) => this.host.msg(text, err),
+          saveBinaryAs: async (name, blob) => {
+            try {
+              const res = await this.host.core.tabSaveBinaryAs(undefined, name, blob);
+              return res.ok ? { ok: true, path: res.path } : { ok: false, error: res.error };
+            } catch (e) {
+              return { ok: false, error: (e as Error)?.message ?? String(e) };
+            }
+          },
         });
         if (seq !== this.fileSeq) this.diff.onFileChanged();
         if (this.tab === 'diff' && !this.layer.hidden) this.diff.onShow();

@@ -95,3 +95,30 @@ mark.xz-tok-del { background:#7a2323; color:#ffe0e0; }
 .xz-pb .xz-hunk { display:flex; align-items:center; gap:8px; }
 .xz-pb .xz-hunk .xz-revert { margin-left:auto; flex:none; height:16px; padding:0 6px; border:1px solid #555555; background:#1a1a1a; color:#dddddd; font:14px/14px var(--vga); cursor:pointer; }
 .xz-pb .xz-hunk .xz-revert:hover { background:#3a2a2a; border-color:#a05050; color:#ffffff; }
+
+/* Side-by-side and word-diff prompt views */
+.xz-sbs-table { width:100%; border-collapse:collapse; table-layout:fixed; font:14px/19px var(--vga); }
+.xz-sbs-table th { position:sticky; top:0; z-index:1; background:#101010; color:#9a9a9a; font-weight:normal; text-align:left; padding:2px 6px; border-bottom:1px solid var(--line); }
+.xz-sbs-table td { padding:0 6px; vertical-align:top; white-space:pre; overflow:hidden; }
+.xz-sbs-num { width:46px; color:#6f6f6f; text-align:right; padding-right:4px !important; user-select:none; }
+.xz-sbs-row { height:19px; line-height:19px; }
+.xz-sbs-del { color:var(--red); background:#331414; }
+.xz-sbs-del-line { background:#331414; }
+.xz-sbs-ins { color:var(--green); background:#0f2a17; }
+.xz-sbs-ins-line { background:#0f2a17; }
+.xz-sbs-eq-line { color:#bdbdbd; }
+.xz-sbs-empty { background:#0a0a0a; }
+.xz-sbs-sign { display:inline-block; width:1.2ch; color:#8f8f8f; }
+.xz-sbs-hunkrow td { padding:0; }
+.xz-sbs-hunkrow .xz-hunk { margin:0; }
+.xz-wd-row { display:flex; gap:6px; min-height:19px; line-height:19px; padding:0 8px; white-space:pre-wrap; align-items:flex-start; }
+.xz-wd-row code { white-space:pre-wrap; word-break:break-word; }
+.xz-wd-gutter { width:46px; flex:none; text-align:right; color:#6f6f6f; user-select:none; }
+.xz-wd-sign { width:1.2ch; flex:none; color:#8f8f8f; }
+.xz-wd-del { background:#331414; }
+.xz-wd-del .xz-wd-sign { color:var(--red); }
+.xz-wd-ins { background:#0f2a17; }
+.xz-wd-ins .xz-wd-sign { color:var(--green); }
+.xz-diffmode-bar { display:inline-flex; gap:4px; margin-left:6px; }
+.xz-diffmode-btn { border:1px solid #444; background:#161616; color:#bdbdbd; font:13px/1.1 var(--vga); padding:1px 5px; cursor:pointer; }
+.xz-diffmode-btn.on { background:var(--blue); color:#fff; border-color:#3a6db8; }

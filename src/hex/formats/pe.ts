@@ -59,6 +59,161 @@ async function readCStringAt(source: ByteSource, sections: Sec[], rva: number): 
   return cstr(b, 0, MAX_NAME);
 }
 
+const RESOURCE_TYPES: Record<number, string> = {
+  1: 'cursor', 2: 'bitmap', 3: 'icon', 4: 'menu', 5: 'dialog', 6: 'string', 7: 'fontdir', 8: 'font',
+  9: 'accelerators', 10: 'rcdata', 11: 'message-table', 12: 'group-cursor', 14: 'group-icon', 16: 'version',
+  17: 'dlginclude', 19: 'plugplay', 20: 'vxd', 21: 'animated-cursor', 22: 'animated-icon', 23: 'html', 24: 'manifest',
+};
+
+interface ResourceLeaf {
+  type: string;
+  name: string;
+  language: string;
+  rva: number;
+  size: number;
+  codepage: number;
+  offset?: number;
+}
+
+function utf16At(b: Uint8Array, at: number, max = 128): string {
+  if (at < 0 || at >= b.length) return '';
+  const len = u16(b, at, true);
+  const cap = Math.min(len, max);
+  let out = '';
+  for (let i = 0; i < cap && at + 2 + i * 2 + 2 <= b.length; i++) {
+    const c = u16(b, at + 2 + i * 2, true);
+    if (c === 0) break;
+    out += c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : '.';
+  }
+  return out;
+}
+
+function resourceName(b: Uint8Array, value: number, base: number): string {
+  if ((value & 0x80000000) === 0) return `#${value}`;
+  const off = base + (value & 0x7fffffff);
+  if (off < 0 || off + 2 > b.length) return '#?';
+  return utf16At(b, off, 128) || '#?';
+}
+
+function resourceTypeName(value: number): string {
+  if (value & 0x80000000) return `named:${value & 0x7fffffff}`;
+  return RESOURCE_TYPES[value] ?? `type ${value}`;
+}
+
+async function parsePeResources(
+  source: ByteSource,
+  sections: Sec[],
+  resDir: { rva: number; size: number } | undefined,
+): Promise<ResourceLeaf[]> {
+  const leaves: ResourceLeaf[] = [];
+  if (!resDir || !resDir.rva) return leaves;
+  const rootOff = rvaToOffset(sections, resDir.rva);
+  if (rootOff === undefined) return leaves;
+  const raw = await readAt(source, rootOff, Math.min(2 * 1024 * 1024, Math.max(4096, resDir.size || 4096)));
+  if (raw.length < 16) return leaves;
+  const base = rootOff;
+  const rel = (v: number): number => v & 0x7fffffff;
+  const walk = (dirRel: number, path: string[], depth: number): void => {
+    if (depth > 5 || leaves.length >= 500) return;
+    const at = rel(dirRel);
+    if (at < 0 || at + 16 > raw.length) return;
+    const named = u16(raw, at + 12, true);
+    const ids = u16(raw, at + 14, true);
+    const count = Math.min(named + ids, 512);
+    for (let i = 0; i < count && leaves.length < 500; i++) {
+      const e = at + 16 + i * 8;
+      if (e + 8 > raw.length) break;
+      const nameVal = u32(raw, e, true);
+      const dataVal = u32(raw, e + 4, true);
+      const label = resourceName(raw, nameVal, base) ?? `#${i}`;
+      const nextPath = path.concat(label);
+      if (dataVal & 0x80000000) {
+        walk(dataVal & 0x7fffffff, nextPath, depth + 1);
+      } else {
+        const d = rel(dataVal);
+        if (d < 0 || d + 16 > raw.length) continue;
+        const rva = u32(raw, d, true);
+        const size = u32(raw, d + 4, true);
+        if (size > 64 * 1024 * 1024) continue;
+        const codepage = u32(raw, d + 8, true);
+        const offset = rvaToOffset(sections, rva);
+        const depthType = path[0] ?? 'resource';
+        const typeLabel = /^#\d+$/.test(depthType) ? RESOURCE_TYPES[Number(depthType.slice(1))] ?? `type ${depthType.slice(1)}` : depthType.replace(/^named:/, '');
+        const nameLabel = nextPath[1] ?? `#${i}`;
+        const langLabel = nextPath[2] ?? '0';
+        leaves.push({ type: typeLabel, name: nameLabel, language: langLabel, rva, size, codepage, ...(offset !== undefined ? { offset } : {}) });
+      }
+    }
+  };
+  walk(0, [], 0);
+  return leaves;
+}
+
+function derRead(bytes: Uint8Array, at: number, end: number): { tag: number; contentStart: number; contentEnd: number; next: number } | undefined {
+  if (at + 2 > end) return undefined;
+  const tag = bytes[at]!;
+  let p = at + 1;
+  let len = bytes[p++]!;
+  if (len & 0x80) {
+    const n = len & 0x7f;
+    if (n === 0 || n > 4 || p + n > end) return undefined;
+    len = 0;
+    for (let i = 0; i < n; i++) len = (len << 8) | bytes[p++]!;
+  }
+  if (!Number.isSafeInteger(len) || len < 0 || p + len > end) return undefined;
+  return { tag, contentStart: p, contentEnd: p + len, next: p + len };
+}
+
+function derOidText(bytes: Uint8Array, start: number, end: number): string {
+  if (start >= end) return '';
+  const parts: number[] = [];
+  const first = bytes[start]!;
+  parts.push(Math.floor(first / 40), first % 40);
+  let v = 0;
+  for (let i = start + 1; i < end && i < start + 48; i++) {
+    const b = bytes[i]!;
+    v = (v << 7) | (b & 0x7f);
+    if ((b & 0x80) === 0) {
+      parts.push(v);
+      v = 0;
+    }
+  }
+  return parts.join('.');
+}
+
+function derSummary(bytes: Uint8Array, max = 4000): { oids: string[]; texts: string[]; times: string[] } {
+  const oids: string[] = [];
+  const texts: string[] = [];
+  const times: string[] = [];
+  let visited = 0;
+  const walk = (start: number, end: number, depth: number): void => {
+    if (depth > 12 || visited > max) return;
+    let p = start;
+    while (p < end && visited++ < max) {
+      const item = derRead(bytes, p, end);
+      if (!item) break;
+      visited++;
+      const { tag, contentStart, contentEnd, next } = item;
+      if (tag === 0x06) {
+        const oid = derOidText(bytes, contentStart, contentEnd);
+        if (oid && oids.length < 40 && !oids.includes(oid)) oids.push(oid);
+      } else if (tag === 0x04 || tag === 0x13 || tag === 0x16 || tag === 0x0c || tag === 0x14 || tag === 0x1a) {
+        const slice = bytes.subarray(contentStart, Math.min(contentEnd, contentStart + 300));
+        const text = new TextDecoder('utf-8', { fatal: false }).decode(slice).replace(/[\u0000-\u001f\u007f]/g, '.').trim();
+        if (text.length >= 2 && texts.length < 60 && !texts.includes(text)) texts.push(text);
+      } else if (tag === 0x17 || tag === 0x18) {
+        const text = new TextDecoder('ascii').decode(bytes.subarray(contentStart, Math.min(contentEnd, contentStart + 32))).trim();
+        if (text && times.length < 20 && !times.includes(text)) times.push(text);
+      } else if ((tag & 0x20) !== 0 || tag === 0x30 || tag === 0x31) {
+        walk(contentStart, contentEnd, depth + 1);
+      }
+      p = next;
+    }
+  };
+  walk(0, bytes.length, 0);
+  return { oids, texts, times };
+}
+
 function istring(b: Uint8Array, at: number): string {
   let out = '';
   for (let i = 0; i < b.length; i += 2) {
@@ -241,28 +396,53 @@ export async function parsePeInfo(source: ByteSource): Promise<BinaryReport | un
   }
   if (exportsRows.length) report.tables.push({ title: `Exports (${exportsRows.length})`, columns: ['Name', 'Ordinal', 'RVA', 'Index'], rows: exportsRows });
 
-  // Resources summary.
+  // Resources: full directory tree, named resources, version/manifest preview and sections.
   const resDir = dirs[2];
-  const resTypes: InfoTable['rows'] = [];
-  if (resDir && resDir.rva) {
-    const off = rvaToOffset(sections, resDir.rva);
-    if (off !== undefined) {
-      const r = await readAt(source, off, 4096);
-      const nNamed = u16(r, 12, true);
-      const nId = u16(r, 14, true);
-      for (let i = 0; i < Math.min(nNamed + nId, 64); i++) {
-        const at = 16 + i * 8;
-        if (at + 8 > r.length) break;
-        const id = u32(r, at, true);
-        const target = u32(r, at + 4, true);
-        const label = id & 0x80000000 ? `name ${id & 0x7fffffff}` : String(id);
-        resTypes.push({ cells: [label, hex(target, 8)] });
-      }
-    }
-  }
-  if (resTypes.length) report.tables.push({ title: `Resource types (${resTypes.length})`, columns: ['Type', 'Subdir'], rows: resTypes });
+  const resLeaves = await parsePeResources(source, sections, resDir);
   const resOffset = resDir?.rva ? rvaToOffset(sections, resDir.rva) : undefined;
   if (resDir?.rva && resOffset !== undefined) report.sections.push({ name: '.rsrc directory', kind: 'resource', offset: resOffset, size: Math.min(resDir.size, Math.max(0, source.length - resOffset)) });
+  if (resLeaves.length) {
+    const rows: InfoTable['rows'] = [];
+    for (const r of resLeaves) {
+      const detail: string[] = [];
+      if ((r.type === 'manifest' || r.type === 'version' || r.type === 'rcdata') && r.offset !== undefined && r.size <= 256 * 1024) {
+        const b = await readAt(source, r.offset, Math.min(r.size, 65536));
+        if (r.type === 'manifest' && b.length) {
+          const text = new TextDecoder('utf-8', { fatal: false }).decode(b).replace(/[^\x09\x0a\x0d\x20-\x7e]/g, ' ').trim();
+          detail.push(text.slice(0, 160));
+        } else if (r.type === 'version' && b.length >= 4) {
+          detail.push(`version resource ${r.size} bytes`);
+        } else {
+          detail.push(printable(b, 0, Math.min(32, b.length)));
+        }
+      }
+      rows.push({
+        cells: [r.type, r.name, r.language, hex(r.rva, 8), String(r.size), r.offset !== undefined ? hex(r.offset, 8) : 'unmapped', String(r.codepage), detail.join(' ').slice(0, 180)],
+        ...(r.offset !== undefined ? { offset: r.offset, length: r.size } : {}),
+      });
+      const safeType = r.type.replace(/[^A-Za-z0-9._-]+/g, '_');
+      const safeName = r.name.replace(/[^A-Za-z0-9._-]+/g, '_');
+      if (r.offset !== undefined) {
+        report.sections.push({
+          name: `resource ${r.type}/${r.name}/${r.language}`,
+          kind: 'resource',
+          offset: r.offset,
+          size: Math.min(r.size, Math.max(0, source.length - r.offset)),
+          details: `${r.type} ${r.name} lang ${r.language} (${safeType}_${safeName}).bin`,
+        });
+      }
+    }
+    report.tables.push({ title: `Resources (${resLeaves.length})`, columns: ['Type', 'Name', 'Language', 'RVA', 'Size', 'Offset', 'Codepage', 'Preview'], rows });
+    report.summary.push({ name: 'Resources', value: `${resLeaves.length} leaf resource(s)` });
+    const manifest = resLeaves.find((r) => r.type === 'manifest');
+    if (manifest?.offset !== undefined) {
+      const m = await readAt(source, manifest.offset, Math.min(manifest.size, 4096));
+      const text = new TextDecoder('utf-8', { fatal: false }).decode(m).replace(/[^\x09\x0a\x0d\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (text) report.notes.push(`Manifest: ${text.slice(0, 260)}`);
+    }
+    if (resLeaves.some((r) => r.type === 'icon' || r.type === 'group-icon')) report.notes.push('Icon resources are present; extract the resource bytes from Containers or Info -> Sections.');
+    if (resLeaves.some((r) => r.type === 'version')) report.notes.push('Version resource present (VS_VERSIONINFO).');
+  }
 
   // TLS, relocations, certificate table.
   const tlsDir = dirs[9];
@@ -278,7 +458,34 @@ export async function parsePeInfo(source: ByteSource): Promise<BinaryReport | un
   const relDir = dirs[5];
   if (relDir && relDir.size) report.summary.push({ name: 'Base relocations', value: `${Math.floor(relDir.size / 8)} blocks/entries, ${hex(relDir.size, 8)} bytes` });
   const certDir = dirs[4];
-  if (certDir && certDir.rva) report.summary.push({ name: 'Certificate table', value: `file offset ${hex(certDir.rva, 8)}, ${certDir.size} bytes`, offset: certDir.rva, length: certDir.size });
+  if (certDir && certDir.rva) {
+    report.summary.push({ name: 'Certificate table', value: `file offset ${hex(certDir.rva, 8)}, ${certDir.size} bytes`, offset: certDir.rva, length: certDir.size });
+    const certRows: InfoTable['rows'] = [];
+    let at = certDir.rva;
+    const end = Math.min(source.length, certDir.rva + certDir.size);
+    let index = 0;
+    while (at + 8 <= end && index < 64) {
+      const h = await readAt(source, at, 8);
+      if (h.length < 8) break;
+      const len = u32(h, 0, true);
+      const rev = u16(h, 4, true);
+      const ctype = u16(h, 6, true);
+      if (len < 8 || at + len > end) {
+        report.notes.push(`Certificate ${index + 1} has an invalid length (${len}).`);
+        break;
+      }
+      const body = await readAt(source, at + 8, Math.min(len - 8, 1024 * 1024));
+      const der = derSummary(body);
+      const typeName = ctype === 1 ? 'X.509' : ctype === 2 ? 'PKCS#7 signed data' : ctype === 3 ? 'reserved' : ctype === 4 ? 'TS stack' : `type ${ctype}`;
+      const text = `OIDs: ${der.oids.slice(0, 14).join(', ') || '(none)'}${der.texts.length ? ` | text: ${der.texts.slice(0, 8).join(' / ')}` : ''}${der.times.length ? ` | time: ${der.times.slice(0, 3).join(', ')}` : ''}`;
+      certRows.push({ cells: [`#${index + 1}`, hex(at, 8), String(len), `${rev}.0`, typeName, text.slice(0, 220)], offset: at, length: len });
+      report.sections.push({ name: `certificate #${index + 1} (${typeName})`, kind: 'certificate', offset: at, size: Math.min(len, Math.max(0, source.length - at)), details: `${typeName} ${len} bytes` });
+      report.notes.push(`Certificate #${index + 1}: ${typeName}, ${len} bytes; ${der.oids.slice(0, 4).join(', ') || 'no OIDs decoded'}${der.texts.length ? `; ${der.texts.slice(0, 2).join(' / ')}` : ''}`);
+      at += (len + 7) & ~7;
+      index++;
+    }
+    if (certRows.length) report.tables.push({ title: `Certificates (${certRows.length})`, columns: ['#', 'Offset', 'Length', 'Revision', 'Type', 'DER summary'], rows: certRows });
+  }
 
   // Overlay and Rich header.
   const overlayOffset = Math.min(source.length, overlayStart);
@@ -297,6 +504,7 @@ export async function parsePeInfo(source: ByteSource): Promise<BinaryReport | un
         report.summary.push(...net.summary);
         report.sections.push(...net.sections);
         report.tables.push(...net.tables);
+        if (net.entries?.length) report.entries = [...(report.entries ?? []), ...net.entries];
         report.notes.push(...net.notes);
         if (net.entryRva !== undefined) {
           const off = rvaToOffset(sections, net.entryRva);

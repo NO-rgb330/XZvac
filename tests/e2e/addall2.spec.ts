@@ -47,6 +47,7 @@ function configSample(): Buffer {
   b[14] = 0xbb; // pair[1].tag
   b.writeUInt32LE(0x11223344, 15); // conditional extra
   b.write('OK', 19, 'ascii'); // 4-byte label
+  b.write('https://example.test/ioc', 40, 'ascii'); // IOC for case-wide strings
   return b;
 }
 
@@ -180,6 +181,13 @@ test('Templates v2, Custom signature v2 and the Case workspace recipe/report flo
   await expect(page.locator('#hx-case-recipe-status')).toContainText('Recipe finished (3 steps)', { timeout: 30_000 });
   await expect(page.locator('#hx-case-recipe-out')).toContainText('SHA-256');
   await expect(page.locator('#hx-case-files')).toContainText('evidence 3');
+
+  // Case-wide analysis scans every case file, dedupes findings and maps IOCs.
+  await page.click('#hx-case-analyze-all');
+  await expect(page.locator('#hx-case-status')).toContainText('Case-wide analysis finished', { timeout: 30_000 });
+  await expect(page.locator('#hx-case-iocs')).toContainText('https://example.test/ioc');
+  await expect(page.locator('#hx-case-files')).toContainText('findings');
+
   await page.click('#hx-case-save');
   await expect(page.locator('#hx-case-status')).toContainText('Saved case Audit.hexcase.json to /home/user.');
   await expect(page.locator('#hx-case-load option', { hasText: 'Audit.hexcase.json' })).not.toHaveCount(0);
@@ -192,6 +200,8 @@ test('Templates v2, Custom signature v2 and the Case workspace recipe/report flo
   expect(html).toContain('<!doctype html>');
   expect(html).toContain('config.bin');
   expect(html).toContain('Primary sample under review');
+  expect(html).toContain('https://example.test/ioc');
+  expect(html).toContain('Indicators of compromise');
   expect(html).not.toContain('<script');
 
   await page.fill('#hx-case-name', 'Temporary');
@@ -217,9 +227,11 @@ test('Disasm analysis panel, annotations export and selectable-range instruction
   const codeA = Uint8Array.from([
     0x55, 0x89, 0xe5,
     0xe8, 0x08, 0x00, 0x00, 0x00, // call 0x08048010
-    0x31, 0xc0, 0x5d, 0xc3,
-    0x90, 0x90, 0x90, 0x90,
-    0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3,
+    0x85, 0xc0,                   // test eax, eax
+    0x74, 0x02,                   // je +2 -> 0x0804800e
+    0x31, 0xc0,                   // xor eax, eax
+    0x5d, 0xc3,                   // pop rbp; ret
+    0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3, // helper at 0x08048010: mov eax, 0x2a; ret
   ]);
   const codeB = codeA.slice();
   codeB[17] = 0x63; // mov eax, 0x63 vs 0x2a
@@ -245,6 +257,16 @@ test('Disasm analysis panel, annotations export and selectable-range instruction
   await expect(page.locator('#hx-dis-funcs')).toContainText('0x08048010');
   await expect(page.locator('#hx-dis-cfg')).toContainText('CFG:');
   await expect(page.locator('#hx-dis-cfg')).toContainText('call');
+  await expect(page.locator('#hx-dis-cfg .hx-dis-gnode').first()).toBeVisible();
+  await expect(page.locator('#hx-dis-cfg .hx-dis-gedge').first()).toBeAttached();
+  await expect(page.locator('#hx-dis-pseudo')).toContainText('Pseudocode / IR');
+  await expect(page.locator('#hx-dis-pseudo')).toContainText('return;');
+
+  // Recursive disassembly follows call/branch targets and refills the listing.
+  await page.click('#hx-dis-recursive');
+  await expect(page.locator('#hx-dis-status')).toContainText('Recursive disassembly from', { timeout: 30_000 });
+  await expect(page.locator('#hx-dis-side')).toBeVisible();
+  await expect(page.locator('#hx-dis-funcs .hx-dis-func').first()).toBeVisible();
 
   // Select the called function and check its call-graph/xref line, then rename it.
   const helper = page.locator('#hx-dis-funcs .hx-dis-func', { hasText: '0x08048010' });
@@ -284,4 +306,21 @@ test('Disasm analysis panel, annotations export and selectable-range instruction
   await expect(page.locator('#hx-diff-instr-status')).toContainText('changed');
   await expect(page.locator('#hx-diff-instr-list tr.hx-diff-instr-row').first()).toBeVisible();
   await expect(page.locator('#hx-diff-instr-list tr.hx-diff-instr-row:not(.hx-diff-instr-same)').first()).toBeVisible();
+
+  // Binary patch export and apply (verifies old bytes and saves as a new VFS file).
+  const patchWait = page.waitForEvent('download');
+  await page.click('#hx-diff-export-patch');
+  const patchDl = await patchWait;
+  expect(patchDl.suggestedFilename()).toBe('dis-a.bin.to.dis-b.bin.hexpatch.json');
+  const patchText = readFileSync((await patchDl.path())!, 'utf8');
+  const patch = JSON.parse(patchText);
+  expect(patch.format).toBe('xzvac-hex-patch');
+  expect(patch.version).toBe(1);
+  expect(patch.fileSize).toBe(0x80 + 22);
+  expect(patch.hunks.length).toBeGreaterThanOrEqual(1);
+  await page.locator('#hx-diff-patch-file').setInputFiles({ name: 'dis.patch.json', mimeType: 'application/json', buffer: Buffer.from(patchText) });
+  await expect(page.locator('#hx-diff-status')).toContainText('Applied', { timeout: 20_000 });
+  await expect(page.locator('#hx-diff-status')).toContainText('/home/user/dis-a.patched');
+  await page.click('#tab-btn-cmd');
+  expect(await runOut(page, 'dir dis-a.patched')).toContain('dis-a.patched');
 });

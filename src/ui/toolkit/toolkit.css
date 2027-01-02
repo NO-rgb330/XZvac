@@ -13,3 +13,14 @@
 .tk-body .hx-tpl-out { max-height: 46vh; }
 .tk-picker { z-index: 40; }
 .tk-empty { color: #8f8f8f; padding: 14px 6px; }
+.tk-map { display: flex; flex-direction: column; gap: 6px; }
+.tk-map-canvas { width: 100%; height: auto; max-height: 140px; border: 1px solid #2a2a2a; background: #080808; cursor: crosshair; image-rendering: pixelated; }
+.tk-map-legend { display: flex; flex-wrap: wrap; gap: 10px; color: #9a9a9a; font-size: 13px; }
+.tk-map-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.tk-map-swatch { display: inline-block; width: 10px; height: 10px; border: 1px solid #444444; }
+.tk-map-swatch.tk-map-heat { background: linear-gradient(90deg, #142b4e, #1bb48c, #e0a03c, #dc3c3c); }
+.tk-map-regions { display: flex; flex-direction: column; gap: 2px; max-height: 42vh; overflow: auto; border: 1px solid #1e1e1e; background: #080808; padding: 3px; }
+.tk-map-row { display: flex; align-items: baseline; gap: 6px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid #141414; background: transparent; color: #cfcfcf; font: 13px/1.3 var(--vga); padding: 3px 5px; cursor: pointer; overflow: hidden; white-space: nowrap; }
+.tk-map-row:hover { background: #162033; color: #ffffff; }
+.tk-map-row .hx-meta { overflow: hidden; text-overflow: ellipsis; }
+.tk-map-dot { flex: none; width: 8px; height: 8px; border: 1px solid #444444; }

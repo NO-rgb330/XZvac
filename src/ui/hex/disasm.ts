@@ -17,7 +17,10 @@ import {
   disasmToText,
   guessFunctionLabels,
   isDisasmArch,
+  pseudoCode,
+  recursiveDisassemble,
   type CodeAnalysis,
+  type CodeXref,
   type DisasmArch,
   type DisasmDetection,
   type DisasmInstruction,
@@ -59,6 +62,7 @@ const HTML = `
   </div>
   <div class="hx-tools-row">
     <button id="hx-dis-analyze" class="hx-btn hx-primary" type="button" title="Decode up to 16 KB from the selection/cursor and build functions, CFG and xrefs">Analyze functions</button>
+    <button id="hx-dis-recursive" class="hx-btn" type="button" title="Follow direct calls and branch targets recursively (bounded)">Recursive</button>
     <input id="hx-dis-symbols-file" type="file" accept=".json,application/json" hidden>
     <button id="hx-dis-import-symbols" class="hx-btn" type="button" title="Import a JSON symbol map or annotations file">Import symbols</button>
     <button id="hx-dis-export-ann" class="hx-btn" type="button" title="Download labels, comments and function starts as JSON">Export annotations</button>
@@ -90,6 +94,8 @@ const HTML = `
       </div>
       <div id="hx-dis-funcs" class="hx-dis-funcs"></div>
       <div id="hx-dis-cfg" class="hx-dis-cfg"></div>
+      <div id="hx-dis-pseudo" class="hx-dis-pseudo"></div>
+      <input id="hx-dis-xref-filter" class="hx-goto hx-dis-xref-filter" type="text" placeholder="Filter xrefs (call, jump, data, string, address)..." spellcheck="false" autocomplete="off" aria-label="Filter cross-references">
       <div id="hx-dis-xrefs" class="hx-dis-xrefs"></div>
     </aside>
   </div>
@@ -138,7 +144,10 @@ class Disasm implements HexDisasm {
   private readonly sideEl: HTMLElement;
   private readonly funcsEl: HTMLElement;
   private readonly cfgEl: HTMLElement;
+  private readonly pseudoEl: HTMLElement;
+  private readonly xrefFilter: HTMLInputElement;
   private readonly xrefsEl: HTMLElement;
+  private xrefFilterText = '';
   private readonly annLabel: HTMLInputElement;
   private readonly annComment: HTMLInputElement;
   private readonly annCount: HTMLElement;
@@ -179,6 +188,8 @@ class Disasm implements HexDisasm {
     this.sideEl = q('hx-dis-side');
     this.funcsEl = q('hx-dis-funcs');
     this.cfgEl = q('hx-dis-cfg');
+    this.pseudoEl = q('hx-dis-pseudo');
+    this.xrefFilter = q<HTMLInputElement>('hx-dis-xref-filter');
     this.xrefsEl = q('hx-dis-xrefs');
     this.annLabel = q<HTMLInputElement>('hx-dis-ann-label');
     this.annComment = q<HTMLInputElement>('hx-dis-ann-comment');
@@ -198,6 +209,13 @@ class Disasm implements HexDisasm {
     this.exportTextBtn.addEventListener('click', () => this.exportListing('text'));
     this.exportJsonBtn.addEventListener('click', () => this.exportListing('json'));
     this.analyzeBtn.addEventListener('click', () => void this.runAnalysis());
+    q('hx-dis-recursive').addEventListener('click', () => void this.runRecursive());
+    this.xrefFilter.addEventListener('input', () => {
+      this.xrefFilterText = this.xrefFilter.value.trim().toLowerCase();
+      const a = this.analysis;
+      const f = a?.functions.find((x) => x.id === this.selectedFunction);
+      if (a && f) this.renderXrefs(a, f);
+    });
     q('hx-dis-ann-set').addEventListener('click', () => this.setAnnotationLabel());
     q('hx-dis-ann-comment-set').addEventListener('click', () => this.setAnnotationComment());
     q('hx-dis-ann-fn').addEventListener('click', () => this.defineFunction());
@@ -217,6 +235,13 @@ class Disasm implements HexDisasm {
     const goto = (e: Event): void => {
       const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-goto-addr]');
       if (!btn) return;
+      if (btn.dataset.gotoOff !== undefined && btn.dataset.gotoOff !== '') {
+        const off = Number(btn.dataset.gotoOff);
+        if (Number.isFinite(off)) {
+          this.jumpToOffset(off);
+          return;
+        }
+      }
       const addr = Number(btn.dataset.gotoAddr);
       if (Number.isFinite(addr)) this.jumpToAddress(addr);
     };
@@ -239,6 +264,9 @@ class Disasm implements HexDisasm {
         this.selectedAddress = addr;
         this.annLabel.value = this.currentLabel(addr) ?? '';
         this.annComment.value = this.annotations.comments[this.hexKey(addr)] ?? '';
+        const a = this.analysis;
+        const f = a?.functions.find((x) => x.id === this.selectedFunction);
+        if (a && f) this.renderXrefs(a, f);
       }
     });
     this.wrap.addEventListener('scroll', () => {
@@ -329,6 +357,7 @@ class Disasm implements HexDisasm {
     this.sideEl.hidden = true;
     this.funcsEl.replaceChildren();
     this.cfgEl.replaceChildren();
+    this.pseudoEl.replaceChildren();
     this.xrefsEl.replaceChildren();
     this.annLabel.value = '';
     this.annComment.value = '';
@@ -440,9 +469,11 @@ class Disasm implements HexDisasm {
     this.labels.clear();
     this.analysis = undefined;
     this.selectedFunction = -1;
+    this.selectedAddress = undefined;
     this.sideEl.hidden = true;
     this.funcsEl.replaceChildren();
     this.cfgEl.replaceChildren();
+    this.pseudoEl.replaceChildren();
     this.xrefsEl.replaceChildren();
     this.exportTextBtn.disabled = true;
     this.exportJsonBtn.disabled = true;
@@ -781,11 +812,91 @@ class Disasm implements HexDisasm {
     }
   }
 
+  private async runRecursive(): Promise<void> {
+    const f = this.host.getFile();
+    if (!f) {
+      this.setStatus('Open a file first.', true);
+      return;
+    }
+    const arch = optionValue(this.archSel);
+    if (!arch) {
+      this.setStatus('Choose an architecture first (or let the header preselect one).', true);
+      return;
+    }
+    if (this.loading) return;
+    this.loading = true;
+    const seq = ++this.seq;
+    try {
+      const cur = this.host.getCursor();
+      const sel = cur.selection;
+      const start = Math.max(0, Math.min(sel ? sel.start : cur.offset, Math.max(0, f.length - 1)));
+      const map = this.host.getAddressMap();
+      const startAddress = addressOf(map, start) ?? start;
+      this.setStatus(`Recursively following calls and branches from offset 0x${formatOffset(start, offsetDigits(f.length))}...`);
+      const api = this.ensureWorker();
+      const res = await recursiveDisassemble({
+        startAddress,
+        ...(map ? { map } : {}),
+        fileLength: f.length,
+        read: (a, b) => f.source.read(a, b),
+        decode: (bytes, address) => api.disassemble({ bytes, arch, address }),
+        cancelled: () => seq !== this.seq,
+      });
+      if (seq !== this.seq) return;
+      if (!res.instructions.length) {
+        this.setStatus('Recursive disassembly found no instructions at this offset.', true);
+        return;
+      }
+      const firstOffset = res.instructions[0]!.offset;
+      const failed = res.instructions.filter((x) => x.invalid).length;
+      const state: ListingState = {
+        arch,
+        startOffset: firstOffset,
+        regionEnd: f.length,
+        nextOffset: f.length,
+        instructions: res.instructions,
+        decodedBytes: res.bytesRead,
+        failedBytes: failed,
+        truncated: res.truncated,
+      };
+      this.listing = state;
+      this.rowsEl.replaceChildren();
+      this.emptyEl.hidden = true;
+      this.showWarn('');
+      this.exportTextBtn.disabled = false;
+      this.exportJsonBtn.disabled = false;
+      this.renderRows(res.instructions, state);
+      this.updateLabels();
+      this.updateStatus(f.length);
+      this.wrap.scrollTop = 0;
+      const a = await this.buildAnalysis(true);
+      if (seq !== this.seq) return;
+      this.analysis = a;
+      this.sideEl.hidden = !a;
+      this.selectedFunction = a && a.functions.length ? 0 : -1;
+      if (a && a.functions.length) {
+        const fn = a.functions[0]!;
+        this.selectedAddress = fn.address;
+        this.annLabel.value = this.currentLabel(fn.address) ?? fn.name;
+        this.annComment.value = this.annotations.comments[this.hexKey(fn.address)] ?? '';
+      }
+      this.renderAnalysis();
+      this.setStatus(
+        `Recursive disassembly from 0x${formatOffset(start, offsetDigits(f.length))}: ${res.instructions.length.toLocaleString('en-US')} instructions in ${res.blocks} block${res.blocks === 1 ? '' : 's'}${res.truncated ? ' (limit reached)' : ''}${res.cancelled ? ' (cancelled)' : ''}, ${res.bytesRead.toLocaleString('en-US')} bytes read.`,
+      );
+    } catch (e) {
+      if (seq === this.seq) this.setStatus(`Recursive disassembly failed: ${(e as Error)?.message ?? String(e)}`, true);
+    } finally {
+      if (seq === this.seq) this.loading = false;
+    }
+  }
+
   private renderAnalysis(): void {
     const a = this.analysis;
     if (!a) {
       this.funcsEl.replaceChildren();
       this.cfgEl.replaceChildren();
+      this.pseudoEl.replaceChildren();
       this.xrefsEl.replaceChildren();
       return;
     }
@@ -816,6 +927,7 @@ class Disasm implements HexDisasm {
       this.funcsEl.append(note);
     }
     this.cfgEl.replaceChildren();
+    this.pseudoEl.replaceChildren();
     this.xrefsEl.replaceChildren();
     const func = a.functions.find((f) => f.id === this.selectedFunction);
     if (!func) return;
@@ -829,6 +941,8 @@ class Disasm implements HexDisasm {
     const calleeNames = func.callees.map((c) => `${this.labelMap().get(c) ?? formatAddress(c)} @ ${formatAddress(c)}`);
     graph.textContent = `Callers: ${callerNames.join(', ') || 'none'} | Callees: ${calleeNames.join(', ') || 'none'}`;
     this.cfgEl.append(graph);
+    const graphView = this.buildCfgGraph(func, a);
+    if (graphView) this.cfgEl.append(graphView);
     const blocks = func.blockIds.map((id) => a.blocks[id]!).filter(Boolean).slice(0, 120);
     let lines = 0;
     for (const b of blocks) {
@@ -855,25 +969,151 @@ class Disasm implements HexDisasm {
         break;
       }
     }
-    const xrHead = document.createElement('div');
-    xrHead.className = 'hx-tools-sec';
-    xrHead.textContent = `Cross-references at ${formatAddress(func.address)}`;
-    this.xrefsEl.append(xrHead);
-    const xrs = a.xrefs.filter((x) => x.to === func.address || x.from === func.address).slice(0, 200);
-    if (!xrs.length) {
-      const p = document.createElement('div');
-      p.className = 'hx-meta';
-      p.textContent = 'No xrefs recorded at this address.';
-      this.xrefsEl.append(p);
+    const psHead = document.createElement('div');
+    psHead.className = 'hx-tools-sec';
+    psHead.textContent = 'Pseudocode / IR';
+    const psPre = document.createElement('pre');
+    psPre.className = 'hx-dis-pseudo-pre';
+    psPre.textContent = pseudoCode(func, a, this.labelMap());
+    this.pseudoEl.append(psHead, psPre);
+    this.renderXrefs(a, func);
+  }
+
+  private buildCfgGraph(func: FunctionInfo, a: CodeAnalysis): HTMLElement | undefined {
+    const blocks = func.blockIds.map((id) => a.blocks[id]).filter((b): b is NonNullable<typeof b> => !!b).slice(0, 80);
+    if (!blocks.length) return undefined;
+    const ids = new Set(blocks.map((b) => b.id));
+    const col = new Map<number, number>();
+    const rowInCol = new Map<number, number>();
+    const queue: Array<{ id: number; depth: number }> = [];
+    const first = blocks.find((b) => b.startAddress === func.address) ?? blocks[0]!;
+    queue.push({ id: first.id, depth: 0 });
+    col.set(first.id, 0);
+    const maxDepth = 8;
+    while (queue.length) {
+      const cur = queue.shift()!;
+      const b = a.blocks[cur.id];
+      if (!b) continue;
+      for (const sid of b.successors) {
+        if (!ids.has(sid) || col.has(sid)) continue;
+        const nextDepth = Math.min(maxDepth, cur.depth + 1);
+        col.set(sid, nextDepth);
+        queue.push({ id: sid, depth: nextDepth });
+      }
     }
-    for (const x of xrs) {
+    let maxCol = 0;
+    for (const b of blocks) {
+      if (!col.has(b.id)) col.set(b.id, 0);
+      maxCol = Math.max(maxCol, col.get(b.id)!);
+    }
+    const colCounts = new Map<number, number>();
+    for (const b of blocks) {
+      const c = col.get(b.id)!;
+      const r = colCounts.get(c) ?? 0;
+      rowInCol.set(b.id, r);
+      colCounts.set(c, r + 1);
+    }
+    const maxRows = Math.max(1, ...colCounts.values());
+    const nodeW = 168;
+    const nodeH = 30;
+    const colW = 220;
+    const rowH = 42;
+    const width = (maxCol + 1) * colW + 12;
+    const height = maxRows * rowH + 16;
+    const wrap = document.createElement('div');
+    wrap.className = 'hx-dis-graph';
+    const inner = document.createElement('div');
+    inner.className = 'hx-dis-graph-inner';
+    inner.style.width = `${width}px`;
+    inner.style.height = `${height}px`;
+    const pos = (id: number): { x: number; y: number } => {
+      const c = col.get(id) ?? 0;
+      const r = rowInCol.get(id) ?? 0;
+      return { x: 10 + c * colW, y: 8 + r * rowH };
+    };
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'hx-dis-gsvg');
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    for (const b of blocks) {
+      const from = pos(b.id);
+      for (const sid of b.successors) {
+        if (!ids.has(sid)) continue;
+        const to = pos(sid);
+        const x1 = from.x + nodeW;
+        const y1 = from.y + nodeH / 2;
+        const x2 = to.x;
+        const y2 = to.y + nodeH / 2;
+        const line = document.createElementNS(NS, 'path');
+        const d = x2 >= x1
+          ? `M ${x1} ${y1} C ${x1 + 24} ${y1}, ${x2 - 24} ${y2}, ${x2} ${y2}`
+          : `M ${x1} ${y1} C ${x1 + 24} ${y1}, ${x2 - 24} ${y2}, ${x2} ${y2}`;
+        line.setAttribute('d', d);
+        line.setAttribute('class', 'hx-dis-gedge');
+        svg.append(line);
+      }
+    }
+    inner.append(svg);
+    for (const b of blocks) {
+      const p = pos(b.id);
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'hx-dis-xref';
-      btn.dataset.gotoAddr = String(x.kind === 'call' || x.kind === 'jump' ? x.to : x.from);
-      btn.title = 'Jump to the related address';
-      btn.textContent = `${x.kind.padEnd(5)} ${formatAddress(x.from)} -> ${formatAddress(x.to)}  ${x.text}`;
-      this.xrefsEl.append(btn);
+      btn.className = 'hx-dis-gnode';
+      btn.dataset.gotoAddr = String(b.startAddress);
+      btn.style.left = `${p.x}px`;
+      btn.style.top = `${p.y}px`;
+      btn.style.width = `${nodeW}px`;
+      btn.style.height = `${nodeH}px`;
+      const last = b.instructions[b.instructions.length - 1];
+      btn.title = `L_${formatAddress(b.startAddress)} - ${b.instructions.length} instructions${last ? `, ends ${last.mnemonic}` : ''}`;
+      btn.textContent = `L_${formatAddress(b.startAddress)} (${b.instructions.length})`;
+      inner.append(btn);
+    }
+    wrap.append(inner);
+    return wrap;
+  }
+
+  private renderXrefs(a: CodeAnalysis, func: FunctionInfo): void {
+    this.xrefsEl.replaceChildren();
+    const focus = this.selectedAddress ?? func.address;
+    const needle = this.xrefFilterText;
+    const match = (x: { kind: string; from: number; to: number; text: string }): boolean => {
+      if (!needle) return true;
+      return `${x.kind} ${formatAddress(x.from)} ${formatAddress(x.to)} ${x.text}`.toLowerCase().includes(needle);
+    };
+    const incoming = a.xrefs.filter((x) => x.to === focus && match(x)).slice(0, 200);
+    const outgoing = a.xrefs.filter((x) => x.from === focus && match(x)).slice(0, 200);
+    const allAtFunc = focus !== func.address ? a.xrefs.filter((x) => (x.to === func.address || x.from === func.address) && !incoming.includes(x) && !outgoing.includes(x) && match(x)).slice(0, 100) : [];
+    const xrHead = document.createElement('div');
+    xrHead.className = 'hx-tools-sec';
+    xrHead.textContent = `Cross-references at ${formatAddress(focus)} (in ${incoming.length}, out ${outgoing.length}${allAtFunc.length ? `, function ${allAtFunc.length}` : ''})`;
+    this.xrefsEl.append(xrHead);
+    const addGroup = (label: string, xs: CodeXref[]): void => {
+      if (!xs.length) return;
+      const g = document.createElement('div');
+      g.className = 'hx-meta';
+      g.textContent = label;
+      this.xrefsEl.append(g);
+      for (const x of xs) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'hx-dis-xref';
+        btn.dataset.gotoAddr = String(x.kind === 'call' || x.kind === 'jump' ? x.to : x.from);
+        if (x.offsetTo !== undefined) btn.dataset.offsetTo = String(x.offsetTo);
+        btn.title = 'Jump to the related instruction';
+        btn.textContent = `${x.kind.padEnd(5)} ${formatAddress(x.from)} -> ${formatAddress(x.to)}  ${x.text}`;
+        this.xrefsEl.append(btn);
+      }
+    };
+    addGroup('Incoming', incoming);
+    addGroup('Outgoing', outgoing);
+    if (allAtFunc.length) addGroup(`Function ${func.name}`, allAtFunc);
+    if (!incoming.length && !outgoing.length && !allAtFunc.length) {
+      const p = document.createElement('div');
+      p.className = 'hx-meta';
+      p.textContent = needle ? 'No xrefs match the filter.' : 'No xrefs recorded at this address.';
+      this.xrefsEl.append(p);
     }
   }
 
@@ -901,6 +1141,36 @@ class Disasm implements HexDisasm {
     this.scrollToAddress(addr);
     const row = this.rowsEl.querySelector(`tr.hx-dis-row[data-addr="${addr}"]`);
     if (!row) this.followTarget(addr);
+    const a = this.analysis;
+    const f = a?.functions.find((x) => x.id === this.selectedFunction);
+    if (a && f) this.renderXrefs(a, f);
+  }
+
+  private jumpToOffset(offset: number): void {
+    const f = this.host.getFile();
+    const l = this.listing;
+    if (!f || !l) return;
+    if (offset < 0 || offset >= f.length) {
+      this.setStatus(`Offset 0x${offset.toString(16).toUpperCase()} is outside the file.`, true);
+      return;
+    }
+    const row = this.rowsEl.querySelector<HTMLElement>(`tr.hx-dis-row[data-off="${offset}"]`);
+    if (row) {
+      const addr = Number(row.dataset.addr);
+      if (Number.isFinite(addr)) this.selectedAddress = addr;
+      row.scrollIntoView({ block: 'center' });
+      this.annLabel.value = this.currentLabel(addr) ?? '';
+      this.annComment.value = this.annotations.comments[this.hexKey(addr)] ?? '';
+      const a = this.analysis;
+      const fn = a?.functions.find((x) => x.id === this.selectedFunction);
+      if (a && fn) this.renderXrefs(a, fn);
+      return;
+    }
+    this.history.push({ offset: l.startOffset, regionEnd: l.regionEnd, arch: l.arch });
+    this.updateBackButton();
+    void this.runAt(offset, f.length, true).then(() => {
+      if (this.listing) this.setStatus(`${this.statusEl.textContent} - jumped to offset 0x${formatOffset(offset!, offsetDigits(f.length))}`);
+    });
   }
 
   private async rebuildAnalysis(selectAddress?: number): Promise<void> {

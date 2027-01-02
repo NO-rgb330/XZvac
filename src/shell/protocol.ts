@@ -425,6 +425,10 @@ export type TabSaveBinary =
   | { ok: true; path: string; name: string; size: number }
   | { ok: false; error: string };
 
+export type TabSaveBatch =
+  | { ok: true; path: string; saved: number; skipped: number; errors: string[] }
+  | { ok: false; error: string };
+
 export interface TabSnapshotInfo {
   id: string;
   message: string;
@@ -587,6 +591,8 @@ export interface CoreApi {
   tabSaveBinary(path: string, blob: Blob): Promise<TabSaveBinary>;
   /** Save a Blob as a new file in the home folder (or dirPath) without touching the original. */
   tabSaveBinaryAs(dirPath: string | undefined, name: string, blob: Blob): Promise<TabSaveBinary>;
+  /** Save several extracted files into a new (or unique) folder under /home/user. */
+  tabSaveBinaryBatch(folderName: string, files: Array<{ name: string; blob: Blob }>): Promise<TabSaveBatch>;
   tabSummary(baseSnapshotId?: string): Promise<TabSummaryResult>;
   tabCommit(message: string, scope?: string): Promise<TabCommitResult>;
   tabRestore(snapshotId: string, target?: string): Promise<TabRestoreResult>;

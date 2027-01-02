@@ -6,6 +6,8 @@ export interface InfoHost {
   root: HTMLElement;
   getFile(): { name: string; length: number; source: ByteSource } | undefined;
   jumpTo(offset: number, length?: number): void;
+  /** Optional cross-link: open the offset in the Disassembly view (Toolkit tab). */
+  showDisasm?(offset: number): void;
 }
 
 export interface HexInfo {
@@ -134,10 +136,16 @@ export function createInfo(host: InfoHost): HexInfo {
       for (let i = 0; i < limit; i++) {
         const row = t.rows[i]!;
         const tr = el('tr');
+        const symbolTable = /^(?:Symbols|Exports|Imports)\b/i.test(t.title);
         if (row.offset !== undefined) {
           tr.classList.add('hx-info-jump');
-          tr.title = 'Jump to offset 0x' + row.offset.toString(16).toUpperCase();
-          tr.addEventListener('click', () => host.jumpTo(row.offset!, row.length));
+          tr.title = symbolTable && host.showDisasm
+            ? `Jump to 0x${row.offset.toString(16).toUpperCase()} in Disassembly`
+            : 'Jump to offset 0x' + row.offset.toString(16).toUpperCase();
+          tr.addEventListener('click', () => {
+            if (symbolTable && host.showDisasm) host.showDisasm(row.offset!);
+            else host.jumpTo(row.offset!, row.length);
+          });
         }
         for (const cell of row.cells) tr.append(el('td', undefined, cell));
         tbody.append(tr);

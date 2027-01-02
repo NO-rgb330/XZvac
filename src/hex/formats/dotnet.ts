@@ -1,6 +1,6 @@
 /** Optional bounded .NET (CLI) metadata reader: CLR header, BSJB root, streams and common tables. */
 import type { ByteSource } from '../source';
-import { hex, u16, u32, u64, type InfoField, type InfoSection, type InfoTable } from './core';
+import { hex, u16, u32, u64, type InfoEntry, type InfoField, type InfoSection, type InfoTable } from './core';
 import { readAt } from './core';
 
 export interface DotNetSection {
@@ -16,6 +16,7 @@ export interface DotNetResult {
   summary: InfoField[];
   sections: InfoSection[];
   tables: InfoTable[];
+  entries?: InfoEntry[];
   notes: string[];
   entryToken?: number;
   entryRva?: number;
@@ -438,6 +439,8 @@ export async function parseDotNetMetadata(
   const md = rowReader(6);
   const tdRows: InfoTable['rows'] = [];
   const methodRows: InfoTable['rows'] = [];
+  const treeEntries: InfoEntry[] = [];
+  const methodDefs: Array<{ owner: string; name: string; rva: number; offset: number; token: number; metaOffset: number }> = [];
   const tdSize = sizes[2]!;
   const tdPosName = 4;
   const tdPosNs = 4 + s;
@@ -458,11 +461,14 @@ export async function parseDotNetMetadata(
       const end = i + 1 < totalTd ? listStart(i + 1) : rowCounts[6]! + 1;
       const mCount = Math.max(0, Math.min(end, rowCounts[6]! + 1) - start);
       const modifiers = flags & 0x7 ? ['NotPublic', 'Public', 'NestedPublic', 'NestedPrivate', 'NestedFamily', 'NestedAssembly', 'NestedFamANDAssem', 'NestedFamORAssem'][flags & 0x7]! : '';
+      const owner = ns ? `${ns}.${name}` : name;
+      const typeMetaOff = metaOff + (tableStream.offset + tableOffsets[2]! + i * tdSize);
       tdRows.push({
-        cells: [ns ? `${ns}.${name}` : name, modifiers, hex(flags, 8), String(mCount)],
-        offset: metaOff + (tableStream.offset + tableOffsets[2]! + i * tdSize),
+        cells: [owner, modifiers, hex(flags, 8), String(mCount)],
+        offset: typeMetaOff,
         length: tdSize,
       });
+      treeEntries.push({ path: owner, kind: 'node', offset: typeMetaOff, size: tdSize, details: `${modifiers || 'type'} - ${mCount} method(s)`, depth: 0 });
       if (md && mCount > 0) {
         for (let m = start; m < Math.min(end, rowCounts[6]! + 1) && methodRows.length < MAX_METHODS; m++) {
           const mv = md.row(m - 1);
@@ -476,10 +482,22 @@ export async function parseDotNetMetadata(
           const vbit = mflags & 0x40 ? ' virtual' : '';
           const code = impl & 0x3 ? ' [native/runtime]' : '';
           const moff = rva ? rvaToOff(sections, rva) : undefined;
+          const methodMetaOff = metaOff + (tableStream.offset + tableOffsets[6]! + (m - 1) * sizes[6]!);
           methodRows.push({
-            cells: [`${ns ? `${ns}.${name}` : name}::${mname}`, hex(rva, 8), `${memberAccess}${staticBit}${vbit}${absBit}${code}`, hex(mflags, 4)],
+            cells: [`${owner}::${mname}`, hex(rva, 8), `${memberAccess}${staticBit}${vbit}${absBit}${code}`, hex(mflags, 4)],
             ...(moff !== undefined ? { offset: moff, length: 1 } : {}),
           });
+          treeEntries.push({
+            path: `${owner}::${mname}`,
+            kind: 'symbol',
+            offset: moff ?? methodMetaOff,
+            size: 1,
+            details: `method token 0x${(0x06000000 + m - 1).toString(16).toUpperCase().padStart(8, '0')} RVA ${hex(rva, 8)} ${memberAccess}${staticBit}${vbit}${absBit}${code}`,
+            depth: 1,
+          });
+          if (moff !== undefined && methodDefs.length < 300) {
+            methodDefs.push({ owner, name: mname, rva, offset: moff, token: 0x06000000 + m - 1, metaOffset: methodMetaOff });
+          }
         }
       }
     }
@@ -498,6 +516,34 @@ export async function parseDotNetMetadata(
       rows: methodRows,
     });
   }
+
+  // Lightweight IL disassembly for methods with a mapped RVA (decoder loaded on demand).
+  const ilRows: InfoTable['rows'] = [];
+  const { decodeIlMethod } = methodDefs.length ? await import('./il') : { decodeIlMethod: undefined };
+  let ilMethods = 0;
+  if (decodeIlMethod) for (const def of methodDefs) {
+    if (ilRows.length >= 4000 || ilMethods >= 200) break;
+    try {
+      const il = await decodeIlMethod(source, def.offset, 160);
+      if (!il?.instructions.length) continue;
+      ilMethods++;
+      for (const ins of il.instructions) {
+        if (ilRows.length >= 4000) break;
+        ilRows.push({
+          cells: [`${def.owner}::${def.name}`, hex(ins.fileOffset, 8), `IL_${ins.offset.toString(16).toUpperCase().padStart(4, '0')}  ${ins.name}${ins.operand ? ` ${ins.operand}` : ''}`],
+          offset: ins.fileOffset,
+          length: ins.size,
+        });
+      }
+    } catch {
+      /* malformed method body: skip */
+    }
+  }
+  if (ilRows.length) {
+    tables.push({ title: `IL disassembly (${ilRows.length} instructions from ${ilMethods} method(s))`, columns: ['Method', 'File offset', 'IL'], rows: ilRows });
+    notes.push(`Decoded IL for ${ilMethods} method(s) (first ${ilRows.length} instructions shown).`);
+  }
+  if (treeEntries.length) dotnet.entries = treeEntries;
 
   // Manifest resources.
   const res = rowReader(40);

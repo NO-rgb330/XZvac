@@ -2193,3 +2193,69 @@ standalone script-free HTML Hex diff report. Still on the table:
   fully offline fresh starts.
 - **Real-tool validation:** compare Tier 2 parsers with `mksquashfs`, `mkimage`, real gzip/xz
   and vendor Android/ESP images where the tools become available (not installed on this machine).
+
+## v1.1.0: add-everything Toolkit and platform pass
+
+- **Container extraction and recovery:** `src/hex/containers.ts` adds regular-file extraction
+  for CramFS (directory walk with bounded zlib block decompression and stored blocks), marks
+  bounded UBI/UBIFS/JFFS2 recovery entries extractable as exact raw slices, and detects PE
+  images so sections/resources/certificates can be recovered. The Containers page adds
+  **Extract all** (saves every extractable entry into a fresh `recovered-<name>` folder under
+  `/home/user`, unique names, 1000 files / 128 MB limit) and **String refs** (extracts a raw
+  entry, scans printable strings and pointer xrefs, jumps to the referencing offset).
+- **Batch save API:** `CoreApi.tabSaveBinaryBatch` (`src/shell/tabs-core.ts`) creates a unique
+  folder with `vfs.mkdirs`, sanitizes entry names, dedupes collisions and reports saved/skipped
+  counts. No existing budget was raised.
+- **Binary diff patches:** `src/hex/diff-patch.ts` builds `xzvac-hex-patch` v1 files from
+  aligned/same-offset diff changes and applies them only after verifying every old byte;
+  length-changing hunks are supported by writing ascending offsets. Diff UI adds **Export
+  patch** and **Apply patch** (saves the patched copy as a new VFS file without touching A).
+- **Disassembly depth:** `src/hex/disasm/recursive.ts` performs bounded recursive disassembly
+  following direct call/branch targets; `analysis.ts` adds branch/call/return classifiers and
+  a stack-style pseudocode/IR renderer. The Disasm UI adds a **Recursive** action, an SVG
+  control-flow graph built from basic blocks and successors (clickable nodes), a pseudocode/IR
+  panel, and grouped/filterable incoming/outgoing/function xrefs with jump-to-offset.
+- **PE/.NET/WASM/DEX depth:** PE parsing adds a recursive resource tree (manifest/version
+  preview, section data), certificate table summaries (DER OID/text/time) and merges .NET
+  entries; `.NET` builds a type/method tree and decodes IL method bodies; WASM code sections
+  decode function bodies; DEX class_data/code_item decodes Dalvik instructions. The three
+  decoder modules (`il.ts`, `wasm-disasm.ts`, `dex-disasm.ts`) are excluded from
+  `xz-hex-formats` and loaded via dynamic `import()` so existing chunk guards stay green.
+  Info symbol/export/import rows with offsets can jump to Disasm in Toolkit hosts.
+- **Firmware Map:** new Toolkit page `map` (`src/ui/toolkit/map.ts`) renders an entropy heat
+  strip with region overlays from the Info report and a clickable region list; the Toolkit
+  now has eight pages (`info, containers, templates, map, analyze, disasm, diff, case`).
+- **Case workspace:** `xzvac-hex-case` v1 stays the on-disk format; new optional `iocs`
+  (urls/ips/hashes/emails) and history fields are additive. **Analyze all files** scans every
+  case file, dedupes findings by type/offset/length keeping highest confidence, extracts and
+  merges IOCs. Named recipe libraries use `xzvac-hex-recipes` v1 at
+  `/home/user/hex-recipes.json` with strict validation/import/export; recipes run on the open
+  file, all case files or a folder with progress and Cancel, and export recipe JSON/HTML
+  reports. Cases can be saved encrypted as `xzvac-hex-case-encrypted` v1 (PBKDF2-SHA256,
+  60,000 iterations, AES-GCM 256, base64 salt/IV/ciphertext, WebCrypto only); wrong passwords
+  fail cleanly and plain saves keep the exact `.hexcase.json` format.
+- **Summariser and review exports:** the prompt drawer adds unified / side-by-side / word-diff
+  display modes, `.patch` export over all changed text files, a standalone script-free HTML
+  review report (all content escaped, no `<script>`), and multi-part prompt splitting
+  (`src/engine/parts.ts`, numbered parts with Prev/Next). `summary` gains `--json`,
+  `--markdown`/`--md` and `--out <file>` (saves the report under `/home/user`); unknown options
+  are rejected. The CLI guide keeps its existing 15 KB budget.
+- **Platform polish:** `settings export [file]` / `settings import [file]` use a strict
+  `xzvac-workspace-settings` v1 bundle (allowlisted settings, aliases, disabled commands,
+  keybindings, recipe library). Bundle logic lives in lazy `cmd-settings-bundle` so
+  `core.worker` returns to 39.4 KB. The new command palette (`Ctrl+Shift+P`) searches tabs,
+  Toolkit pages, commands and files; `Alt+1..6` switch tabs and `Alt+Shift+1..8` open Toolkit
+  pages. A new parser fuzz suite mutates/truncates every container/format fixture and checks
+  absurd-size rejection and bounded row counts.
+- **Docs:** README, COMMANDS and the in-app Hex guide describe the new actions, formats and
+  shortcuts (the core guide chunk was left under its existing 15 KB guard).
+- **Verification:** unit suite **437 tests / 40 files** passes (new
+  `hex-toolkit-v110.test.ts` and `hex-parser-fuzz.test.ts`, extended `hex-formats.test.ts`).
+  TypeScript, build and size guard pass with no existing budget raised: `index` 128.7/130 KB,
+  `core.worker` 39.4/40, `verify.worker` 19.8/20, `cmd-hex-tab` 14.3/15, `cmd-guide` 14.9/15,
+  `xz-signatures` 13.5-13.6/15, `xz-hex-formats` 23.5/25, `xz-hex-containers-core` 8.2/20,
+  `xz-hex-containers` 4.0/15, `xz-hex-case` 8.5/20, `xz-hex-info` 2.2/15, `xz-toolkit` 8.5/15,
+  `xz-hex-custom-sig` 4.4/10, `index.html` 5.9/8; new lazy chunks `cmd-il` 2.3,
+  `cmd-wasm-disasm` 1.4, `cmd-dex-disasm` 2.0 and `cmd-settings-bundle` 2.5 KB (all <= 15).
+  E2E: **88 Playwright tests across 24 specs** passed in two grouped runs (including the new
+  `v110.spec.ts` 3/3, updated `toolkit.spec.ts`, `addall2.spec.ts` and all existing specs).

@@ -7,7 +7,9 @@ import type { CoreApi, PromptBuildOutput, PromptData, PromptInput, PromptOpenReq
 import type { FileReport } from '../engine/types';
 import { revertHunkText, RevertHunkError } from '../engine/revert';
 import { CONTEXT_OPTIONS, PRESETS } from '../engine/assemble';
-import { renderDiffView, type DiffViewHandle } from './prompt-diff-view';
+import { renderDiffView, renderSideBySide, renderWordDiff, type DiffViewHandle } from './prompt-diff-view';
+import { splitPromptParts } from '../engine/parts';
+import { reviewReportHtml } from '../engine/review-report';
 import './prompt-drawer.css';
 
 type View = 'split' | 'diff' | 'prompt';
@@ -23,6 +25,9 @@ interface DrawerState {
   savedPresetName: string;
   tokens: string;
   view: View;
+  diffMode: 'unified' | 'side' | 'word';
+  parts: string[];
+  partIndex: number;
   context: number; // 1, 3, 5, 10 or 0 for the full file
   includeSymbols: boolean;
   includeTokens: boolean;
@@ -119,7 +124,7 @@ const SKELETON = `
   <div class="xz-body">
     <aside id="xz-rail" class="xz-col-rail" aria-label="Changed files"></aside>
     <section class="xz-panel xz-col-diff" aria-label="Diff">
-      <div class="xz-pane-head"><span id="xz-diff-title">Diff</span><span id="xz-preview-note"></span><span style="flex:1"></span><button type="button" id="xz-undo-revert" class="xz-btn" hidden title="Undo the last single-hunk revert">Undo revert</button><button type="button" id="xz-preview-prev" class="xz-btn" hidden>&lt;</button><button type="button" id="xz-preview-next" class="xz-btn" hidden>&gt;</button><button type="button" id="xz-preview-back" class="xz-btn" hidden>Back to change diff</button></div>
+      <div class="xz-pane-head"><span id="xz-diff-title">Diff</span><span id="xz-preview-note"></span><span class="xz-diffmode-bar" aria-label="Diff display mode"><button type="button" class="xz-diffmode-btn on" data-diffmode="unified">Unified</button><button type="button" class="xz-diffmode-btn" data-diffmode="side">Side-by-side</button><button type="button" class="xz-diffmode-btn" data-diffmode="word">Word diff</button></span><span style="flex:1"></span><button type="button" id="xz-undo-revert" class="xz-btn" hidden title="Undo the last single-hunk revert">Undo revert</button><button type="button" id="xz-preview-prev" class="xz-btn" hidden>&lt;</button><button type="button" id="xz-preview-next" class="xz-btn" hidden>&gt;</button><button type="button" id="xz-preview-back" class="xz-btn" hidden>Back to change diff</button></div>
       <div id="xz-diff-note" class="xz-note" hidden></div>
       <div id="xz-diff-scroll" class="xz-diff-scroll" role="grid" aria-label="Diff rows"></div>
     </section>
@@ -136,8 +141,11 @@ const SKELETON = `
   </div>
   <div class="xz-foot">
     <span id="xz-status" aria-live="polite">Ready</span>
+    <span id="xz-parts" class="xz-parts" hidden><button type="button" id="xz-part-prev" class="xz-btn">Prev part</button><span id="xz-part-label" class="xz-lab"></span><button type="button" id="xz-part-next" class="xz-btn">Next part</button></span>
     <button type="button" id="xz-reset" class="xz-btn">Reset edits</button>
     <button type="button" id="xz-apply-toggle" class="xz-btn">Apply patch</button>
+    <button type="button" id="xz-export-patch" class="xz-btn" title="Download a unified .patch for the changed files">Download .patch</button>
+    <button type="button" id="xz-export-html" class="xz-btn" title="Download a standalone script-free HTML review report">HTML report</button>
     <button type="button" id="xz-download" class="xz-btn">Download .md</button>
     <button type="button" id="xz-copy" class="xz-btn primary">Copy prompt</button>
   </div>
@@ -200,6 +208,9 @@ export async function openPromptDrawer(
     savedPresetName: '',
     tokens: req.tokens && TOKENS.includes(req.tokens) ? req.tokens : typeof pTokens === 'string' && TOKENS.includes(pTokens) ? pTokens : '8k',
     view: req.view && VIEWS.includes(req.view) ? req.view : pView === 'split' || pView === 'diff' || pView === 'prompt' ? pView : 'split',
+    diffMode: 'unified',
+    parts: [],
+    partIndex: 0,
     context,
     includeSymbols: pSym !== false,
     includeTokens: pTok !== false,
@@ -285,6 +296,12 @@ export async function openPromptDrawer(
   const applyOut = $('xz-apply-out');
   const statusEl = $('xz-status');
   const keysEl = $('xz-keys');
+  const partsEl = $('xz-parts');
+  const partLabel = $('xz-part-label');
+  const partPrev = $<HTMLButtonElement>('xz-part-prev');
+  const partNext = $<HTMLButtonElement>('xz-part-next');
+  const exportPatchBtn = $<HTMLButtonElement>('xz-export-patch');
+  const exportHtmlBtn = $<HTMLButtonElement>('xz-export-html');
 
   const setStatus = (text: string): void => {
     statusEl.textContent = text;
@@ -323,11 +340,35 @@ export async function openPromptDrawer(
   for (const t of TOKENS) tokenSel.append(opt(t, t === 'unlimited' ? 'unlimited' : `about ${t} tokens`));
   tokenSel.value = st.tokens;
 
+  function updatePartsUi(): void {
+    const n = st.parts.length;
+    partsEl.hidden = n <= 1;
+    if (n > 1) {
+      partLabel.textContent = `Part ${st.partIndex + 1} of ${n}`;
+      partPrev.disabled = st.partIndex <= 0;
+      partNext.disabled = st.partIndex >= n - 1;
+    }
+  }
+
+  function showPart(index: number): void {
+    if (!st.parts.length) return;
+    const clamped = Math.max(0, Math.min(st.parts.length - 1, index));
+    st.partIndex = clamped;
+    st.generated = st.parts[clamped]!;
+    promptEl.value = st.generated;
+    st.edited = false;
+    st.stale = false;
+    updatePartsUi();
+    updateBanner();
+    setStatus(`Showing prompt part ${clamped + 1} of ${st.parts.length}.`);
+  }
+
   function applyViewClasses(): void {
     dlg.classList.remove('xz-view-split', 'xz-view-diff', 'xz-view-prompt', 'xz-narrow-diff', 'xz-narrow-prompt');
     dlg.classList.add(`xz-view-${st.view}`);
     dlg.classList.add(st.narrowPane === 'prompt' ? 'xz-narrow-prompt' : 'xz-narrow-diff');
     for (const b of Array.from(dlg.querySelectorAll<HTMLButtonElement>('.xz-viewbtn'))) b.classList.toggle('on', b.dataset.view === st.view);
+    for (const b of Array.from(dlg.querySelectorAll<HTMLButtonElement>('.xz-diffmode-btn'))) b.classList.toggle('on', b.dataset.diffmode === st.diffMode);
     for (const b of Array.from(dlg.querySelectorAll<HTMLButtonElement>('.xz-narrow-tab'))) b.classList.toggle('on', b.dataset.narrow === st.narrowPane);
     wrapBtn.textContent = `Wrap: ${st.wrap ? 'on' : 'off'}`;
     wrapBtn.classList.toggle('on', st.wrap);
@@ -440,12 +481,15 @@ export async function openPromptDrawer(
       const res = await core.promptBuild(st.input, buildOptions());
       if (seq !== st.buildSeq) return;
       st.build = res;
-      st.generated = res.markdown;
+      st.parts = splitPromptParts(res.markdown, 16000, 12);
+      st.partIndex = 0;
+      st.generated = st.parts[0] ?? res.markdown;
       st.edited = false;
       st.stale = false;
-      promptEl.value = res.markdown;
+      promptEl.value = st.generated;
       st.escAsked = false;
       updateBanner();
+      updatePartsUi();
       updateSecretBar();
       updateStats();
       const notes: string[] = [];
@@ -603,17 +647,29 @@ export async function openPromptDrawer(
     const keyBase = st.previewActive ? `preview:${r.path}` : r.path;
     const excluded = st.previewActive ? undefined : st.excludedHunks[r.path];
     const canRevert = !st.previewActive && r.kind === 'modified' && (data?.target !== 'buffer' || !!hooks?.setBufferText);
-    st.diffHandle = renderDiffView(diffScroll, r, {
-      ...(excluded ? { excluded } : {}),
-      expanded: st.expanded,
-      onToggle: (key) => {
-        if (st.expanded.has(key)) st.expanded.delete(key);
-        else st.expanded.add(key);
-        st.hunkPos[keyBase] = st.hunkPos[keyBase] ?? 0;
-        renderDiff();
-      },
-      ...(canRevert ? { onRevert: (idx: number) => void revertHunk(r.path, idx) } : {}),
-    });
+    if (st.diffMode === 'side') {
+      st.diffHandle = renderSideBySide(diffScroll, r, {
+        ...(excluded ? { excluded } : {}),
+        ...(canRevert ? { onRevert: (idx: number) => void revertHunk(r.path, idx) } : {}),
+      });
+    } else if (st.diffMode === 'word') {
+      st.diffHandle = renderWordDiff(diffScroll, r, {
+        ...(excluded ? { excluded } : {}),
+        ...(canRevert ? { onRevert: (idx: number) => void revertHunk(r.path, idx) } : {}),
+      });
+    } else {
+      st.diffHandle = renderDiffView(diffScroll, r, {
+        ...(excluded ? { excluded } : {}),
+        expanded: st.expanded,
+        onToggle: (key) => {
+          if (st.expanded.has(key)) st.expanded.delete(key);
+          else st.expanded.add(key);
+          st.hunkPos[keyBase] = st.hunkPos[keyBase] ?? 0;
+          renderDiff();
+        },
+        ...(canRevert ? { onRevert: (idx: number) => void revertHunk(r.path, idx) } : {}),
+      });
+    }
     void data;
   }
 
@@ -766,6 +822,60 @@ export async function openPromptDrawer(
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
     setStatus(`Saved ${a.download}.`);
+  }
+
+  async function exportUnifiedPatch(): Promise<void> {
+    const data = st.data;
+    if (!data || !data.files.length) {
+      setStatus('No changed files to export.');
+      return;
+    }
+    try {
+      const { toUnified } = await import('../engine/hunks');
+      const chunks: string[] = [];
+      for (const r of data.files) {
+        if (r.binary || r.tooLarge || !r.hunks.length) continue;
+        chunks.push(toUnified(r.path, r.hunks, r.ends, r.kind === 'renamed' ? 'modified' : r.kind));
+      }
+      if (!chunks.length) {
+        setStatus('No text line hunks to export as a .patch.');
+        return;
+      }
+      const name = `${slug()}.patch`;
+      const blob = new Blob([chunks.join('\n')], { type: 'text/x-diff' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.style.display = 'none';
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setStatus(`Saved ${name} (${chunks.length} changed file${chunks.length === 1 ? '' : 's'}).`);
+    } catch (e) {
+      setStatus(`Could not export .patch: ${errMsg(e)}`);
+    }
+  }
+
+  function exportReviewHtml(): void {
+    const data = st.data;
+    if (!data) {
+      setStatus('No review data to export.');
+      return;
+    }
+    const name = `${slug()}.review.html`;
+    const html = reviewReportHtml(data, `XZvac review report: ${slug()}`);
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.style.display = 'none';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    setStatus(`Saved ${name} (standalone, script-free HTML report).`);
   }
 
   function closeDrawer(): void {
@@ -1009,6 +1119,17 @@ export async function openPromptDrawer(
   });
   $('xz-copy').addEventListener('click', () => void copyPrompt());
   $('xz-download').addEventListener('click', () => downloadPrompt());
+  for (const b of Array.from(dlg.querySelectorAll<HTMLButtonElement>('.xz-diffmode-btn'))) {
+    b.addEventListener('click', () => {
+      st.diffMode = b.dataset.diffmode === 'side' ? 'side' : b.dataset.diffmode === 'word' ? 'word' : 'unified';
+      applyViewClasses();
+      renderDiff();
+    });
+  }
+  partPrev.addEventListener('click', () => showPart(st.partIndex - 1));
+  partNext.addEventListener('click', () => showPart(st.partIndex + 1));
+  exportPatchBtn.addEventListener('click', () => void exportUnifiedPatch());
+  exportHtmlBtn.addEventListener('click', () => exportReviewHtml());
   $('xz-apply-toggle').addEventListener('click', () => {
     st.applyOpen = !st.applyOpen;
     renderApplyState();

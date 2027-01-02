@@ -11,6 +11,7 @@ import type {
   TabOpenMedia,
   TabReadText,
   TabSaveBinary,
+  TabSaveBatch,
   TabTextFile,
   TabWriteText,
 } from './protocol';
@@ -289,6 +290,75 @@ export async function tabSaveBinaryAs(
     return { ok: true, path: vfs.tree.pathOf(created.id), name: created.name, size: created.size };
   } catch (e) {
     return { ok: false, error: (e as Error)?.message ?? 'The file could not be saved.' };
+  }
+}
+
+/** Save several extracted files into a fresh unique folder under /home/user. */
+export async function tabSaveBinaryBatch(
+  vfs: Vfs | null,
+  folderName: string,
+  files: Array<{ name: string; blob: Blob }>,
+): Promise<TabSaveBatch> {
+  if (!vfs) return { ok: false, error: 'XZvac storage is not open.' };
+  if (!Array.isArray(files) || files.length === 0) return { ok: false, error: 'There are no files to save.' };
+  if (files.length > 1000) return { ok: false, error: 'Too many files in one extraction (limit 1000).' };
+  const cleanFolder = (folderName ?? '').trim().slice(0, 80);
+  if (!cleanFolder || !validName(cleanFolder)) return { ok: false, error: 'That recovery folder name is not valid.' };
+  const home = homeDir(vfs);
+  if (!home) return { ok: false, error: 'The home folder is missing.' };
+  let total = 0;
+  for (const f of files) {
+    if (!(f.blob instanceof Blob)) return { ok: false, error: `'${f.name}' is not readable.` };
+    total += f.blob.size;
+    if (total > 128 * 1024 * 1024) return { ok: false, error: 'The extracted files exceed the 128 MB batch limit.' };
+  }
+  try {
+    let folder = cleanFolder;
+    let existing = vfs.tree.lookup(`${HOME_DIR}/${folder}`);
+    for (let n = 2; existing && n <= 999; n++) {
+      folder = `${cleanFolder}-${n}`;
+      existing = vfs.tree.lookup(`${HOME_DIR}/${folder}`);
+    }
+    if (existing) return { ok: false, error: 'Could not choose a free recovery folder name.' };
+    const dir = await vfs.mkdirs(`${HOME_DIR}/${folder}`);
+    const used = new Set<string>();
+    let saved = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+    for (const f of files) {
+      let name = (f.name ?? '').trim().slice(0, 120) || 'entry';
+      name = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, '_').replace(/^\.+/, '_') || 'entry';
+      if (!validName(name)) {
+        skipped++;
+        errors.push('skipped an entry with an invalid name');
+        continue;
+      }
+      let candidate = name;
+      if (used.has(candidate.toLowerCase()) || vfs.tree.childByName(dir.id, candidate)) {
+        const dot = name.lastIndexOf('.');
+        const stem = dot > 0 ? name.slice(0, dot) : name;
+        const ext = dot > 0 ? name.slice(dot) : '';
+        let n = 2;
+        while (used.has(candidate.toLowerCase()) || vfs.tree.childByName(dir.id, candidate)) {
+          candidate = `${stem}-${n}${ext}`;
+          n++;
+          if (n > 999) break;
+        }
+      }
+      used.add(candidate.toLowerCase());
+      try {
+        await vfs.writeNewFile({ dirId: dir.id, name: candidate, source: f.blob, mime: f.blob.type || 'application/octet-stream' });
+        saved++;
+      } catch (e) {
+        skipped++;
+        errors.push(`${candidate}: ${(e as Error)?.message ?? String(e)}`);
+      }
+    }
+    await vfs.flush().catch(() => undefined);
+    if (!saved) return { ok: false, error: errors[0] ?? 'None of the entries could be saved.' };
+    return { ok: true, path: vfs.tree.pathOf(dir.id), saved, skipped, errors: errors.slice(0, 20) };
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? 'The recovery folder could not be created.' };
   }
 }
 

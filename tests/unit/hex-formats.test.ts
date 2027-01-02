@@ -456,6 +456,9 @@ describe('structured binary formats', () => {
     expect(methods?.rows[0]?.cells[0]).toBe('Demo.Program::Main');
     expect(methods?.rows[0]?.cells[1]).toBe('0x00001500');
     expect(rep!.notes.some((n) => n.includes('Managed entry point: Demo.Program::Main'))).toBe(true);
+    expect(rep!.entries?.some((e) => e.path === 'Demo.Program' && e.kind === 'node')).toBe(true);
+    expect(rep!.entries?.some((e) => e.path === 'Demo.Program::Main' && e.kind === 'symbol')).toBe(true);
+    expect(rep!.tables.some((t) => t.title.startsWith('IL disassembly') && t.rows.some((r) => r.cells[2]?.includes('nop')))).toBe(true);
     expect(rep!.entry).toBe(0x700);
     const full = await inspectBinary(memorySource(pe));
     expect(full!.format).toBe('PE / .NET');

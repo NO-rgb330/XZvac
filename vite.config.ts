@@ -119,7 +119,7 @@ const SPLIT_GROUPS = [
   {
     // Pure structured-format parsers shared by the Info, Containers and Case pages.
     name: 'xz-hex-formats',
-    test: /[\\/]src[\\/]hex[\\/]formats[\\/]/,
+    test: /[\\/]src[\\/]hex[\\/]formats[\\/](?!il\.ts$|wasm-disasm\.ts$|dex-disasm\.ts$)/,
     includeDependenciesRecursively: false,
     priority: 25,
   },

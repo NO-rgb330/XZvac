@@ -346,6 +346,52 @@ class WorkspaceImpl implements Workspace {
         this.addBtn.focus();
       }
     }, true);
+    window.addEventListener('keydown', (e) => {
+      if (document.querySelector('dialog[open]')) return;
+      const key = e.key.toLowerCase();
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && key === 'p') {
+        e.preventDefault();
+        this.openPalette();
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^Digit[1-6]$/.test(e.code)) {
+        e.preventDefault();
+        const kinds: Array<'cmd' | ToolTabKind> = ['cmd', 'notepad', 'media', 'summariser', 'hex', 'toolkit'];
+        const kind = kinds[Number(e.code.slice(5)) - 1]!;
+        if (kind === 'cmd') this.activate('cmd');
+        else void this.open(kind);
+        return;
+      }
+      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && /^Digit[1-8]$/.test(e.code)) {
+        e.preventDefault();
+        const pages = ['info', 'containers', 'templates', 'map', 'analyze', 'disasm', 'diff', 'case'];
+        const page = pages[Number(e.code.slice(5)) - 1]!;
+        void this.open('toolkit').then(() => window.dispatchEvent(new CustomEvent('xzvac:toolkit-page', { detail: page })));
+      }
+    }, true);
+  }
+
+  private openPalette(): void {
+    void import('./command-palette')
+      .then(({ openCommandPalette }) => openCommandPalette({
+        core: this.opts.core,
+        openTab: async (kind, path) => { await this.open(kind, path ? { path } : undefined); },
+        showCmd: () => this.activate('cmd'),
+        openToolkitPage: async (page) => {
+          await this.open('toolkit');
+          window.dispatchEvent(new CustomEvent('xzvac:toolkit-page', { detail: page }));
+        },
+        runCommand: async (line) => {
+          this.activate('cmd');
+          try {
+            await this.opts.core.exec(line);
+          } catch {
+            /* the command's own error is shown in the terminal */
+          }
+        },
+        currentTab: () => this.active,
+      }))
+      .catch(() => undefined);
   }
 
   /** The IDE and media player live in their own lazy chunks (code + CSS) and load on first use. */
